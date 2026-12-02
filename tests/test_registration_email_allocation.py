@@ -136,8 +136,12 @@ class EarlyICloudEmailAllocationTests(unittest.TestCase):
         ) as late_acquire, patch.object(
             registration, "BrowserSession", side_effect=RuntimeError("session startup failed"),
         ):
-            with self.assertRaisesRegex(RuntimeError, "session startup failed"):
-                registration.run_registration(None, "Test", on_email_acquired=callback)
+            result = registration.run_registration(None, "Test", on_email_acquired=callback)
+        self.assertEqual(result, {
+            "success": False,
+            "email": "one+fixed@icloud.com",
+            "error": "session startup failed",
+        })
         self.acquire.assert_called_once_with("icloud")
         callback.assert_called_once_with("one+fixed@icloud.com")
         late_acquire.assert_not_called()
