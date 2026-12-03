@@ -737,3 +737,14 @@ def list_projects(*, search: str | None = None, product_type: str | None = "micr
         if isinstance(items, list):
             return [item for item in items if isinstance(item, dict)]
     return []
+
+
+# 独立 Remail 长效订单本地复用池扩展钩子（最小化上游改动）。
+def _install_remail_pool_ext() -> None:
+    import sys
+    from core import remail_pool_ext
+
+    remail_pool_ext.install_remail_client(sys.modules[__name__])
+
+
+_install_remail_pool_ext()

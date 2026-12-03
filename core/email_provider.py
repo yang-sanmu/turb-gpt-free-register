@@ -215,6 +215,9 @@ def resolve_email_source(email: str) -> str:
     if get_xigua_context(email):
         return "xigua"
 
+    from core.remail_pool_ext import is_known_email as is_known_remail_email
+    if is_known_remail_email(email):
+        return "remail"
     from core.icloud_mail_client import is_known_email
     if is_known_email(email):
         return "icloud"
@@ -430,6 +433,9 @@ def release_email_if_unconsumed(email: str, note: str | None = None) -> bool:
     elif source == "icloud":
         from core.icloud_mail_client import release_email_if_unconsumed as release_icloud_if_unconsumed
         changed = release_icloud_if_unconsumed(email, note=note)
+    elif source == "remail":
+        from core.remail_pool_ext import release_email_if_unconsumed as release_remail_if_unconsumed
+        changed = release_remail_if_unconsumed(email, note=note)
     else:
         # 临时邮箱不重新进入本地池，只清理进程上下文；已有本地账号时保留上下文。
         if db.get_account_by_email(email) is not None:
