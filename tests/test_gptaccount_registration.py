@@ -34,10 +34,14 @@ class GptAccountRegistrationTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
+        self.stack.enter_context(isolated_account_storage())
         self.driver = Mock()
         self.driver.context.storage_state.return_value = {
             "cookies": [{"name": "session", "value": "cookie-secret", "domain": ".chatgpt.com"}],
-            "origins": [{"origin": "https://chatgpt.com", "localStorage": [{"name": "key", "value": "value"}]}],
+            "origins": [{"origin": "https://chatgpt.com", "localStorage": [
+                {"name": "key", "value": "value"},
+                {"name": "statsig.cached.evaluations.123", "value": "x" * 1024},
+            ]}],
         }
         self.driver.proxy_transport_snapshot.return_value = None
         self.opened = SimpleNamespace(profile_id="ephemeral", raw={"proxy_pool_target": "http://proxy.example:8080"})
@@ -69,16 +73,25 @@ class GptAccountRegistrationTests(unittest.TestCase):
         return run_gptaccount_registration(email="fixture@example.com", name="Fixture", birthday="1995-01-01", otp_code="123456")
 
     def test_saves_credentials_and_storage_state_then_closes(self):
+        from core.gptaccount_session_store import SESSION_DB_FILENAME, get_browser_session
+
         with patch("config.codex.ENABLE_CODEX_AUTO", True), patch("core.roxy_codex_oauth.run_roxy_codex_oauth") as codex:
             result = self.run_flow()
         self.assertTrue(result["success"], result)
         payload = self.save.call_args.kwargs
         self.assertEqual(payload["access_token"], "fixture-token")
         self.assertEqual(payload["extra"]["registration_password"], "fixture-password")
-        snapshot = payload["extra"]["browser_session"]
-        self.assertEqual(snapshot["schema_version"], 1)
-        self.assertEqual(snapshot["storage_state"]["cookies"][0]["value"], "cookie-secret")
-        self.assertTrue(snapshot["storage_state"]["origins"])
+        meta = payload["extra"]["browser_session"]
+        self.assertEqual(meta["schema_version"], 1)
+        self.assertEqual(meta["storage"], "external")
+        self.assertEqual(meta["store"], SESSION_DB_FILENAME)
+        self.assertEqual(meta["cookies_count"], 1)
+        self.assertNotIn("storage_state", meta)
+        stored = get_browser_session(account_id=42)
+        self.assertIsNotNone(stored)
+        self.assertEqual(stored["storage_state"]["cookies"][0]["value"], "cookie-secret")
+        ls_names = [item["name"] for item in stored["storage_state"]["origins"][0]["localStorage"]]
+        self.assertEqual(ls_names, ["key"])
         self.assertIn("gptaccount", payload["extra"])
         self.assertEqual(payload["proxy_used"], "http://proxy.example:8080")
         self.driver.quit.assert_called_once()

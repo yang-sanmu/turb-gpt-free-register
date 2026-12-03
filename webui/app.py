@@ -3116,4 +3116,6 @@ def create_app(auth_code: str | None = None) -> Flask:
             ),
         })
 
+    from core import db_perf_ext
+    db_perf_ext.install_webui(app)
     return app

@@ -4155,3 +4155,14 @@ def recover_interrupted_account_inspections(error: str = "WebUI 重启，账号�
             run.update(status="interrupted", finished_at=_now(), error=error)
             conn.execute("UPDATE account_inspections SET status=?,payload=? WHERE id=?", (run["status"], _inspection_payload(run), run["id"]))
         return len(rows)
+
+
+# 独立并发与单行 SQL 性能扩展钩子（最小化上游改动）。
+def _install_db_perf_ext() -> None:
+    import sys
+    from core import db_perf_ext
+
+    db_perf_ext.install_db(sys.modules[__name__])
+
+
+_install_db_perf_ext()
