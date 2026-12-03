@@ -2085,9 +2085,7 @@ def update_account_note(acc_id: int, note: str) -> bool:
 
 def claim_account_email_change(acc_id: int, source: str, trigger: str = "manual") -> bool:
     """原子占用账号邮箱换绑任务。"""
-    with _LOCK:
-        rows = _load_accounts()
-        row = next((r for r in rows if int(r.get("id") or 0) == int(acc_id)), None)
+    with _LOCK, _account_for_update(acc_id) as row:
         if row is None or row.get("email_change_status") in {"queued", "running"}:
             return False
         now = _now()
@@ -2097,19 +2095,15 @@ def claim_account_email_change(acc_id: int, source: str, trigger: str = "manual"
             "email_change_queued_at": now, "email_change_started_at": None,
             "email_change_completed_at": None, "email_change_error": None, "updated_at": now,
         })
-        _save_accounts(rows)
         return True
 
 
 def mark_account_email_change_running(acc_id: int, new_email: str) -> bool:
-    with _LOCK:
-        rows = _load_accounts()
-        row = next((r for r in rows if int(r.get("id") or 0) == int(acc_id)), None)
+    with _LOCK, _account_for_update(acc_id) as row:
         if row is None or row.get("email_change_status") not in {"queued", "running"}:
             return False
         row.update({"email_change_status": "running", "email_change_new_email": new_email,
                     "email_change_started_at": _now(), "email_change_error": None, "updated_at": _now()})
-        _save_accounts(rows)
         return True
 
 
@@ -2118,9 +2112,7 @@ def finish_account_email_change(
     material_line: str | None = None, error: str | None = None,
 ) -> bool:
     """写回换绑结果；成功时保留初始邮箱并将账号主邮箱切换为新邮箱。"""
-    with _LOCK:
-        rows = _load_accounts()
-        row = next((r for r in rows if int(r.get("id") or 0) == int(acc_id)), None)
+    with _LOCK, _account_for_update(acc_id) as row:
         if row is None:
             return False
         now = _now()
@@ -2155,8 +2147,6 @@ def finish_account_email_change(
         row["email_change_error"] = None if ok else str(error or "换绑失败")[:1000]
         row["email_change_completed_at"] = now
         row["updated_at"] = now
-        row["copy_line"] = _account_line(row)
-        _save_accounts(rows)
         return True
 
 
@@ -3892,63 +3882,33 @@ def _find_domain_email(rows: list[dict], email: str) -> dict | None:
 
 def claim_next_domain_email(email: str) -> dict:
     """记录一个新的域名邮箱地址到池中（标记为 available）。"""
-    with _LOCK:
-        rows = _load_domain_pool()
-        if _find_domain_email(rows, email):
-            # 已存在，直接返回
-            row = _find_domain_email(rows, email)
-            return row
-        row = {
-            "id": _next_id(rows),
-            "email": email,
-            "status": "available",
-            "used_at": None,
-            "note": None,
-            "created_at": _now(),
-        }
-        rows.append(row)
-        _save_domain_pool(rows)
-        return dict(row)
+    import core.db as _self_db
+    from core import db_domain_pool_ext
+
+    return db_domain_pool_ext.claim_next_domain_email(_self_db, email)
 
 
 def release_domain_email(email: str, status: str = "available", note: str | None = None) -> None:
     """更新域名邮箱状态。"""
-    with _LOCK:
-        rows = _load_domain_pool()
-        row = _find_domain_email(rows, email)
-        if row is None:
-            return
-        row["status"] = status
-        if status == "available":
-            row["used_at"] = None
-        elif status in ("used", "failed", "disabled"):
-            row["used_at"] = row.get("used_at") or _now()
-        if note is not None:
-            row["note"] = note
-        _save_domain_pool(rows)
+    import core.db as _self_db
+    from core import db_domain_pool_ext
+
+    db_domain_pool_ext.release_domain_email(_self_db, email, status=status, note=note)
 
 
 def release_unconsumed_domain_email(email: str, note: str | None = None) -> bool:
     """原子回收未生成本地账号且仍为 used 的域名邮箱。"""
-    with _LOCK:
-        if _find_by_email(_load_accounts(), email) is not None:
-            return False
-        rows = _load_domain_pool()
-        row = _find_domain_email(rows, email)
-        if row is None or row.get("status") != "used":
-            return False
-        row["status"] = "available"
-        row["used_at"] = None
-        if note is not None:
-            row["note"] = note
-        _save_domain_pool(rows)
-        return True
+    import core.db as _self_db
+    from core import db_domain_pool_ext
+
+    return db_domain_pool_ext.release_unconsumed_domain_email(_self_db, email, note=note)
 
 
 def get_domain_email_by_email(email: str) -> dict | None:
-    with _LOCK:
-        row = _find_domain_email(_load_domain_pool(), email)
-        return dict(row) if row else None
+    import core.db as _self_db
+    from core import db_domain_pool_ext
+
+    return db_domain_pool_ext.get_domain_email_by_email(_self_db, email)
 
 
 def list_domain_email_pool(status: str | None = None, limit: int = 500) -> list[dict]:
@@ -3998,8 +3958,13 @@ def _inspection_selection_ids(conn, *, archived, mode, selection, only_account_i
     scope = selection["scope"]
     status = lambda key: f"lower(trim(COALESCE(json_extract(payload, '$.{key}'), '')))"
     live, plan = status("live_check_status"), status("plan_check_status")
-    where = [f"{live} NOT IN ('deactivated','queued','running')", f"{plan} NOT IN ('queued','running')"]
+    email_change = status("email_change_status")
+    where = [f"{live} NOT IN ('deactivated','queued','running')", f"{plan} NOT IN ('queued','running')",
+             f"{email_change} NOT IN ('queued','running')"]
     params = []
+    if mode == "email_change" and selection.get("skip_same_domain"):
+        where.append("lower(trim(substr(email, instr(email, '@') + 1))) NOT IN (SELECT value FROM json_each(?))")
+        params.append(json.dumps(selection["email_domains"]))
     if archived != "all":
         where.append("archived=?")
         params.append(int(archived == "only"))
@@ -4023,7 +3988,7 @@ def _inspection_selection_ids(conn, *, archived, mode, selection, only_account_i
                 where.append(f"created_at {op} ?")
                 params.append(value + (suffix if len(value) == 10 else ""))
     if scope == "failed":
-        where.append(f"{plan if mode == 'plan' else live} = 'failed'")
+        where.append(f"{email_change if mode == 'email_change' else plan if mode == 'plan' else live} = 'failed'")
     if scope == "history_failed":
         source_id = selection["source_inspection_id"]
         source = conn.execute("SELECT payload FROM account_inspections WHERE id=?", (source_id,)).fetchone()
@@ -4039,6 +4004,12 @@ def _inspection_selection_ids(conn, *, archived, mode, selection, only_account_i
         success_value = "success" if mode == "plan" else "live"
         checked_key = "plan_checked_at" if mode == "plan" else "live_checked_at"
         completed_key = "plan_check_completed_at" if mode == "plan" else "live_check_completed_at"
+        if mode == "email_change":
+            if source.get("mode") != "email_change":
+                raise ValueError("来源任务不是邮箱换绑任务")
+            stage_status = "f.status = 'email_change_failed'"
+            success_status, success_value = email_change, "success"
+            checked_key = completed_key = "email_change_completed_at"
         # 失败后账号已换邮箱、被删除或该阶段后来成功，则不重放旧任务。
         where.append(f"""EXISTS (SELECT 1 FROM account_inspection_failures f
             WHERE f.inspection_id=? AND f.account_id=accounts.id
@@ -4053,7 +4024,20 @@ def _inspection_selection_ids(conn, *, archived, mode, selection, only_account_i
 def preview_account_inspection(*, archived, mode, selection):
     with closing(_inspection_conn()) as conn:
         conn.execute("BEGIN")
-        return {"total_count": len(_inspection_selection_ids(conn, archived=archived, mode=mode, selection=selection))}
+        return _inspection_selection_counts(conn, archived=archived, mode=mode, selection=selection)
+
+
+def _inspection_selection_counts(conn, *, archived, mode, selection, account_ids=None):
+    if account_ids is None:
+        account_ids = _inspection_selection_ids(conn, archived=archived, mode=mode, selection=selection)
+    result = {"total_count": len(account_ids)}
+    if mode == "email_change":
+        excluded = 0
+        if selection.get("skip_same_domain"):
+            excluded = len(_inspection_selection_ids(conn, archived=archived, mode=mode,
+                           selection={**selection, "skip_same_domain": False})) - len(account_ids)
+        result["same_domain_excluded_count"] = excluded
+    return result
 
 
 def inspection_retry_still_eligible(account_id, run):
@@ -4095,6 +4079,10 @@ def create_account_inspection(account_ids: list[int] | None = None, workers: int
                    live_success_count=0, live_failed_count=0,
                    plan_success_count=0, plan_failed_count=0, error="",
                    failure_details_available=True, account_ids=account_ids)
+        if mode == "email_change":
+            run.update(email_change_success_count=0, email_change_failed_count=0)
+            run.update(_inspection_selection_counts(conn, archived=archived, mode=mode,
+                       selection=selection or {}, account_ids=account_ids))
         if selection is not None:
             # ID 清单仅放在不可变快照表，避免每次更新进度重复写入。
             run["selection"] = {k: v for k, v in selection.items() if k != "account_ids"}

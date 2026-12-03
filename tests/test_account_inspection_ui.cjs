@@ -255,6 +255,47 @@ function harness(storage = new Map(), deferPreview = false) {
     assert.equal(finished.element('inspectionHistoryDialog').open,false);
   }
 
+  const draining = harness();
+  const liveTask = {id:42, mode:'live', status:'running', total_count:10, processed_count:3};
+  const liveHistory = {active:{...liveTask, can_stop:true, running_count:2}, items:[liveTask], total:1};
+  await draining.resolve(0,liveHistory);
+  const stopButton = draining.element('inspectionStopQueue');
+  const runningCount = draining.element('inspectionRunningCount');
+  assert.equal(runningCount.hidden,false);
+  assert.equal(runningCount.textContent,'正在查活 2 个');
+  assert.equal(stopButton.hidden,false);
+  assert.equal(stopButton.disabled,false);
+  draining.run('refreshInspectionHistory()');
+  const stopping = draining.run('stopInspectionQueue()');
+  draining.run('stopInspectionQueue()');
+  assert.equal(draining.requests.length,3);
+  assert.equal(draining.requests[2].url,'/api/accounts/inspections/42/stop-queue');
+  assert.equal(draining.requests[2].options.method,'POST');
+  assert.equal(stopButton.disabled,true);
+  await draining.resolve(2,{ok:true}); await stopping;
+  await draining.resolve(1,liveHistory);
+  assert.match(stopButton.textContent,/正在收尾/);
+  assert.equal(stopButton.disabled,true);
+  await draining.resolve(3,{...liveHistory,active:{...liveTask,stop_requested:true,running_count:1}});
+  assert.equal(stopButton.disabled,true);
+  assert.equal(runningCount.textContent,'正在查活 1 个');
+  draining.run('refreshInspectionHistory()');
+  await draining.resolve(4,{...liveHistory,active:{...liveTask,stop_requested:true,running_count:0}});
+  assert.equal(runningCount.textContent,'正在查活 0 个，正在保存结果');
+  draining.run('refreshInspectionHistory()');
+  await draining.reject(5,new Error('poll failed'));
+  assert.equal(runningCount.textContent,'查活人数待刷新');
+  assert.equal(stopButton.disabled,true);
+  draining.run('refreshInspectionHistory()');
+  await draining.resolve(6,{...liveHistory,active:{...liveTask,stop_requested:true,running_count:0}});
+  assert.equal(runningCount.textContent,'正在查活 0 个，正在保存结果');
+  draining.run('refreshInspectionHistory()');
+  await draining.resolve(7,{active:null,total:1,items:[{...liveTask,status:'stopped',processed_count:5,cancelled_count:5}]});
+  assert.equal(runningCount.hidden,true);
+  assert.equal(stopButton.hidden,true);
+  assert.match(draining.element('inspectionHistoryContent').innerHTML,/已停止排队/);
+  assert.match(draining.element('inspectionHistoryContent').innerHTML,/退出排队 5 个/);
+
   const background=harness();background.element('tab-accounts').classList.hidden=true;
   await background.resolve(0,active);
   assert.equal(background.element('inspectionHistoryDialog').open,false);
@@ -336,5 +377,62 @@ function harness(storage = new Map(), deferPreview = false) {
   await retry.resolve(2,{ok:true});await retrySubmit;
   assert.equal(retry.run("inspectionRetryButton({id:1,status:'running',failure_details_available:true,plan_failed_count:1},'plan')"),'');
   assert.equal(retry.run("inspectionRetryButton({id:1,status:'completed',plan_failed_count:1},'plan')"),'');
-  console.log('巡检 UI 验收通过：筛选/勾选/最近失败/历史分阶段重试、预览竞态与空范围防重、旧响应隔离、超时、分页、统计与转义。');
+  // 换绑来源异步加载；域名选项改变后必须重新预览，并提交同一组参数。
+  const mail=harness(new Map(),true);await mail.resolve(0,empty);
+  mail.run("startAccountInspection('email_change')");
+  assert.equal(mail.element('inspectionEmailOptions').hidden,false);
+  assert.equal(mail.element('btnConfirmInspection').disabled,true);
+  assert.equal(mail.requests[1].url,'/api/accounts/email-change-options');
+  const mailOptions={default_source:'cloudflare_domain',sources:[
+    {value:'cloudflare_domain',label:'Cloudflare 域名邮箱',domains:['zhiaojiyun.com']},
+    {value:'cloudflare',label:'Worker 邮箱',domains:['second.test']},
+  ]};
+  await mail.resolve(1,mailOptions);
+  assert.equal(mail.element('inspectionEmailDomains').value,'zhiaojiyun.com');
+  assert.match(mail.element('inspectionFailedOption').textContent,/换绑失败/);
+  mail.element('inspectionSkipSameDomain').checked=true;
+  mail.element('inspectionSelectionScope').value='failed';
+  mail.run('changeInspectionSelection()');
+  mail.previews[0].resolve({total_count:99});await flush();
+  assert.equal(mail.element('btnConfirmInspection').disabled,true);
+  mail.previews[1].resolve({total_count:2,same_domain_excluded_count:3});await flush();
+  assert.match(mail.element('inspectionPreviewCount').textContent,/同域名账号 3 个/);
+  const mailSubmit=mail.run('submitAccountInspection({preventDefault(){}})');
+  assert.deepEqual(JSON.parse(mail.requests[2].options.body),{workers:4,archived:'only',mode:'email_change',
+    scope:'failed',email_source:'cloudflare_domain',skip_same_domain:true,email_domains:['zhiaojiyun.com']});
+  await mail.resolve(2,{ok:true});await mailSubmit;
+  await mail.resolve(3,{active:null,total:1,items:[{id:88,mode:'email_change',archived:'only',status:'completed',
+    total_count:2,processed_count:2,email_change_success_count:1,email_change_failed_count:1,failure_count:1,
+    failure_details_available:true,same_domain_excluded_count:3,
+    selection:{scope:'failed',email_source:'cloudflare_domain',skip_same_domain:true,email_domains:['zhiaojiyun.com']}}]});
+  const mailHtml=mail.element('inspectionHistoryContent').innerHTML;
+  assert.match(mailHtml,/换绑结果/);
+  assert.match(mailHtml,/2 \/ 2 · 100%/);
+  assert.match(mailHtml,/同域名排除 3 个/);
+  assert.match(mailHtml,/retryInspectionFailures\(88, 'email_change', 'only'\)/);
+  assert.doesNotMatch(mailHtml,/retryInspectionFailures\(88, 'live'/);
+  mail.run("retryInspectionFailures(88,'email_change','only')");
+  await mail.resolve(4,{...mailOptions,default_source:'cloudflare'});
+  assert.equal(mail.element('inspectionEmailSource').value,'cloudflare_domain');
+  assert.equal(mail.element('inspectionSkipSameDomain').checked,true);
+  assert.equal(mail.element('inspectionSelectionScope').value,'history_failed');
+  assert.equal(mail.run('inspectionSelectionOptions().source_inspection_id'),88);
+  mail.element('inspectionEmailSource').value='cloudflare';
+  mail.run('changeInspectionEmailSource()');
+  assert.equal(mail.element('inspectionEmailDomains').value,'second.test');
+  assert.equal(mail.element('btnConfirmInspection').disabled,true);
+  // 上次未开启域名跳过的历史任务仍填入当前来源域名，供用户重新勾选。
+  const noSkipRetry=harness();await noSkipRetry.resolve(0,empty);
+  noSkipRetry.run("startAccountInspection('email_change', {taskId:89,archived:'only',selection:{email_source:'cloudflare_domain',skip_same_domain:false,email_domains:[]}})");
+  await noSkipRetry.resolve(1,mailOptions);
+  assert.equal(noSkipRetry.element('inspectionEmailDomains').value,'zhiaojiyun.com');
+  assert.equal(noSkipRetry.element('inspectionSkipSameDomain').checked,false);
+  // 关闭换绑并打开其他模式，旧来源响应不能覆盖新弹窗或启用旧提交。
+  const staleMail=harness();await staleMail.resolve(0,empty);
+  staleMail.run("startAccountInspection('email_change');startAccountInspection('live')");await flush();
+  await staleMail.resolve(1,mailOptions);
+  assert.equal(staleMail.element('inspectionEmailOptions').hidden,true);
+  assert.equal(staleMail.run('inspectionMode'),'live');
+  assert.equal(staleMail.run('inspectionSelectionOptions().email_source'),undefined);
+  console.log('账号任务 UI 验收通过：范围筛选、分阶段重试、邮箱换绑及域名跳过、预览竞态、进度恢复、分页与转义。');
 })().catch(error=>{console.error(error);process.exitCode=1;});

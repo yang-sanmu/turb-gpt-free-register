@@ -7,6 +7,7 @@ import math
 import time
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime
 from contextlib import contextmanager
 
@@ -19,6 +20,17 @@ logger = logging.getLogger(__name__)
 DEFAULT_WORKERS = 3
 MAX_WORKERS = 32
 _EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="account-inspection")
+_CLAIM_LOCK = threading.Lock()
+
+
+@dataclass
+class _LiveInspectionProgress:
+    running_count: int = 0
+    stop_requested: bool = False
+    finishing: bool = False
+
+
+_LIVE_PROGRESS: dict[int, _LiveInspectionProgress] = {}
 
 
 def token_needs_refresh(token: str, now: float | None = None) -> bool:
@@ -60,6 +72,17 @@ def _check_plan(account: dict, executor: ThreadPoolExecutor) -> dict:
     return queued["future"].result()
 
 
+def _change_email(account: dict, selection: dict, executor: ThreadPoolExecutor) -> dict:
+    from core import email_change_service
+
+    queued = email_change_service.enqueue(
+        account["id"], selection["email_source"], trigger="one_click_email_change", executor=executor,
+    )
+    if not queued.get("accepted"):
+        return {"ok": False, "error": queued.get("error") or "邮箱换绑入队被拒绝"}
+    return queued["future"].result()
+
+
 def validate_workers(workers: int) -> int:
     if type(workers) is not int or not 1 <= workers <= MAX_WORKERS:
         raise ValueError(f"任务线程数必须为 1–{MAX_WORKERS} 的整数")
@@ -70,7 +93,16 @@ class InspectionStopped(RuntimeError):
     """持久化任务已结束，旧 worker 不再执行后续阶段。"""
 
 
-def _run(run: dict) -> None:
+def stop_queued_live_checks(inspection_id: int) -> bool:
+    with _CLAIM_LOCK:
+        progress = _LIVE_PROGRESS.get(inspection_id)
+        if progress is None or progress.finishing:
+            return False
+        progress.stop_requested = True
+        return True
+
+
+def _run(run: dict, live_progress: _LiveInspectionProgress | None = None) -> None:
     # 每个 ID 只进入一次共享迭代器；领取与统计各自加锁。
     account_ids = list(dict.fromkeys(run["account_ids"]))
     run["account_ids"] = account_ids
@@ -79,9 +111,10 @@ def _run(run: dict) -> None:
     run.setdefault("deactivated_skipped_count", 0)
     run.setdefault("processed_count", 0)
     run.setdefault("failure_count", 0)
+    run.setdefault("email_change_success_count", 0)
+    run.setdefault("email_change_failed_count", 0)
     mode = run.get("mode", "inspection")
     pending = iter(account_ids)
-    claim_lock = threading.Lock()
     stats_lock = threading.Lock()
     stopped = threading.Event()
 
@@ -119,9 +152,27 @@ def _run(run: dict) -> None:
         if run.get("selection") and (
             account.get("live_check_status") in {"queued", "running"}
             or account.get("plan_check_status") in {"queued", "running"}
+            or account.get("email_change_status") in {"queued", "running"}
             or not db.inspection_retry_still_eligible(account_id, run)
         ):
             record(skipped_count=1, processed_count=1)
+            return
+        if mode == "email_change":
+            from core.email_change_options import matches_skipped_domain
+
+            if matches_skipped_domain(account.get("email", ""), run["selection"]):
+                record(skipped_count=1, processed_count=1)
+                return
+            try:
+                result = _change_email(account, run["selection"], stage_executor)
+            except Exception as exc:
+                logger.exception("批量换绑邮箱异常 account_id=%s", account_id)
+                result = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:1500]}"}
+            ok = bool(result.get("ok"))
+            record(checked_count=1, processed_count=1,
+                   failure=None if ok else dict(account_id=account_id, email=account.get("email", ""),
+                                               status="email_change_failed", error=result.get("error") or "邮箱换绑失败"),
+                   **{"email_change_success_count" if ok else "email_change_failed_count": 1})
             return
         if mode == "plan":
             try:
@@ -163,12 +214,14 @@ def _run(run: dict) -> None:
 
     def worker(stage_executor):
         while True:
-            with claim_lock:
-                if stopped.is_set():
+            with _CLAIM_LOCK:
+                if stopped.is_set() or (live_progress is not None and live_progress.stop_requested):
                     return
                 account_id = next(pending, None)
-            if account_id is None:
-                return
+                if account_id is None:
+                    return
+                if live_progress is not None:
+                    live_progress.running_count += 1
             try:
                 inspect_account(account_id, stage_executor)
             except BaseException:
@@ -176,6 +229,10 @@ def _run(run: dict) -> None:
                 # 已在执行中的账号仍完成收尾，避免遗留会话和队列占用。
                 stopped.set()
                 raise
+            finally:
+                if live_progress is not None:
+                    with _CLAIM_LOCK:
+                        live_progress.running_count -= 1
 
     try:
         workers = validate_workers(run.get("workers", DEFAULT_WORKERS))
@@ -195,6 +252,13 @@ def _run(run: dict) -> None:
         logger.exception("账号巡检异常")
         run.update(status="failed", error=f"{type(exc).__name__}: {str(exc)[:200]}")
     finally:
+        if live_progress is not None:
+            with _CLAIM_LOCK:
+                live_progress.finishing = True
+                stop_requested = live_progress.stop_requested
+            remaining = run["total_count"] - run["processed_count"]
+            if stop_requested and run["status"] == "completed" and remaining > 0:
+                run.update(status="stopped", cancelled_count=remaining)
         run["finished_at"] = datetime.now().isoformat(timespec="seconds")
         db.save_account_inspection(run)
 
@@ -210,16 +274,21 @@ def startup_recovery_guard():
             lease.close()
 
 
-def _run_with_lease(run, lease):
+def _run_with_lease(run, lease, *, live_progress=None):
     try:
-        _run(run)
+        _run(run, live_progress)
     finally:
+        if live_progress is not None:
+            with _CLAIM_LOCK:
+                _LIVE_PROGRESS.pop(run["id"], None)
         lease.close()
 
 
 def _release_cancelled_inspection(future, run, lease):
     if not future.cancelled():
         return
+    with _CLAIM_LOCK:
+        _LIVE_PROGRESS.pop(run["id"], None)
     try:
         cancelled = dict(run, status="interrupted", finished_at=datetime.now().isoformat(timespec="seconds"),
                          error="巡检在开始执行前被取消")
@@ -242,17 +311,29 @@ def list_inspections(limit: int = 50, offset: int = 0) -> dict:
     try:
         if lease is not None:
             _recover_orphaned_inspections()
-        return db.list_account_inspections(limit=limit, offset=offset)
+        result = db.list_account_inspections(limit=limit, offset=offset)
+        active = result["active"]
+        if active and active.get("mode") == "live":
+            with _CLAIM_LOCK:
+                progress = _LIVE_PROGRESS.get(active["id"])
+                if progress is not None:
+                    active.update(
+                        can_stop=not (progress.stop_requested or progress.finishing),
+                        stop_requested=progress.stop_requested,
+                        running_count=progress.running_count,
+                    )
+        return result
     finally:
         if lease is not None:
             lease.close()
 
 
 def _validate_selection(*, workers=DEFAULT_WORKERS, archived="0", mode="inspection", scope="all",
-                        account_ids=None, filters=None, source_inspection_id=None):
+                        account_ids=None, filters=None, source_inspection_id=None,
+                        email_source=None, skip_same_domain=False, email_domains=None):
     workers = validate_workers(workers)
-    if not isinstance(mode, str) or mode not in ("inspection", "plan", "live"):
-        raise ValueError("任务类型必须为 inspection（巡检）、plan（查套餐）或 live（查活刷新 AT）")
+    if not isinstance(mode, str) or mode not in ("inspection", "plan", "live", "email_change"):
+        raise ValueError("任务类型必须为 inspection（巡检）、plan（查套餐）、live（查活刷新 AT）或 email_change（换绑邮箱）")
     if type(archived) is bool:
         archived = "only" if archived else "0"
     if not isinstance(archived, str) or archived not in ("0", "only", "all"):
@@ -262,6 +343,11 @@ def _validate_selection(*, workers=DEFAULT_WORKERS, archived="0", mode="inspecti
     if scope in {"failed", "history_failed"} and mode == "inspection":
         raise ValueError("重试失败项请选择查活或查套餐")
     selection = {"scope": scope}
+    if mode == "email_change":
+        from core.email_change_options import validate_options
+        selection.update(validate_options(email_source, skip_same_domain, email_domains))
+    elif email_source is not None or skip_same_domain is not False or email_domains is not None:
+        raise ValueError("只有换绑邮箱任务可以指定邮箱来源和跳过域名")
     if scope == "selected":
         if not isinstance(account_ids, list) or not account_ids or len(account_ids) > 10000 or any(
             type(i) is not int or not 0 < i <= 2**63 - 1 for i in account_ids
@@ -294,10 +380,12 @@ def preview_inspection(**options):
 
 
 def start_inspection(workers: int = DEFAULT_WORKERS, archived: str | bool = "0", mode: str = "inspection", *,
-                     scope="all", account_ids=None, filters=None, source_inspection_id=None) -> tuple[dict, bool]:
+                     scope="all", account_ids=None, filters=None, source_inspection_id=None,
+                     email_source=None, skip_same_domain=False, email_domains=None) -> tuple[dict, bool]:
     workers, archived, mode, selection = _validate_selection(
         workers=workers, archived=archived, mode=mode, scope=scope, account_ids=account_ids,
-        filters=filters, source_inspection_id=source_inspection_id)
+        filters=filters, source_inspection_id=source_inspection_id,
+        email_source=email_source, skip_same_domain=skip_same_domain, email_domains=email_domains)
     lease = acquire_inspection_lease()
     if lease is None:
         active = db.list_account_inspections()["active"]
@@ -307,11 +395,17 @@ def start_inspection(workers: int = DEFAULT_WORKERS, archived: str | bool = "0",
         _recover_orphaned_inspections()
         run, created = db.create_account_inspection(workers=workers, archived=archived, mode=mode, selection=selection)
         if created:
+            live_progress = _LiveInspectionProgress() if mode == "live" else None
+            if live_progress is not None:
+                with _CLAIM_LOCK:
+                    _LIVE_PROGRESS[run["id"]] = live_progress
             try:
-                future = _EXECUTOR.submit(_run_with_lease, run.copy(), lease)
+                future = _EXECUTOR.submit(_run_with_lease, run.copy(), lease, live_progress=live_progress)
                 submitted = True
                 future.add_done_callback(lambda done: _release_cancelled_inspection(done, run, lease))
             except Exception as exc:
+                with _CLAIM_LOCK:
+                    _LIVE_PROGRESS.pop(run["id"], None)
                 run.update(status="failed", error=str(exc)[:200], finished_at=datetime.now().isoformat(timespec="seconds"))
                 db.save_account_inspection(run)
                 raise

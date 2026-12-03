@@ -262,13 +262,19 @@ def _refresh_recent_login(
             raise
         except Exception as exc:
             last_exc = exc
-            is_proxy_403 = route_index == 0 and bool(selected_proxy) and "403" in str(exc)
-            if not is_proxy_403:
+            exc_text = str(exc)
+            is_proxy_retryable = route_index == 0 and bool(selected_proxy) and (
+                "403" in exc_text
+                or isinstance(exc, (ConnectionError, TimeoutError))
+                or type(exc).__name__ in ("ConnectionError", "SSLError", "ProxyError", "TimeoutError", "ConnectTimeout", "ReadTimeout")
+                or "curl: (" in exc_text.lower()
+            )
+            if not is_proxy_retryable:
                 raise
             _append_log(
                 account_id,
-                "Recent Login 代理路线收到 403/会话熔断，"
-                f"关闭失败会话并从 CSRF 开始使用独立直连兜底：{type(exc).__name__}: {str(exc)[:260]}",
+                "Recent Login 代理路线遇到 403/会话熔断或传输故障，"
+                f"关闭失败会话并从 CSRF 开始使用独立直连兜底：{type(exc).__name__}: {exc_text[:260]}",
             )
             if login_session is not None:
                 try:
@@ -391,6 +397,7 @@ def _check_live_in_current_session(
 
 def _run(account_id: int, source: str) -> dict:
     new_email = ""
+    email_changed = False
     task_started = time.monotonic()
     stage = "初始化"
     with _LOCK:
@@ -460,6 +467,7 @@ def _run(account_id: int, source: str) -> dict:
             account_id, ok=True, new_email=new_email, source=source,
             material_line=email_material_line(new_email, source),
         )
+        email_changed = True
         _append_log(account_id, f"本地账号更新成功：current_email={new_email}，旧 AT 已清空，cost={_cost(db_started)}")
         # 抓包显示 verify 后旧 AT 会立刻 401，但当前会话中的 __cf_bm、OAuth
         # Cookie 和出口连续性仍然有效。优先在该会话内重新登录，避免另建会话后
@@ -491,6 +499,11 @@ def _run(account_id: int, source: str) -> dict:
         }
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
+        if email_changed:
+            # 换绑已成功，后续查活/日志故障不能改写为换绑失败，否则“只重试失败”会再次换邮箱。
+            logger.warning("[邮箱换绑] 已成功，但后续处理失败 account_id=%s: %s", account_id, error)
+            return {"ok": True, "id": account_id, "email": new_email,
+                    "live_check_started": False, "live_check_error": error}
         db.finish_account_email_change(account_id, ok=False, new_email=new_email or None, source=source, error=error)
         _append_log(account_id, f"换绑失败：stage={stage} total={_cost(task_started)} error={error}")
         if new_email:
@@ -508,17 +521,18 @@ def _run(account_id: int, source: str) -> dict:
         _SLOTS.release()
 
 
-def enqueue(account_id: int, source: str, trigger: str = "manual") -> dict:
+def enqueue(account_id: int, source: str, trigger: str = "manual", *, executor=None) -> dict:
     account_id = int(account_id)
     source = str(source or "").strip().lower()
-    if not _SLOTS.acquire(blocking=False):
-        return {"accepted": False, "error": "邮箱换绑队列已满"}
     if not db.claim_account_email_change(account_id, source, trigger):
-        _SLOTS.release()
         return {"accepted": False, "busy": True, "error": "账号正在换绑或不存在"}
+    if not _SLOTS.acquire(blocking=False):
+        error = "邮箱换绑队列已满"
+        db.finish_account_email_change(account_id, ok=False, error=error)
+        return {"accepted": False, "error": error}
     _append_log(account_id, f"换绑任务已入队：source={source} trigger={trigger}", clear=True)
     try:
-        future = _EXECUTOR.submit(_run, account_id, source)
+        future = (executor or _EXECUTOR).submit(_run, account_id, source)
         return {"accepted": True, "future": future}
     except Exception as exc:
         _SLOTS.release()

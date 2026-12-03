@@ -295,6 +295,16 @@ def fetch_latest_otp(
         max_wait / poll_interval: 默认走 config 里的值
     """
     _check_task_stop()
+    from core.qqmail_shared_inbox import fetch_latest_otp as _shared_fetch_latest_otp
+
+    return _shared_fetch_latest_otp(
+        email,
+        after_ts=after_ts,
+        max_wait=max_wait,
+        poll_interval=poll_interval,
+        settle_seconds=settle_seconds,
+    )
+
     if not after_ts:
         after_ts = time.time()
     deadline = time.time() + (max_wait or _email_cfg.OTP_MAX_WAIT)

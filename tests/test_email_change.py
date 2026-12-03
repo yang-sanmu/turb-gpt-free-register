@@ -26,12 +26,15 @@ class EmailChangeTests(unittest.TestCase):
     def test_finish_keeps_original_and_switches_current_email(self):
         with tempfile.TemporaryDirectory() as td, patch.multiple(db, **self.storage(Path(td))):
             account_id = db.insert_account(email="old@example.com", access_token="old-token", email_source="outlook")
-            self.assertTrue(db.claim_account_email_change(account_id, "imap"))
-            self.assertTrue(db.mark_account_email_change_running(account_id, "new@example.com"))
-            self.assertTrue(db.finish_account_email_change(
-                account_id, ok=True, new_email="new@example.com", source="imap",
-                material_line="new@example.com----imap-pass",
-            ))
+            with patch.object(db, "_load_accounts", side_effect=AssertionError("换绑不应全量读取账号")), \
+                 patch.object(db, "_save_accounts", side_effect=AssertionError("换绑不应重写整张账号表")):
+                self.assertTrue(db.claim_account_email_change(account_id, "imap"))
+                self.assertFalse(db.claim_account_email_change(account_id, "imap"))
+                self.assertTrue(db.mark_account_email_change_running(account_id, "new@example.com"))
+                self.assertTrue(db.finish_account_email_change(
+                    account_id, ok=True, new_email="new@example.com", source="imap",
+                    material_line="new@example.com----imap-pass",
+                ))
             row = db.get_account(account_id)
             self.assertEqual(row["original_email"], "old@example.com")
             self.assertEqual(row["email"], "new@example.com")

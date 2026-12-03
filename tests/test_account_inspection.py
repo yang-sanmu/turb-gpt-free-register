@@ -141,6 +141,71 @@ class AccountInspectionTests(unittest.TestCase):
                 self.assertEqual(history['items'][0]['processed_count'], 1)
                 self.assertEqual(history['items'][0]['status'], 'completed')
 
+    def test_stop_live_queue_drains_claimed_accounts_and_persists_results(self):
+        client = create_app(auth_code='inspection-test').test_client()
+        headers = {'X-Auth-Code': 'inspection-test', 'Accept-Encoding': 'identity'}
+        started = threading.Barrier(3)
+        finish = threading.Event()
+        finishing = []
+        save_inspection = db.save_account_inspection
+
+        def save(run, **kwargs):
+            if run['status'] == 'stopped':
+                finishing.append(service.list_inspections()['active'])
+            return save_inspection(run, **kwargs)
+
+        def check_live(account, executor, trigger):
+            if not finish.is_set():
+                started.wait(timeout=5)
+                if not finish.wait(10):
+                    raise TimeoutError('test did not release the running checks')
+            return {'ok': True, 'plan_result': {'ok': True}}
+
+        with patch.object(service, '_check_live', side_effect=check_live) as live, \
+             patch.object(db, 'save_account_inspection', side_effect=save), \
+             ThreadPoolExecutor(1) as executor, patch.object(service, '_EXECUTOR', executor):
+            response = client.post('/api/accounts/inspections', headers=headers, json={
+                'mode': 'live', 'workers': 2, 'scope': 'selected', 'account_ids': [1, 2, 3, 4],
+            })
+            self.assertEqual(response.status_code, 202)
+            task_id = response.get_json()['task']['id']
+            url = f'/api/accounts/inspections/{task_id}/stop-queue'
+            try:
+                started.wait(timeout=5)
+                active = client.get('/api/accounts/inspections', headers=headers).get_json()['active']
+                self.assertTrue(active['can_stop'])
+                self.assertEqual(active['running_count'], 2)
+                self.assertEqual(client.post(url).status_code, 401)
+                self.assertEqual(client.post(f'/api/accounts/inspections/{task_id + 1}/stop-queue',
+                                             headers=headers).status_code, 409)
+                self.assertEqual(client.post(url, headers=headers).status_code, 202)
+                self.assertEqual(client.post(url, headers=headers).status_code, 202)
+                active = service.list_inspections()['active']
+                self.assertTrue(active['stop_requested'])
+                self.assertFalse(active['can_stop'])
+                self.assertEqual(active['processed_count'], 0)
+                self.assertEqual(active['running_count'], 2)
+                self.assertEqual(client.post('/api/accounts/inspections', headers=headers,
+                                             json={'mode': 'live'}).status_code, 409)
+            finally:
+                finish.set()
+
+        self.assertEqual(live.call_count, 2)
+        self.assertEqual(len(finishing), 1)
+        self.assertTrue(finishing[0]['stop_requested'])
+        self.assertFalse(finishing[0]['can_stop'])
+        self.assertEqual(finishing[0]['running_count'], 0)
+        history = service.list_inspections()
+        self.assertIsNone(history['active'])
+        stopped = history['items'][0]
+        self.assertEqual(stopped['status'], 'stopped')
+        self.assertEqual(stopped['processed_count'], 2)
+        self.assertEqual(stopped['live_success_count'], 2)
+        self.assertEqual(stopped['plan_success_count'], 2)
+        self.assertEqual(stopped['cancelled_count'], 2)
+        self.assertEqual(stopped['failure_count'], 0)
+        self.assertEqual(client.post(url, headers=headers).status_code, 409)
+
     def test_one_click_plan_skips_deactivated_and_survives_queue_errors(self):
         db.update_account_liveness(1, {'status': 'deactivated', 'error': 'disabled'})
         run, _ = db.create_account_inspection([1, 2, 3, 999], mode='plan')

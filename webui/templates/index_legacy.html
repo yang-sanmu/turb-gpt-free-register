@@ -487,7 +487,7 @@
         <div class="row">
           <div>
             <label class="fld">注册数量
-              <input id="regCount" type="number" min="1" max="200" value="1">
+              <input id="regCount" type="number" min="1" max="1000" value="1">
             </label>
           </div>
           <div>
@@ -596,6 +596,7 @@
 <button type="button" class="btn" id="btnStartInspection" onclick="startAccountInspection()" title="按当前归档筛选巡检账号：本地解析 AT，失效后自动查活及查套餐">一键巡检</button>
 <button type="button" class="btn" id="btnCheckAllPlans" onclick="startAccountInspection('plan')" title="无需勾选，查询当前归档范围内全部账号的套餐">一键查套餐</button>
 <button type="button" class="btn" id="btnCheckAllLive" onclick="startAccountInspection('live')" title="无需勾选，查活当前归档范围内全部账号并刷新 AT">一键查活刷新 AT</button>
+<button type="button" class="btn" id="btnChangeAllEmails" onclick="startAccountInspection('email_change')" title="批量换绑邮箱，查看进度并重试失败账号">一键换绑邮箱</button>
 <button type="button" class="btn" onclick="openInspectionHistory()">任务进度 / 历史</button>
             <button class="btn primary" id="btnCheckSelectedLive" data-live-check-selected="1" title="重新登录选中账号；成功且未封号则标记正常，并刷新最新 AT/accessToken">查活</button>
             <button class="btn primary" id="btnCheckSelectedPlans" disabled title="查询选中账号当前套餐；free 账号会检查 Plus 试用资格">查套餐</button>

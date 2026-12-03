@@ -847,6 +847,12 @@ def create_app(auth_code: str | None = None) -> Flask:
             return jsonify({"ok": False, "error": "page 必须为正整数且不能超出范围"}), 400
         return jsonify({"ok": True, **account_inspection_service.list_inspections(limit=20, offset=(page - 1) * 20)})
 
+    @app.post("/api/accounts/inspections/<int:inspection_id>/stop-queue")
+    def api_stop_account_inspection_queue(inspection_id):
+        if not account_inspection_service.stop_queued_live_checks(inspection_id):
+            return jsonify({"ok": False, "error": "当前 WebUI 没有可停止排队的查活任务"}), 409
+        return jsonify({"ok": True}), 202
+
     @app.get("/api/accounts/inspections/<int:inspection_id>/failures")
     def api_account_inspection_failures(inspection_id):
         try:
@@ -860,8 +866,14 @@ def create_app(auth_code: str | None = None) -> Flask:
             return jsonify({"ok": False, "error": "巡检任务不存在"}), 404
         return jsonify({"ok": True, **result})
 
+    @app.get("/api/accounts/email-change-options")
+    def api_email_change_options():
+        from core.email_change_options import public_options
+        return jsonify({"ok": True, **public_options()})
+
     def inspection_request_options(data):
-        allowed = {"workers", "archived", "mode", "scope", "account_ids", "filters", "source_inspection_id"}
+        allowed = {"workers", "archived", "mode", "scope", "account_ids", "filters", "source_inspection_id",
+                   "email_source", "skip_same_domain", "email_domains"}
         if set(data) - allowed:
             raise ValueError("请求含未知任务参数")
         return data
@@ -2617,8 +2629,8 @@ def create_app(auth_code: str | None = None) -> Flask:
             count = int(data.get("count", 1))
         except (TypeError, ValueError):
             return jsonify({"ok": False, "error": "count 非法"}), 400
-        if count < 1 or count > 200:
-            return jsonify({"ok": False, "error": "count 需在 1~200 之间"}), 400
+        if count < 1 or count > 1000:
+            return jsonify({"ok": False, "error": "count 需在 1~1000 之间"}), 400
 
         # workers 控制本次新提交任务使用的线程池；若和上次不同，服务层会为新任务切换到新池。
         try:

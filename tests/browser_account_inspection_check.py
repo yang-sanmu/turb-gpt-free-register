@@ -9,7 +9,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 root=Path(__file__).resolve().parents[1]
 output=Path(tempfile.mkdtemp(prefix='inspection-ui-'))
-component=(root/'webui/templates/account_inspections.html').read_text()
+component=(root/'webui/templates/account_inspections.html').read_text(encoding='utf-8')
 samples='''[
 {id:128,archived:'only',created_at:'2026-10-17T17:20:10',status:'running',workers:8,total_count:120,checked_count:72,skipped_count:2,invalid_count:18,live_success_count:15,live_failed_count:2,plan_success_count:13,plan_failed_count:1},
 {id:127,archived:'0',created_at:'2026-10-17T16:30:00',finished_at:'2026-10-17T16:34:28',status:'completed',workers:3,total_count:86,checked_count:86,invalid_count:12,live_success_count:10,live_failed_count:2,plan_success_count:9,plan_failed_count:1},
@@ -27,16 +27,16 @@ async function api(url){if(url.includes('/failures'))return {task:{archived:'onl
 with sync_playwright() as p:
     browser=p.chromium.launch(headless=True, channel='chrome')
     for template in ('index.html','index_legacy.html'):
-        css=''.join(re.findall(r'<style>([\s\S]*?)</style>',(root/'webui/templates'/template).read_text()))
+        css=''.join(re.findall(r'<style>([\s\S]*?)</style>',(root/'webui/templates'/template).read_text(encoding='utf-8')))
         # 隔离固定侧栏外壳，仅验证工具栏本身在窄容器中换行，不测试全站侧栏适配。
         layout=browser.new_page(viewport={'width':390,'height':844})
-        source=(root/'webui/templates'/template).read_text()
+        source=(root/'webui/templates'/template).read_text(encoding='utf-8')
         selector='#accountsToolbarV2' if template=='index.html' else '.accounts-actionbar'
         toolbar=layout.evaluate("([source,selector])=>new DOMParser().parseFromString(source,'text/html').querySelector(selector).outerHTML", [source,selector])
         layout.set_content(f'<html><head><style>{css} body {{padding-left:0;}}</style></head><body><main><section class="accounts-panel-v2 card"><div class="accounts-toolbar">{toolbar}</div></section></main></body></html>')
         for width in (320,390,768,1328):
             layout.set_viewport_size({'width':width,'height':844})
-            for button_id in ('btnDeleteDeactivatedAccounts', 'btnCheckAllPlans', 'btnCheckAllLive'):
+            for button_id in ('btnDeleteDeactivatedAccounts', 'btnCheckAllPlans', 'btnCheckAllLive', 'btnChangeAllEmails'):
                 button=layout.locator('#'+button_id)
                 button.scroll_into_view_if_needed()
                 box=button.bounding_box()
@@ -123,21 +123,28 @@ with sync_playwright() as p:
         page.screenshot(path=str(output/f'inspection-empty-{template}.png'))
         # 一键模式的实际表单提交、进度统计、关闭与返回，均使用 mock API。
         page.keyboard.press('Escape')
-        for mode,title in (('plan','查套餐'), ('live','查活刷新 AT')):
+        for mode,title in (('plan','查套餐'), ('live','查活刷新 AT'), ('email_change','换绑邮箱')):
             page.evaluate("""async mode => {
               fixtureItems=[];
               api=async(url,options)=>{
+                if(url.endsWith('/email-change-options'))return {default_source:'cloudflare_domain',sources:[
+                  {value:'cloudflare_domain',label:'Cloudflare 域名邮箱',domains:['zhiaojiyun.com']}]};
                 if(url.endsWith('/preview')) {
                   const request=JSON.parse(options.body);
                   window.lastInspectionPreview=request;
-                  return {ok:true,total_count:request.scope==='selected' ? 0 : request.scope==='failed' ? 3 : 20};
+                  return {ok:true,total_count:request.scope==='selected' ? 0 : request.scope==='failed' ? 3 : 20,
+                    same_domain_excluded_count:request.skip_same_domain ? 5 : 0};
                 }
                 if(options?.method==='POST') {
                   const request=JSON.parse(options.body);
                   if(request.mode!==mode || request.archived!=='only')throw Error('wrong scope/mode');
+                  if(mode==='email_change' && (!request.skip_same_domain || request.email_source!=='cloudflare_domain'
+                    || request.email_domains.join(',')!=='zhiaojiyun.com'))throw Error('wrong email options');
                   fixtureItems=[{id:200,mode,status:'running',archived:'only',workers:3,total_count:20,
                     processed_count:6,checked_count:10,skipped_count:1,plan_success_count:4,
-                    plan_failed_count:1,live_success_count:4,live_failed_count:1,failure_count:1}];
+                    plan_failed_count:1,live_success_count:4,live_failed_count:1,failure_count:1,
+                    email_change_success_count:4,email_change_failed_count:1,same_domain_excluded_count:5,
+                    selection:request}];
                   return {ok:true,task:fixtureItems[0]};
                 }
                 return {active:fixtureItems[0]||null,total:fixtureItems.length,items:fixtureItems};
@@ -148,6 +155,19 @@ with sync_playwright() as p:
             page.set_viewport_size({'width':390,'height':844})
             assert page.locator('#inspectionStartTitle').inner_text()=='启动'+title
             page.wait_for_function('inspectionPreviewReady')
+            if mode=='email_change':
+                assert page.locator('#inspectionEmailDomains').input_value()=='zhiaojiyun.com'
+                page.locator('#inspectionSkipSameDomain').check()
+                page.wait_for_function('inspectionPreviewReady && lastInspectionPreview.skip_same_domain')
+                assert '同域名账号 5 个' in page.locator('#inspectionPreviewCount').inner_text()
+                for width,height in ((320,568),(390,844),(640,360),(1328,800)):
+                    page.set_viewport_size({'width':width,'height':height})
+                    box=page.locator('#inspectionStartDialog').bounding_box()
+                    assert box['x']>=0 and box['x']+box['width']<=width, box
+                    assert box['y']>=0 and box['y']+box['height']<=height, box
+                    page.locator('#btnConfirmInspection').scroll_into_view_if_needed()
+                    assert page.locator('#btnConfirmInspection').is_visible()
+                page.set_viewport_size({'width':390,'height':844})
             page.locator('#inspectionSelectionScope').select_option('failed')
             page.wait_for_function('inspectionPreviewReady && inspectionPreviewCount===3')
             assert page.evaluate('lastInspectionPreview.scope')=='failed'
