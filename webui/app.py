@@ -340,6 +340,10 @@ def create_app(auth_code: str | None = None) -> Flask:
             recovered_extract_links = db.recover_interrupted_extract_links()
             if recovered_extract_links:
                 logger.warning("已恢复 %s 个因 WebUI 重启中断的提链状态", recovered_extract_links)
+            from core import batch_extract_link_service
+            recovered_batch_extracts = batch_extract_link_service.recover_interrupted_runs()
+            if recovered_batch_extracts:
+                logger.warning("已恢复 %s 个因 WebUI 重启中断的一键提链任务", recovered_batch_extracts)
             db.recover_interrupted_account_inspections()
             recovered_live_checks = db.recover_interrupted_live_checks()
             if recovered_live_checks:
@@ -1081,8 +1085,9 @@ def create_app(auth_code: str | None = None) -> Flask:
             return jsonify({"ok": False, "error": f"{type(exc).__name__}: {exc}"}), 400
 
     def _is_extract_eligible(acc: dict) -> bool:
-        plan = str(acc.get("current_plan_type") or acc.get("plan_type") or "").lower()
-        return plan == "free" and bool(acc.get("plus_trial_eligible"))
+        if str(acc.get("live_check_status") or "").strip().lower() == "deactivated":
+            return False
+        return bool(str(acc.get("access_token") or "").strip())
 
     @app.post("/api/accounts/extract-link")
     def api_account_extract_link():
@@ -1095,8 +1100,8 @@ def create_app(auth_code: str | None = None) -> Flask:
             acc = None
         if not acc:
             return jsonify({"ok": False, "error": "账号不存在"}), 404
-        if not _is_extract_eligible(acc):
-            return jsonify({"ok": False, "error": "仅支持 free(可Plus试用) 账号提链；请先查询套餐确认资格"}), 400
+        if str(acc.get("live_check_status") or "").strip().lower() == "deactivated":
+            return jsonify({"ok": False, "error": "该账号已标记已废，无法提链"}), 400
         token = (acc.get("access_token") or "").strip()
         if not token:
             return jsonify({"ok": False, "error": "该账号没有 access_token"}), 400
@@ -1147,12 +1152,10 @@ def create_app(auth_code: str | None = None) -> Flask:
                 continue
             email = acc.get("email")
             if not _is_extract_eligible(acc):
-                skipped.append({"id": acc_id, "email": email, "reason": "不是 free(可Plus试用)"})
+                reason = "账号已废" if str(acc.get("live_check_status") or "").strip().lower() == "deactivated" else "缺少 access_token"
+                skipped.append({"id": acc_id, "email": email, "reason": reason})
                 continue
             token = (acc.get("access_token") or "").strip()
-            if not token:
-                skipped.append({"id": acc_id, "email": email, "reason": "缺少 access_token"})
-                continue
             try:
                 queued = extract_link_service.enqueue_account_extract(
                     account_id=acc_id,
@@ -1183,6 +1186,9 @@ def create_app(auth_code: str | None = None) -> Flask:
             "skipped": skipped,
             "skipped_count": len(skipped),
         }), 202
+
+    from webui.extract_link_routes import register_routes as register_extract_link_routes
+    register_extract_link_routes(app)
 
     @app.post("/api/accounts/codex-agent")
     def api_account_codex_agent():

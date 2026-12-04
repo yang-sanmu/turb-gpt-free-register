@@ -1,0 +1,178 @@
+# -*- coding: utf-8 -*-
+"""Lumen Flow 与一键批量提链 WebUI 路由（独立扩展模块，最小化 webui/app.py 改动）。"""
+from __future__ import annotations
+
+from datetime import datetime
+from flask import Response, jsonify, request
+
+from core import batch_extract_link_service, lumen_flow_client
+
+
+def _batch_request_options(data: dict) -> dict:
+    allowed = {
+        "archived",
+        "eligibility",
+        "scope",
+        "skip_succeeded",
+        "workers",
+        "account_ids",
+        "filters",
+        "source_run_id",
+        "lumen_options",
+    }
+    unknown = set(data) - allowed
+    if unknown:
+        raise ValueError(f"请求含未知参数：{', '.join(sorted(unknown))}")
+    return data
+
+
+def register_routes(app) -> None:
+    @app.get("/api/extract-link/lumen-flow/status")
+    def api_lumen_flow_status():
+        """返回当前提链服务配置摘要，并在使用或指定 Lumen Flow 时查询 /status 与可选 CDK 余额。"""
+        summary = batch_extract_link_service.current_provider_summary()
+        include_status = request.args.get("include_status", "1").strip().lower() not in ("0", "false", "no")
+        include_cdk = request.args.get("include_cdk", "1").strip().lower() not in ("0", "false", "no")
+        force_lumen = request.args.get("provider", "").strip().lower() == "lumen_flow"
+
+        resp: dict = {"ok": True, **summary}
+        if summary.get("provider") != "lumen_flow" and not force_lumen:
+            return jsonify(resp)
+
+        if include_status:
+            try:
+                resp["service_status"] = lumen_flow_client.get_service_status()
+            except Exception as exc:
+                resp["service_status_error"] = str(exc)
+
+        if include_cdk and summary.get("has_cdk"):
+            try:
+                cdk_raw = lumen_flow_client.validate_cdk()
+                resp["cdk_info"] = batch_extract_link_service._sanitize_cdk_info(cdk_raw)
+            except Exception as exc:
+                resp["cdk_error"] = str(exc)
+        return jsonify(resp)
+
+    @app.post("/api/extract-link/lumen-flow/validate-cdk")
+    def api_lumen_flow_validate_cdk():
+        data = request.get_json(silent=True) or {}
+        if not isinstance(data, dict):
+            return jsonify({"ok": False, "error": "请求体必须是有效的 JSON 对象"}), 400
+        code = (str(data.get("cdk") or "").strip()) or None
+        try:
+            info = lumen_flow_client.validate_cdk(cdk=code)
+            return jsonify({
+                "ok": True,
+                "cdk_info": batch_extract_link_service._sanitize_cdk_info(info),
+                "raw_valid": bool(info.get("valid", True)),
+            })
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.post("/api/accounts/extract-link-batch/preview")
+    def api_preview_batch_extract_link():
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"ok": False, "error": "请求体必须是有效的 JSON 对象"}), 400
+        try:
+            result = batch_extract_link_service.preview_batch_extract(**_batch_request_options(data))
+            return jsonify({"ok": True, **result})
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.post("/api/accounts/extract-link-batch")
+    def api_start_batch_extract_link():
+        data = request.get_json(silent=True)
+        if request.get_data() and not isinstance(data, dict):
+            return jsonify({"ok": False, "error": "请求体必须是有效的 JSON 对象"}), 400
+        try:
+            run, created = batch_extract_link_service.start_batch_extract(**_batch_request_options(data or {}))
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        except Exception as exc:
+            return jsonify({"ok": False, "error": f"{type(exc).__name__}: {exc}"}), 500
+        return jsonify({
+            "ok": created,
+            "run": run,
+            "error": "" if created else "已有正在执行的一键提链任务，请查看实时进度",
+        }), 202 if created else 409
+
+    @app.get("/api/accounts/extract-link-batch")
+    def api_list_batch_extract_links():
+        try:
+            page = int(request.args.get("page", 1))
+            if not 1 <= page <= 1 + (2**63 - 1) // 20:
+                raise ValueError("page 超出范围")
+        except (ValueError, TypeError):
+            return jsonify({"ok": False, "error": "page 必须为正整数"}), 400
+        result = batch_extract_link_service.list_runs(limit=20, offset=(page - 1) * 20)
+        return jsonify({"ok": True, **result})
+
+    @app.get("/api/accounts/extract-link-batch/<int:run_id>")
+    def api_get_batch_extract_link_detail(run_id: int):
+        try:
+            succ_page = max(1, int(request.args.get("succeeded_page", 1)))
+            succ_size = max(1, min(500, int(request.args.get("succeeded_size", 200))))
+            fail_page = max(1, int(request.args.get("failed_page", 1)))
+            fail_size = max(1, min(200, int(request.args.get("failed_size", 100))))
+        except (ValueError, TypeError):
+            return jsonify({"ok": False, "error": "分页参数无效"}), 400
+        detail = batch_extract_link_service.get_run_detail(
+            run_id,
+            succeeded_limit=succ_size,
+            succeeded_offset=(succ_page - 1) * succ_size,
+            failed_limit=fail_size,
+            failed_offset=(fail_page - 1) * fail_size,
+        )
+        if detail is None:
+            return jsonify({"ok": False, "error": "一键提链任务不存在"}), 404
+        return jsonify({"ok": True, **detail})
+
+    @app.post("/api/accounts/extract-link-batch/<int:run_id>/stop")
+    def api_stop_batch_extract_link(run_id: int):
+        data = request.get_json(silent=True) or {}
+        force = bool(data.get("force")) if isinstance(data, dict) else False
+        if not batch_extract_link_service.stop_batch_extract(run_id, force=force):
+            return jsonify({"ok": False, "error": "当前没有可停止的一键提链任务"}), 409
+        return jsonify({"ok": True, "force": force}), 202
+
+    @app.post("/api/accounts/extract-link-batch/<int:run_id>/refresh-unknown")
+    def api_refresh_unknown_batch_extract_link(run_id: int):
+        try:
+            stats = batch_extract_link_service.refresh_unknown_items(run_id)
+        except LookupError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 404
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        except Exception as exc:
+            return jsonify({"ok": False, "error": f"{type(exc).__name__}: {exc}"}), 500
+        return jsonify({"ok": True, **stats})
+
+    @app.get("/api/accounts/extract-link-batch/<int:run_id>/export")
+    def api_export_batch_extract_link(run_id: int):
+        items = batch_extract_link_service.export_succeeded_items(run_id)
+        if items is None:
+            return jsonify({"ok": False, "error": "一键提链任务不存在"}), 404
+        fmt = (request.args.get("format") or "links").strip().lower()
+        lines: list[str] = []
+        for item in items:
+            link = (item.get("long_url") or item.get("copy_paste") or item.get("image_url_png") or item.get("image_url_svg") or "").strip()
+            if not link:
+                continue
+            if fmt == "email_link":
+                lines.append(f"{item.get('email') or ''}----{link}")
+            else:
+                lines.append(link)
+        content = "\n".join(lines) + ("\n" if lines else "")
+        if request.args.get("raw", "").strip() == "1":
+            return jsonify({"ok": True, "count": len(lines), "text": content})
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename = f"extract_links_run{run_id}_{fmt}_{ts}.txt"
+        return Response(
+            content,
+            mimetype="text/plain; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "no-store",
+            },
+        )

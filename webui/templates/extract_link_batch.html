@@ -1,0 +1,1247 @@
+<style>
+  .eb-dialog {
+    width: min(1260px, calc(100vw - 40px)); max-width: none; max-height: 90vh; max-height: 90dvh;
+    margin: auto; padding: 0; border: 1px solid var(--line, #d9e2ec); border-radius: 16px;
+    background: var(--surface, #fff); color: var(--text, #172033);
+    box-shadow: 0 24px 80px rgba(15, 23, 42, .22); font: inherit;
+  }
+  .eb-dialog::backdrop { background: rgba(15, 23, 42, .42); backdrop-filter: blur(3px); }
+  .eb-dialog[open] { display: flex; flex-direction: column; }
+  .eb-dialog--start { width: min(640px, calc(100vw - 32px)); }
+  .eb-dialog--qr { width: min(440px, calc(100vw - 32px)); }
+  .eb-dialog form { margin: 0; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  .eb-header { display: flex; align-items: center; gap: 12px; padding: 18px 22px; border-bottom: 1px solid var(--line, #d9e2ec); flex-shrink: 0; }
+  .eb-heading { flex: 1; min-width: 0; }
+  .eb-heading h3 { margin: 0; font-size: 17px; font-weight: 750; line-height: 1.4; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .eb-heading p { margin: 3px 0 0; font-size: 12px; color: var(--muted, #667085); line-height: 1.5; }
+  .eb-body { padding: 18px 22px; overflow: auto; min-height: 0; flex: 1; }
+  .eb-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 22px; border-top: 1px solid var(--line, #d9e2ec); background: var(--soft, #f7f9fc); font-size: 12px; color: var(--muted, #667085); flex-shrink: 0; flex-wrap: wrap; }
+  .eb-footer-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .eb-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 0 12px; border: 1px solid var(--line, #d9e2ec); border-radius: 8px; background: var(--surface, #fff); color: var(--text, #172033); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; text-decoration: none; }
+  .eb-btn[hidden] { display: none; }
+  .eb-btn:hover:not(:disabled) { background: var(--soft, #f7f9fc); border-color: #aebed0; }
+  .eb-btn:disabled { background: #f8fafc; border-color: #e2e8f0; color: #98a2b3; cursor: not-allowed; }
+  .eb-btn--primary { background: var(--blue, #2563eb); border-color: var(--blue, #2563eb); color: #fff; }
+  .eb-btn--primary:hover:not(:disabled) { background: #1d4ed8; border-color: #1d4ed8; }
+  .eb-btn--good { background: #16a34a; border-color: #16a34a; color: #fff; }
+  .eb-btn--good:hover:not(:disabled) { background: #15803d; border-color: #15803d; }
+  .eb-btn--danger { background: #fff1f2; border-color: #fecdd3; color: #be123c; }
+  .eb-btn--danger:hover:not(:disabled) { background: #ffe4e6; border-color: #fda4af; }
+  .eb-btn--sm { min-height: 28px; padding: 0 9px; font-size: 12px; border-radius: 6px; }
+  .eb-close { width: 34px; padding: 0; color: var(--muted, #667085); font-size: 20px; font-weight: 400; }
+  .eb-pill { display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 1.3; background: #f1f5f9; color: #475569; }
+  .eb-pill--running, .eb-pill--queued { background: #eff6ff; color: #2563eb; }
+  .eb-pill--completed, .eb-pill--succeeded { background: #edf9f0; color: #16803c; }
+  .eb-pill--failed { background: #fff1f2; color: #be123c; }
+  .eb-pill--stopped, .eb-pill--interrupted, .eb-pill--canceled, .eb-pill--result_unknown { background: #fff7ed; color: #b45309; }
+  .eb-pill--provider { background: #eef2ff; color: #4338ca; }
+  .eb-notice { padding: 10px 14px; border: 1px solid #dbeafe; border-radius: 10px; background: #f4f8ff; color: #334155; font-size: 12px; line-height: 1.65; margin-bottom: 14px; }
+  .eb-notice--warn { border-color: #fed7aa; background: #fff7ed; color: #9a3412; }
+  .eb-notice--err { border-color: #fecdd3; background: #fff1f2; color: #9f1239; }
+  .eb-notice--good { border-color: #bbf7d0; background: #f0fdf4; color: #166534; }
+  .eb-inline-toast { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; background: #dcfce7; color: #166534; font-size: 12px; font-weight: 600; }
+  .eb-inline-toast[hidden] { display: none; }
+  .eb-field { display: block; font-size: 13px; font-weight: 600; margin: 12px 0 6px; }
+  .eb-input, .eb-select { width: 100%; min-height: 38px; padding: 7px 10px; border: 1px solid var(--line, #d9e2ec); border-radius: 8px; background: var(--surface, #fff); color: var(--text, #172033); font: inherit; font-size: 13px; box-sizing: border-box; }
+  .eb-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+  .eb-grid--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .eb-seg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 6px; }
+  .eb-seg-card { display: flex; align-items: flex-start; gap: 9px; padding: 11px 12px; border: 1.5px solid var(--line, #d9e2ec); border-radius: 10px; cursor: pointer; background: var(--surface, #fff); transition: border-color .15s, background .15s; }
+  .eb-seg-card:has(input:checked) { border-color: var(--blue, #2563eb); background: #f0f6ff; }
+  .eb-seg-card input { width: auto; margin-top: 2px; }
+  .eb-seg-card strong { display: block; font-size: 13px; color: var(--text, #172033); }
+  .eb-seg-card span { display: block; font-size: 11px; color: var(--muted, #667085); margin-top: 2px; line-height: 1.45; }
+  .eb-hint { color: var(--muted, #667085); font-size: 12px; line-height: 1.6; margin: 6px 0 0; }
+  .eb-lumen-box { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--line, #d9e2ec); border-radius: 10px; background: var(--soft, #f7f9fc); }
+  .eb-lumen-box summary { cursor: pointer; font-size: 12px; font-weight: 600; color: #334155; margin-top: 10px; }
+  .eb-kpi-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .eb-kpi { padding: 11px 13px; border: 1px solid var(--line, #d9e2ec); border-radius: 10px; background: var(--surface, #fff); }
+  .eb-kpi--good { border-color: #86efac; background: linear-gradient(180deg, #f0fdf4, #ffffff); }
+  .eb-kpi-label { font-size: 11px; color: var(--muted, #667085); font-weight: 600; }
+  .eb-kpi-val { font-size: 22px; font-weight: 750; font-variant-numeric: tabular-nums; margin-top: 2px; line-height: 1.2; }
+  .eb-kpi--good .eb-kpi-val { color: #15803d; }
+  .eb-kpi--blue .eb-kpi-val { color: #2563eb; }
+  .eb-kpi--red .eb-kpi-val { color: #be123c; }
+  .eb-kpi--amber .eb-kpi-val { color: #b45309; }
+  .eb-progress-wrap { margin-bottom: 14px; }
+  .eb-progress-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; color: #475569; margin-bottom: 6px; flex-wrap: wrap; }
+  .eb-progress-bar { width: 100%; height: 8px; border-radius: 999px; background: #e8eef5; overflow: hidden; }
+  .eb-progress-bar > span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #2563eb, #16a34a); transition: width .25s ease; }
+  .eb-tabs { display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--line, #d9e2ec); margin-bottom: 12px; flex-wrap: wrap; }
+  .eb-tab { padding: 8px 14px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: #64748b; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; margin-bottom: -1px; }
+  .eb-tab:hover { color: var(--text, #172033); }
+  .eb-tab.is-active { color: var(--blue, #2563eb); border-bottom-color: var(--blue, #2563eb); }
+  .eb-tab--good.is-active { color: #15803d; border-bottom-color: #16a34a; }
+  .eb-subbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+  .eb-subbar-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .eb-table-wrap { overflow-x: auto; border: 1px solid var(--line, #d9e2ec); border-radius: 10px; }
+  .eb-table { width: 100%; border-collapse: collapse; font-size: 12.5px; text-align: left; }
+  .eb-table th { padding: 10px 12px; background: var(--soft, #f7f9fc); color: #64748b; font-weight: 600; font-size: 12px; white-space: nowrap; border-bottom: 1px solid var(--line, #d9e2ec); }
+  .eb-table td { padding: 10px 12px; border-bottom: 1px solid #edf1f5; vertical-align: middle; background: var(--surface, #fff); }
+  .eb-table tbody tr:last-child td { border-bottom: 0; }
+  .eb-table tbody tr:hover td { background: #fafcff; }
+  @keyframes ebFlashNew { 0% { background: #dcfce7; } 100% { background: transparent; } }
+  .eb-row--new td { animation: ebFlashNew 2.4s ease-out; }
+  .eb-link-box { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; max-width: 520px; }
+  .eb-link-url { display: inline-block; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #1d4ed8; text-decoration: none; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+  .eb-link-url:hover { text-decoration: underline; }
+  .eb-reason { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 460px; color: #9f1239; }
+  .eb-empty { padding: 34px 16px; text-align: center; color: #94a3b8; font-size: 13px; }
+  .eb-empty strong { display: block; color: #475569; font-size: 14px; margin-bottom: 4px; }
+  .eb-mini-progress { width: 88px; height: 5px; border-radius: 999px; background: #e8eef5; overflow: hidden; display: inline-block; vertical-align: middle; margin-right: 6px; }
+  .eb-mini-progress > span { display: block; height: 100%; background: #2563eb; }
+  .eb-qr-body { display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
+  .eb-qr-body img { max-width: 280px; max-height: 280px; border: 1px solid var(--line, #d9e2ec); border-radius: 10px; background: #fff; padding: 8px; }
+  @media (max-width: 760px) {
+    .eb-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .eb-grid, .eb-grid--3, .eb-seg { grid-template-columns: 1fr; }
+  }
+</style>
+
+<!-- 1. 启动一键提链弹窗 -->
+<dialog id="extractBatchStartDialog" class="eb-dialog eb-dialog--start" aria-labelledby="ebStartTitle">
+  <form onsubmit="submitBatchExtract(event)">
+    <div class="eb-header">
+      <div class="eb-heading">
+        <h3 id="ebStartTitle">一键提链 <span id="ebProviderBadge" class="eb-pill eb-pill--provider">加载中…</span></h3>
+        <p id="ebStartSubtitle">批量并发提取支付链接，实时成功项立即展示并支持复制/二维码/导出</p>
+      </div>
+      <button class="eb-btn eb-btn--sm" type="button" onclick="openBatchExtractHistoryFromStart()">历史 / 进度</button>
+      <button class="eb-btn eb-close" type="button" aria-label="关闭一键提链启动弹窗" onclick="document.getElementById('extractBatchStartDialog').close()">×</button>
+    </div>
+    <div class="eb-body">
+      <div id="ebServiceStatusBox" class="eb-notice" hidden></div>
+
+      <label class="eb-field">账号资格范围</label>
+      <div class="eb-seg" role="radiogroup" aria-label="账号资格范围">
+        <label class="eb-seg-card">
+          <input type="radio" name="ebEligibility" value="all" checked onchange="changeBatchExtractSelection()">
+          <div><strong>所有账号</strong><span>当前范围内有 AT 且未废的全部账号（含未查套餐或 Go/Pro Lite）</span></div>
+        </label>
+        <label class="eb-seg-card">
+          <input type="radio" name="ebEligibility" value="plus_trial" onchange="changeBatchExtractSelection()">
+          <div><strong>仅可 Plus 试用</strong><span>仅限已查套餐为 free 且可 Plus 试用的账号</span></div>
+        </label>
+      </div>
+
+      <label class="eb-field" for="ebScopeSelect">账号来源范围（归档：<span id="ebArchivedLabel">未归档</span>）</label>
+      <select id="ebScopeSelect" class="eb-select" onchange="changeBatchExtractSelection()">
+        <option value="all">当前归档范围全部</option>
+        <option value="filtered">当前筛选结果（所有分页）</option>
+        <option value="selected">已勾选账号</option>
+        <option value="history_failed" id="ebHistoryFailedOption" hidden>重试历史任务的失败项</option>
+      </select>
+
+      <label style="display:flex;align-items:center;gap:8px;margin-top:12px;font-size:13px;cursor:pointer">
+        <input id="ebSkipSucceeded" type="checkbox" checked style="width:auto" onchange="changeBatchExtractSelection()">
+        <span>跳过已提链成功的账号（避免重复消耗额度）</span>
+      </label>
+
+      <!-- Lumen Flow 本次参数覆盖 -->
+      <div id="ebLumenOptionsBox" class="eb-lumen-box" hidden>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
+          <strong style="font-size:13px">Lumen Flow 本次提链参数</strong>
+          <button class="eb-btn eb-btn--sm" type="button" id="ebBtnRefreshLumenStatus" onclick="loadBatchExtractProviderStatus(true, false)">刷新服务 / CDK</button>
+        </div>
+        <div class="eb-grid">
+          <div>
+            <label class="eb-field" style="margin-top:0" for="ebLumenPaymentMethod">支付方式</label>
+            <select id="ebLumenPaymentMethod" class="eb-select" onchange="onBatchExtractLumenChange()">
+              <option value="IDEAL">IDEAL</option>
+              <option value="UPI">UPI</option>
+              <option value="PIX">PIX</option>
+              <option value="PAYPAL">PAYPAL</option>
+              <option value="KAKAO_PAY">KAKAO_PAY</option>
+              <option value="MOMO">MOMO</option>
+              <option value="BLIK">BLIK</option>
+              <option value="TWINT">TWINT</option>
+              <option value="GCASH">GCASH</option>
+              <option value="GOPAY">GOPAY</option>
+            </select>
+          </div>
+          <div>
+            <label class="eb-field" style="margin-top:0" for="ebLumenPlanName">套餐</label>
+            <select id="ebLumenPlanName" class="eb-select" onchange="onBatchExtractLumenChange()">
+              <option value="chatgptplusplan">ChatGPT Plus (chatgptplusplan)</option>
+              <option value="chatgptgoplan">ChatGPT Go (chatgptgoplan)</option>
+              <option value="chatgptprolite">ChatGPT Pro Lite (chatgptprolite)</option>
+            </select>
+          </div>
+          <div>
+            <label class="eb-field" style="margin-top:0" for="ebLumenProcessingMode">处理模式</label>
+            <select id="ebLumenProcessingMode" class="eb-select" onchange="onBatchExtractLumenChange()">
+              <option value="auto">自动跟随服务端规则</option>
+              <option value="STANDARD">STANDARD（标准模式）</option>
+              <option value="STRICT">STRICT（严格模式）</option>
+            </select>
+          </div>
+          <div>
+            <label class="eb-field" style="margin-top:0" for="ebLumenMaxConcurrent">执行并发（0=沿用 CDK 默认）</label>
+            <input id="ebLumenMaxConcurrent" class="eb-input" type="number" min="0" max="100" step="1" value="0">
+          </div>
+        </div>
+        <div id="ebLumenCountryWrap" style="margin-top:10px" hidden>
+          <label class="eb-field" style="margin-top:0" for="ebLumenCheckoutCountry">PayPal 结账国家（两位 ISO 代码，如 DE；留空自动选择）</label>
+          <input id="ebLumenCheckoutCountry" class="eb-input" type="text" maxlength="2" placeholder="自动选择" list="ebPaypalMarketsList" onchange="previewBatchExtract()">
+          <datalist id="ebPaypalMarketsList"></datalist>
+          <p id="ebLumenCountryHint" class="eb-hint"></p>
+        </div>
+        <details>
+          <summary>高级选项（优惠开关 / 活动 ID / Go 优惠码 / 金额上限）</summary>
+          <div class="eb-grid" style="margin-top:8px">
+            <div>
+              <label class="eb-field" style="margin-top:0" for="ebLumenApplyPromotion">应用优惠</label>
+              <select id="ebLumenApplyPromotion" class="eb-select" onchange="previewBatchExtract()">
+                <option value="auto">按套餐默认</option>
+                <option value="true">强制开启 (true)</option>
+                <option value="false">强制关闭 (false)</option>
+              </select>
+            </div>
+            <div>
+              <label class="eb-field" style="margin-top:0" for="ebLumenMaxAmountCents">金额上限（分，0=仅零元，-1=不限）</label>
+              <input id="ebLumenMaxAmountCents" class="eb-input" type="number" step="1" value="0" onchange="previewBatchExtract()">
+            </div>
+            <div>
+              <label class="eb-field" style="margin-top:0" for="ebLumenCampaignId">优惠活动 ID（可选）</label>
+              <input id="ebLumenCampaignId" class="eb-input" type="text" placeholder="如 plus-1-month-free" onchange="previewBatchExtract()">
+            </div>
+            <div>
+              <label class="eb-field" style="margin-top:0" for="ebLumenPromoCode">Go 优惠码（可选）</label>
+              <input id="ebLumenPromoCode" class="eb-input" type="text" maxlength="255" placeholder="不可与优惠活动 ID 同用" onchange="previewBatchExtract()">
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <!-- 非 Lumen Flow 并发线程 -->
+      <div id="ebGenericWorkersBox" style="margin-top:12px" hidden>
+        <label class="eb-field" style="margin-top:0" for="ebGenericWorkers">并发线程数（1–16）</label>
+        <input id="ebGenericWorkers" class="eb-input" type="number" min="1" max="16" step="1" value="3">
+      </div>
+
+      <div class="eb-notice" style="margin-top:14px;margin-bottom:0;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+        <div id="ebPreviewText" role="status">正在统计预计执行账号…</div>
+        <button class="eb-btn eb-btn--sm" type="button" onclick="previewBatchExtract()">重新统计</button>
+      </div>
+    </div>
+    <div class="eb-footer">
+      <span>可与查活/查套餐并行；关闭进度窗口后仍在后台执行</span>
+      <div class="eb-footer-actions">
+        <button class="eb-btn" type="button" onclick="document.getElementById('extractBatchStartDialog').close()">取消</button>
+        <button class="eb-btn eb-btn--good" id="ebBtnConfirmStart" type="submit" disabled>开始一键提链</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<!-- 2. 实时进度与成功结果弹窗 -->
+<dialog id="extractBatchProgressDialog" class="eb-dialog" aria-labelledby="ebProgressTitle">
+  <div class="eb-header">
+    <div class="eb-heading">
+      <h3 id="ebProgressTitle">
+        <span id="ebProgressTitleText">一键提链 · 实时进度</span>
+        <span id="ebProgressStatusPill" class="eb-pill">加载中</span>
+        <span id="ebProgressProviderPill" class="eb-pill eb-pill--provider" hidden></span>
+        <span id="ebInlineNotice" class="eb-inline-toast" hidden></span>
+      </h3>
+      <p id="ebProgressMeta">每 2.5 秒自动更新 · 实时成功的链接会立刻显示在下方列表</p>
+    </div>
+    <button class="eb-btn eb-btn--sm" id="ebBtnNewRun" type="button" onclick="openBatchExtractStartFromProgress()" hidden>新建提链</button>
+    <button class="eb-btn eb-btn--sm" id="ebBtnRefreshDetail" type="button" onclick="refreshBatchExtractView()">刷新</button>
+    <button class="eb-btn eb-close" type="button" aria-label="关闭一键提链进度弹窗" onclick="document.getElementById('extractBatchProgressDialog').close()">×</button>
+  </div>
+  <div class="eb-body">
+    <div id="ebRunAlertBox" class="eb-notice eb-notice--err" hidden></div>
+
+    <div class="eb-progress-wrap" id="ebProgressSummaryWrap" hidden>
+      <div class="eb-progress-meta">
+        <span id="ebProgressFraction">进度：0 / 0 · 0%</span>
+        <span id="ebProgressCdkMeta"></span>
+      </div>
+      <div class="eb-progress-bar" role="progressbar" aria-label="一键提链进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <span id="ebProgressBarFill" style="width:0%"></span>
+      </div>
+    </div>
+
+    <div class="eb-kpi-grid" id="ebKpiGrid" hidden>
+      <div class="eb-kpi eb-kpi--good"><div class="eb-kpi-label">实时成功</div><div class="eb-kpi-val" id="ebKpiSucceeded">0</div></div>
+      <div class="eb-kpi eb-kpi--blue"><div class="eb-kpi-label">进行中 / 排队</div><div class="eb-kpi-val" id="ebKpiActive">0</div></div>
+      <div class="eb-kpi"><div class="eb-kpi-label">待提交</div><div class="eb-kpi-val" id="ebKpiPending">0</div></div>
+      <div class="eb-kpi eb-kpi--red"><div class="eb-kpi-label">失败</div><div class="eb-kpi-val" id="ebKpiFailed">0</div></div>
+      <div class="eb-kpi eb-kpi--amber"><div class="eb-kpi-label">跳过 / 取消 / 待确认</div><div class="eb-kpi-val" id="ebKpiOther">0</div></div>
+    </div>
+
+    <div class="eb-tabs" role="tablist">
+      <button type="button" class="eb-tab eb-tab--good is-active" data-eb-tab="succeeded" onclick="switchBatchExtractTab('succeeded')">实时成功 (<span id="ebTabCountSucceeded">0</span>)</button>
+      <button type="button" class="eb-tab" data-eb-tab="active" onclick="switchBatchExtractTab('active')">进行中 / 排队 (<span id="ebTabCountActive">0</span>)</button>
+      <button type="button" class="eb-tab" data-eb-tab="failed" onclick="switchBatchExtractTab('failed')">失败 / 跳过 (<span id="ebTabCountFailed">0</span>)</button>
+      <button type="button" class="eb-tab" data-eb-tab="history" onclick="switchBatchExtractTab('history')">历史任务</button>
+    </div>
+
+    <!-- Tab 1: 实时成功 -->
+    <div id="ebPanelSucceeded">
+      <div class="eb-subbar">
+        <div class="eb-subbar-actions">
+          <button class="eb-btn eb-btn--sm eb-btn--good" type="button" id="ebBtnCopyAllLinks" onclick="copyAllBatchExtractLinks('links')" disabled>复制全部链接</button>
+          <button class="eb-btn eb-btn--sm" type="button" id="ebBtnCopyAllEmailLinks" onclick="copyAllBatchExtractLinks('email_link')" disabled>复制 邮箱----链接</button>
+          <button class="eb-btn eb-btn--sm" type="button" id="ebBtnExportLinks" onclick="downloadBatchExtractLinks('links')" disabled>导出链接 TXT</button>
+          <button class="eb-btn eb-btn--sm" type="button" id="ebBtnExportEmailLinks" onclick="downloadBatchExtractLinks('email_link')" disabled>导出 邮箱----链接</button>
+        </div>
+        <input id="ebSucceededFilter" class="eb-input" style="width:240px;min-height:30px;padding:4px 10px" type="text" placeholder="筛选实时成功邮箱 / 链接…" oninput="renderBatchExtractSucceededTable()">
+      </div>
+      <div id="ebSucceededContent"></div>
+    </div>
+
+    <!-- Tab 2: 进行中 -->
+    <div id="ebPanelActive" hidden>
+      <div id="ebActiveContent"></div>
+    </div>
+
+    <!-- Tab 3: 失败 / 跳过 -->
+    <div id="ebPanelFailed" hidden>
+      <div id="ebFailedContent"></div>
+    </div>
+
+    <!-- Tab 4: 历史记录 -->
+    <div id="ebPanelHistory" hidden>
+      <div id="ebHistoryContent"></div>
+    </div>
+  </div>
+  <div class="eb-footer">
+    <span id="ebFooterHint">实时结果自动写入账号列表</span>
+    <div class="eb-footer-actions">
+      <button class="eb-btn eb-btn--danger" id="ebBtnStopQueue" type="button" onclick="stopBatchExtractRun(false)" hidden>停止排队</button>
+      <button class="eb-btn eb-btn--danger" id="ebBtnForceCancel" type="button" onclick="stopBatchExtractRun(true)" hidden>强制取消进行中</button>
+      <button class="eb-btn" id="ebBtnRefreshUnknown" type="button" onclick="refreshBatchExtractUnknown()" hidden>核对待确认</button>
+      <button class="eb-btn eb-btn--primary" id="ebBtnRetryFailed" type="button" onclick="retryBatchExtractFailed()" hidden>重试失败项</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- 3. Top-Layer 二维码查看弹窗（覆盖在 showModal 对话框之上） -->
+<dialog id="extractBatchQrDialog" class="eb-dialog eb-dialog--qr" aria-labelledby="ebQrTitle">
+  <div class="eb-header">
+    <div class="eb-heading"><h3 id="ebQrTitle">支付二维码</h3><p id="ebQrSubtitle"></p></div>
+    <button class="eb-btn eb-close" type="button" aria-label="关闭二维码弹窗" onclick="document.getElementById('extractBatchQrDialog').close()">×</button>
+  </div>
+  <div class="eb-body eb-qr-body">
+    <img id="ebQrImg" alt="支付二维码">
+    <div class="eb-footer-actions">
+      <button class="eb-btn eb-btn--sm eb-btn--good" type="button" id="ebQrCopyBtn">复制二维码链接</button>
+      <a class="eb-btn eb-btn--sm eb-btn--primary" id="ebQrOpenBtn" target="_blank" rel="noopener noreferrer">新窗口打开</a>
+    </div>
+  </div>
+</dialog>
+
+<script>
+(() => {
+  const EB_STORAGE_KEY = 'gpt_console_extract_batch_active_run';
+  let ebProviderSummary = null;
+  let ebLumenStatus = null;
+  let ebArchived = '0';
+  let ebFilters = {};
+  let ebSelectedIds = [];
+  let ebSourceRunId = null;
+  let ebPreviewReady = false;
+  let ebPreviewCount = 0;
+  let ebPreviewVersion = 0;
+  let ebStartReady = false;
+  let ebStartOpenVersion = 0;
+
+  let ebActiveRun = null;
+  let ebCurrentRunId = null;
+  let ebCurrentDetail = null;
+  let ebActiveTab = 'succeeded';
+  let ebKnownSucceededIds = new Set();
+  let ebLastSucceededTotalForAccountsRefresh = 0;
+  let ebLastAccountsRefreshAt = 0;
+  let ebStarting = false;
+  let ebLoadingDetail = false;
+  let ebDetailVersion = 0;
+  let ebDetailRefreshPending = false;
+  let ebCopyStore = new Map();
+  let ebCopySeq = 0;
+  let ebNoticeTimer = null;
+  let ebHistoryPage = 1;
+  let ebHistoryTotal = 0;
+  const ebRunsById = new Map();
+  const ebLastMarkup = new Map();
+
+  function ebSetHtmlIfChanged(wrap, key, markup) {
+    if (ebLastMarkup.get(key) === markup) return false;
+    ebLastMarkup.set(key, markup);
+    wrap.innerHTML = markup;
+    return true;
+  }
+
+  const EB_STATUS_LABELS = {
+    queued: '排队中', running: '进行中', completed: '已完成',
+    stopped: '已停止', failed: '失败', interrupted: '已中断',
+    succeeded: '提链成功', skipped: '已跳过', canceled: '已取消', result_unknown: '待确认',
+  };
+  const EB_ELIGIBILITY_LABELS = { all: '所有账号', plus_trial: '仅可 Plus 试用' };
+  const EB_SCOPE_LABELS = { all: '全部', filtered: '当前筛选', selected: '已勾选', history_failed: '重试失败项' };
+
+  function ebEsc(s) {
+    return typeof esc === 'function' ? esc(s) : String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+  function ebFlashNotice(text) {
+    const el = document.getElementById('ebInlineNotice');
+    if (el) {
+      el.textContent = text;
+      el.hidden = false;
+      clearTimeout(ebNoticeTimer);
+      ebNoticeTimer = setTimeout(() => { el.hidden = true; }, 2600);
+    }
+    if (typeof showToast === 'function') showToast(text);
+  }
+  async function ebCopy(text, label = '已复制') {
+    if (!text) return;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        // showModal() 顶层对话框打开时 document.body 为 inert，临时 textarea 必须挂在最上层对话框内才能选中复制
+        const host = ['extractBatchQrDialog', 'extractBatchProgressDialog', 'extractBatchStartDialog']
+          .map(id => document.getElementById(id))
+          .find(el => el && el.open) || document.body;
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        ta.style.top = '0';
+        ta.style.opacity = '0';
+        host.appendChild(ta);
+        ta.focus();
+        ta.select();
+        const ok = typeof document.execCommand === 'function' ? document.execCommand('copy') : false;
+        ta.remove();
+        if (!ok) throw new Error('execCommand copy failed');
+      }
+      ebFlashNotice(label);
+    } catch (_) {
+      ebFlashNotice('复制失败，请手动复制');
+    }
+  }
+  function ebCopyBtn(label, value, extraCls = '') {
+    if (!value) return '';
+    const key = 'eb' + (++ebCopySeq);
+    ebCopyStore.set(key, value);
+    return `<button type="button" class="eb-btn eb-btn--sm ${extraCls}" data-eb-copy="${key}">${ebEsc(label)}</button>`;
+  }
+  function ebFormatTime(val) {
+    if (!val) return '—';
+    return String(val).replace('T', ' ').replace(/\.\d+$/, '');
+  }
+  function ebFormatExpire(val) {
+    if (!val) return '—';
+    if (typeof _fmtExtractExpire === 'function') return _fmtExtractExpire(val) || String(val);
+    return ebFormatTime(val);
+  }
+  function ebArchivedName(val) {
+    return val === 'only' ? '已归档' : (val === 'all' ? '全部账号' : '未归档');
+  }
+
+  function ebUpdateToolbarButton() {
+    const btn = document.getElementById('btnBatchExtractLinks');
+    if (!btn) return;
+    btn.disabled = ebStarting;
+    if (ebStarting) {
+      btn.textContent = '启动提链中…';
+      return;
+    }
+    if (ebActiveRun) {
+      const succ = Number(ebActiveRun.succeeded_count || 0);
+      const total = Number(ebActiveRun.total_count || 0);
+      btn.textContent = `一键提链 · 进度 (${succ}/${total})`;
+    } else {
+      btn.textContent = '一键提链';
+    }
+  }
+
+  function ebGetEligibility() {
+    const checked = document.querySelector('input[name="ebEligibility"]:checked');
+    return checked ? checked.value : 'all';
+  }
+
+  function ebBuildRequestPayload() {
+    const scope = document.getElementById('ebScopeSelect').value;
+    const payload = {
+      archived: ebArchived,
+      eligibility: ebGetEligibility(),
+      scope,
+      skip_succeeded: !!document.getElementById('ebSkipSucceeded').checked,
+    };
+    if (scope === 'filtered') payload.filters = { ...ebFilters };
+    if (scope === 'selected') payload.account_ids = [...ebSelectedIds];
+    if (scope === 'history_failed') payload.source_run_id = ebSourceRunId;
+
+    if (ebProviderSummary?.provider === 'lumen_flow') {
+      const pm = document.getElementById('ebLumenPaymentMethod').value;
+      const lumen = {
+        payment_method: pm,
+        plan_name: document.getElementById('ebLumenPlanName').value,
+        processing_mode: document.getElementById('ebLumenProcessingMode').value,
+        apply_promotion: document.getElementById('ebLumenApplyPromotion').value,
+        promotion_campaign_id: document.getElementById('ebLumenCampaignId').value.trim(),
+        promo_code: document.getElementById('ebLumenPromoCode').value.trim(),
+        max_amount_cents: Number(document.getElementById('ebLumenMaxAmountCents').value || 0),
+        max_concurrent: Number(document.getElementById('ebLumenMaxConcurrent').value || 0),
+      };
+      if (pm === 'PAYPAL') {
+        // 显式传递空串，确保清空输入框时能覆盖系统配置中的默认国家为“自动选择”
+        lumen.checkout_country = document.getElementById('ebLumenCheckoutCountry').value.trim().toUpperCase();
+      }
+      payload.lumen_options = lumen;
+    } else {
+      payload.workers = Number(document.getElementById('ebGenericWorkers').value || 3);
+    }
+    return payload;
+  }
+
+  function ebRenderServiceStatusBox() {
+    const box = document.getElementById('ebServiceStatusBox');
+    if (!ebProviderSummary || ebProviderSummary.provider !== 'lumen_flow') {
+      box.hidden = true;
+      return;
+    }
+    const pm = document.getElementById('ebLumenPaymentMethod').value;
+    const parts = [];
+    let cls = 'eb-notice';
+
+    const st = ebLumenStatus?.service_status;
+    if (st) {
+      if (st.acceptingTasks === false) {
+        cls = 'eb-notice eb-notice--err';
+        parts.push('<strong>服务状态：暂停接收新任务</strong>');
+      } else {
+        parts.push('<strong>服务状态：正常接收中</strong>');
+      }
+      const strictList = Array.isArray(st.strictModePaymentMethods) ? st.strictModePaymentMethods : [];
+      if (strictList.includes(pm)) {
+        parts.push(`<span>当前 ${ebEsc(pm)} 要求 STRICT 模式（服务端强制，将按 STRICT 提交）</span>`);
+      }
+      parts.push(`<span>自定义代理：${st.acceptUserProxy ? '已开放' : '未开放（将自动省略 proxyUrl）'}</span>`);
+      const blocked = st.blockedEmailDomains && (st.blockedEmailDomains[pm] || st.blockedEmailDomains[pm.toLowerCase()]);
+      if (Array.isArray(blocked) && blocked.length) {
+        parts.push(`<span>${ebEsc(pm)} 限制域名：${ebEsc(blocked.join(', '))}</span>`);
+      }
+    } else if (ebLumenStatus?.service_status_error) {
+      cls = 'eb-notice eb-notice--warn';
+      parts.push(`<span>服务状态暂不可读：${ebEsc(ebLumenStatus.service_status_error)}</span>`);
+    }
+
+    const cdk = ebLumenStatus?.cdk_info;
+    if (cdk) {
+      const rem = Number(cdk.remainingUses ?? 0);
+      const resv = Number(cdk.reservedUses ?? 0);
+      const cdkTag = rem === 0 && resv > 0
+        ? `CDK 可用 0（全部 ${resv} 次预占中，仍有效可排队）`
+        : `CDK 可用 ${rem} 次 · 预占 ${resv} 次`;
+      parts.push(`<strong>${ebEsc(cdkTag)}</strong>`);
+      if (Array.isArray(cdk.allowedPlans) && cdk.allowedPlans.length) {
+        parts.push(`<span>允许套餐：${ebEsc(cdk.allowedPlans.join(', '))}</span>`);
+      }
+      if (cdk.maxConcurrent || cdk.maxActiveTasks) {
+        parts.push(`<span>默认并发 ${ebEsc(cdk.defaultConcurrent ?? '-')} / 最大并发 ${ebEsc(cdk.maxConcurrent ?? '-')} / 活动上限 ${ebEsc(cdk.maxActiveTasks ?? '-')}</span>`);
+      }
+    } else if (ebLumenStatus?.cdk_error) {
+      cls = 'eb-notice eb-notice--err';
+      parts.push(`<strong>CDK 校验失败：${ebEsc(ebLumenStatus.cdk_error)}</strong>`);
+    } else if (!ebProviderSummary.has_cdk) {
+      cls = 'eb-notice eb-notice--err';
+      parts.push('<strong>未配置 LUMEN_FLOW_CDK，请先到「系统配置 -> 提链」填写</strong>');
+    }
+
+    // PayPal 市场提示
+    const countryWrap = document.getElementById('ebLumenCountryWrap');
+    countryWrap.hidden = pm !== 'PAYPAL';
+    if (pm === 'PAYPAL') {
+      const markets = Array.isArray(st?.paypalMarkets) ? st.paypalMarkets : [];
+      const dl = document.getElementById('ebPaypalMarketsList');
+      dl.innerHTML = markets.map(m => `<option value="${ebEsc(m.country)}">${ebEsc(m.country)} (${ebEsc(m.currency || '')}${m.requiresCustomProxy ? ' · 需自定义代理' : ''})</option>`).join('');
+      document.getElementById('ebLumenCountryHint').textContent = markets.length
+        ? '可选市场：' + markets.map(m => `${m.country}(${m.currency || ''}${m.requiresCustomProxy ? ',需代理' : ''})`).join(' / ')
+        : '当前服务端仅支持自动选择或未返回固定市场列表，建议留空。';
+    }
+
+    box.className = cls;
+    box.innerHTML = parts.join(' &nbsp;·&nbsp; ');
+    box.hidden = !parts.length;
+  }
+
+  window.loadBatchExtractProviderStatus = async function (refreshRemote = true, populateDefaults = true, openVer = null) {
+    const btn = document.getElementById('ebBtnRefreshLumenStatus');
+    if (btn) btn.disabled = true;
+    try {
+      const data = await api('/api/extract-link/lumen-flow/status?include_status=' + (refreshRemote ? '1' : '0') + '&include_cdk=' + (refreshRemote ? '1' : '0'));
+      if (openVer !== null && openVer !== ebStartOpenVersion) return;
+      ebProviderSummary = data;
+      ebLumenStatus = data;
+      document.getElementById('ebProviderBadge').textContent = `${data.provider_label || data.provider} (${String(data.link_type || '').toUpperCase()})`;
+      const isLumen = data.provider === 'lumen_flow';
+      document.getElementById('ebLumenOptionsBox').hidden = !isLumen;
+      document.getElementById('ebGenericWorkersBox').hidden = isLumen;
+      if (populateDefaults) {
+        if (isLumen && data.lumen_options) {
+          const o = data.lumen_options;
+          document.getElementById('ebLumenPaymentMethod').value = o.payment_method || 'IDEAL';
+          document.getElementById('ebLumenPlanName').value = o.plan_name || 'chatgptplusplan';
+          document.getElementById('ebLumenProcessingMode').value = o.processing_mode || 'auto';
+          document.getElementById('ebLumenMaxConcurrent').value = o.max_concurrent || 0;
+          document.getElementById('ebLumenCheckoutCountry').value = o.checkout_country || '';
+          document.getElementById('ebLumenApplyPromotion').value = o.apply_promotion || 'auto';
+          document.getElementById('ebLumenCampaignId').value = o.promotion_campaign_id || '';
+          document.getElementById('ebLumenPromoCode').value = o.promo_code || '';
+          document.getElementById('ebLumenMaxAmountCents').value = o.max_amount_cents ?? 0;
+        } else if (data.default_workers) {
+          document.getElementById('ebGenericWorkers').value = data.default_workers;
+        }
+      }
+      ebRenderServiceStatusBox();
+    } catch (err) {
+      document.getElementById('ebProviderBadge').textContent = '配置读取失败';
+      const box = document.getElementById('ebServiceStatusBox');
+      box.className = 'eb-notice eb-notice--err';
+      box.textContent = '读取提链服务配置失败：' + err.message;
+      box.hidden = false;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  window.onBatchExtractLumenChange = function () {
+    ebRenderServiceStatusBox();
+    void previewBatchExtract();
+  };
+
+  window.changeBatchExtractSelection = function () {
+    void previewBatchExtract();
+  };
+
+  window.previewBatchExtract = async function () {
+    if (!ebStartReady) return;
+    const version = ++ebPreviewVersion;
+    ebPreviewReady = false;
+    ebPreviewCount = 0;
+    document.getElementById('ebBtnConfirmStart').disabled = true;
+    document.getElementById('ebPreviewText').textContent = '正在统计预计执行账号…';
+    try {
+      const payload = ebBuildRequestPayload();
+      const data = await api('/api/accounts/extract-link-batch/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (version !== ebPreviewVersion || !ebStartReady) return;
+      ebPreviewCount = Number(data.total_count || 0);
+      ebPreviewReady = true;
+      const skippedSucc = Number(data.skipped_succeeded_count || 0);
+      const busy = Number(data.busy_excluded_count || 0);
+      const extras = [];
+      if (skippedSucc) extras.push(`已跳过已成功 ${skippedSucc} 个`);
+      if (busy) extras.push(`排除提链中/待确认 ${busy} 个`);
+      document.getElementById('ebPreviewText').innerHTML =
+        `预计提链 <strong>${ebPreviewCount}</strong> 个账号` + (extras.length ? `（${extras.join('，')}）` : '');
+      document.getElementById('ebBtnConfirmStart').disabled = ebStarting || !ebStartReady || ebPreviewCount < 1;
+    } catch (err) {
+      if (version !== ebPreviewVersion) return;
+      document.getElementById('ebPreviewText').textContent = '统计失败：' + err.message;
+      document.getElementById('ebBtnConfirmStart').disabled = true;
+    }
+  };
+
+  window.openBatchExtractDialog = async function (retry = null) {
+    if (ebActiveRun) {
+      openBatchExtractProgress(Number(ebActiveRun.id));
+      return;
+    }
+    // 打开弹窗即刻作废上次预览并锁定提交，直至服务状态加载与历史参数回填全部完成
+    const openVer = ++ebStartOpenVersion;
+    ebStartReady = false;
+    ebPreviewVersion++;
+    ebPreviewReady = false;
+    ebPreviewCount = 0;
+    document.getElementById('ebBtnConfirmStart').disabled = true;
+    document.getElementById('ebPreviewText').textContent = '正在加载配置并统计账号…';
+
+    ebArchived = retry?.archived || (typeof SHOW_ARCHIVED_ACCOUNTS !== 'undefined' && SHOW_ARCHIVED_ACCOUNTS ? 'only' : '0');
+    ebSourceRunId = retry?.runId || null;
+    ebSelectedIds = typeof ACCOUNT_SELECTED === 'undefined' ? [] : Array.from(ACCOUNT_SELECTED).map(Number).filter(n => Number.isInteger(n) && n > 0);
+    const valOf = id => document.getElementById(id)?.value || '';
+    ebFilters = {
+      q: typeof getAccountsQuery === 'function' ? getAccountsQuery() : valOf('qAccounts'),
+      plan: typeof getAccountsPlanFilter === 'function' ? getAccountsPlanFilter() : '',
+      codex_status: typeof getAccountsCodexFilter === 'function' ? getAccountsCodexFilter() : '',
+      totp_status: typeof getAccountsTotpFilter === 'function' ? getAccountsTotpFilter() : '',
+      date_from: valOf('dateFromAccountsV2'),
+      date_to: valOf('dateToAccountsV2'),
+    };
+
+    document.getElementById('ebArchivedLabel').textContent = ebArchivedName(ebArchived);
+    document.getElementById('ebHistoryFailedOption').hidden = !retry;
+    const scopeSel = document.getElementById('ebScopeSelect');
+    scopeSel.value = retry ? 'history_failed' : 'all';
+    const eligVal = retry?.eligibility || 'all';
+    document.querySelectorAll('input[name="ebEligibility"]').forEach(el => { el.checked = (el.value === eligVal); });
+    document.getElementById('ebSkipSucceeded').checked = true;
+
+    document.getElementById('extractBatchStartDialog').showModal();
+    await window.loadBatchExtractProviderStatus(true, true, openVer);
+    if (openVer !== ebStartOpenVersion) return;
+    // 历史失败重试时沿用原任务参数（用户仍可手动修改）
+    if (retry) {
+      if (ebProviderSummary?.provider === 'lumen_flow' && retry.lumen_options) {
+        const o = retry.lumen_options;
+        document.getElementById('ebLumenPaymentMethod').value = o.payment_method || 'IDEAL';
+        document.getElementById('ebLumenPlanName').value = o.plan_name || 'chatgptplusplan';
+        document.getElementById('ebLumenProcessingMode').value = retry.resolved_processing_mode || o.processing_mode || 'auto';
+        document.getElementById('ebLumenMaxConcurrent').value = o.max_concurrent || 0;
+        document.getElementById('ebLumenCheckoutCountry').value = o.checkout_country || '';
+        document.getElementById('ebLumenApplyPromotion').value = o.apply_promotion || 'auto';
+        document.getElementById('ebLumenCampaignId').value = o.promotion_campaign_id || '';
+        document.getElementById('ebLumenPromoCode').value = o.promo_code || '';
+        document.getElementById('ebLumenMaxAmountCents').value = o.max_amount_cents ?? 0;
+        ebRenderServiceStatusBox();
+      } else if (ebProviderSummary?.provider !== 'lumen_flow' && retry.workers) {
+        document.getElementById('ebGenericWorkers').value = retry.workers;
+      }
+    }
+    ebStartReady = true;
+    await previewBatchExtract();
+  };
+
+  window.openBatchExtractHistoryFromStart = function () {
+    document.getElementById('extractBatchStartDialog').close();
+    openBatchExtractProgress(ebActiveRun ? Number(ebActiveRun.id) : null, 'history');
+  };
+
+  window.openBatchExtractStartFromProgress = function () {
+    document.getElementById('extractBatchProgressDialog').close();
+    void openBatchExtractDialog();
+  };
+
+  window.submitBatchExtract = async function (event) {
+    event.preventDefault();
+    if (ebStarting || !ebStartReady || !ebPreviewReady || ebPreviewCount < 1) return;
+    ebStarting = true;
+    ebUpdateToolbarButton();
+    document.getElementById('ebBtnConfirmStart').disabled = true;
+    try {
+      const payload = ebBuildRequestPayload();
+      const resp = await api('/api/accounts/extract-link-batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const run = resp.run;
+      ebActiveRun = run;
+      ebKnownSucceededIds = new Set();
+      ebLastSucceededTotalForAccountsRefresh = 0;
+      try { localStorage.setItem(EB_STORAGE_KEY, String(run.id)); } catch (_) {}
+      document.getElementById('extractBatchStartDialog').close();
+      openBatchExtractProgress(Number(run.id), 'succeeded');
+      ebFlashNotice(`一键提链 #${run.id} 已启动（共 ${run.total_count} 个账号）`);
+    } catch (err) {
+      ebFlashNotice('启动一键提链失败：' + err.message);
+    } finally {
+      ebStarting = false;
+      ebUpdateToolbarButton();
+      document.getElementById('ebBtnConfirmStart').disabled = !ebPreviewReady || ebPreviewCount < 1;
+    }
+  };
+
+  window.openBatchExtractProgress = function (runId = null, tab = 'succeeded') {
+    if (runId) {
+      if (ebCurrentRunId !== Number(runId)) {
+        ebDetailVersion++;
+        ebKnownSucceededIds = new Set();
+        ebCurrentDetail = null;
+        ebLastMarkup.clear();
+        for (const btnId of ['ebBtnCopyAllLinks', 'ebBtnCopyAllEmailLinks', 'ebBtnExportLinks', 'ebBtnExportEmailLinks']) {
+          const el = document.getElementById(btnId);
+          if (el) el.disabled = true;
+        }
+        for (const btnId of ['ebBtnStopQueue', 'ebBtnForceCancel', 'ebBtnRefreshUnknown', 'ebBtnRetryFailed']) {
+          const el = document.getElementById(btnId);
+          if (el) el.hidden = true;
+        }
+      }
+      ebCurrentRunId = Number(runId);
+    }
+    ebActiveTab = tab || 'succeeded';
+    ebApplyTabState();
+    const dlg = document.getElementById('extractBatchProgressDialog');
+    if (!dlg.open) dlg.showModal();
+    void refreshBatchExtractView();
+  };
+
+  function ebApplyTabState() {
+    document.querySelectorAll('[data-eb-tab]').forEach(btn => {
+      btn.classList.toggle('is-active', btn.dataset.ebTab === ebActiveTab);
+    });
+    document.getElementById('ebPanelSucceeded').hidden = ebActiveTab !== 'succeeded';
+    document.getElementById('ebPanelActive').hidden = ebActiveTab !== 'active';
+    document.getElementById('ebPanelFailed').hidden = ebActiveTab !== 'failed';
+    document.getElementById('ebPanelHistory').hidden = ebActiveTab !== 'history';
+  }
+
+  window.switchBatchExtractTab = function (tab) {
+    ebActiveTab = tab;
+    ebApplyTabState();
+    if (tab === 'history') void loadBatchExtractHistoryList();
+    else void refreshBatchExtractView();
+  };
+
+  window.renderBatchExtractSucceededTable = function () {
+    const wrap = document.getElementById('ebSucceededContent');
+    const items = ebCurrentDetail?.succeeded || [];
+    const total = Number(ebCurrentDetail?.succeeded_total || 0);
+    const hasLinks = total > 0;
+    document.getElementById('ebBtnCopyAllLinks').disabled = !hasLinks;
+    document.getElementById('ebBtnCopyAllEmailLinks').disabled = !hasLinks;
+    document.getElementById('ebBtnExportLinks').disabled = !hasLinks;
+    document.getElementById('ebBtnExportEmailLinks').disabled = !hasLinks;
+
+    if (!items.length) {
+      ebLastMarkup.delete('succeeded_sig');
+      const running = ['queued', 'running'].includes(ebCurrentDetail?.run?.status);
+      ebSetHtmlIfChanged(wrap, 'succeeded', `<div class="eb-empty"><strong>${running ? '等待首批提链成功结果…' : '本任务暂无提链成功项'}</strong><p>${running ? '任意账号提链成功后，支付链接与二维码会第一时间出现在这里。' : '可在「失败 / 跳过」页查看原因或发起失败项重试。'}</p></div>`);
+      return;
+    }
+
+    const q = (document.getElementById('ebSucceededFilter')?.value || '').trim().toLowerCase();
+    const filtered = q
+      ? items.filter(it => (it.email || '').toLowerCase().includes(q) || (it.long_url || '').toLowerCase().includes(q) || (it.copy_paste || '').toLowerCase().includes(q))
+      : items;
+
+    if (!filtered.length) {
+      ebLastMarkup.delete('succeeded_sig');
+      ebSetHtmlIfChanged(wrap, 'succeeded', '<div class="eb-empty"><strong>没有匹配的成功记录</strong><p>请清空筛选关键词查看全部实时成功项。</p></div>');
+      return;
+    }
+
+    const sig = `${ebCurrentRunId}:${total}:${q}:` + filtered.map(it => `${it.id}:${it.completed_at || ''}`).join(',');
+    if (ebLastMarkup.get('succeeded_sig') === sig) return;
+    ebLastMarkup.delete('succeeded');
+    ebLastMarkup.set('succeeded_sig', sig);
+    ebCopyStore.clear();
+    ebCopySeq = 0;
+
+    const rows = filtered.map(it => {
+      const id = Number(it.id);
+      const isNew = !ebKnownSucceededIds.has(id);
+      const mainLink = (it.long_url || it.copy_paste || '').trim();
+      const qr = (it.image_url_png || it.image_url_svg || '').trim();
+      const copyPasteExtra = (it.long_url && it.copy_paste && it.copy_paste !== it.long_url) ? it.copy_paste : '';
+      const isHttp = /^https?:\/\//i.test(mainLink);
+      const linkAnchor = mainLink
+        ? (isHttp ? `<a class="eb-link-url" href="${ebEsc(mainLink)}" target="_blank" rel="noopener noreferrer" title="${ebEsc(mainLink)}">${ebEsc(mainLink)}</a>`
+                  : `<span class="eb-link-url" title="${ebEsc(mainLink)}">${ebEsc(mainLink)}</span>`)
+        : '<span style="color:#94a3b8">仅二维码</span>';
+      const copyMain = mainLink ? ebCopyBtn('复制链接', mainLink, 'eb-btn--good') : '';
+      const copyExtra = copyPasteExtra ? ebCopyBtn('复制码', copyPasteExtra) : '';
+      const qrBtn = qr ? `<button type="button" class="eb-btn eb-btn--sm" data-eb-qr="${ebEsc(qr)}" data-eb-qr-email="${ebEsc(it.email || '')}">二维码</button>` : '';
+      return `<tr class="${isNew ? 'eb-row--new' : ''}">
+        <td>#${ebEsc(it.account_id)}</td>
+        <td><strong>${ebEsc(it.email)}</strong></td>
+        <td><span class="eb-pill eb-pill--succeeded">${ebEsc((it.link_type || '').toUpperCase() || 'LINK')}</span></td>
+        <td><div class="eb-link-box">${linkAnchor}${copyMain}${copyExtra}${qrBtn}</div></td>
+        <td>${ebEsc(ebFormatExpire(it.expires_at))}</td>
+        <td>${ebEsc(ebFormatTime(it.completed_at))}</td>
+      </tr>`;
+    }).join('');
+
+    items.forEach(it => ebKnownSucceededIds.add(Number(it.id)));
+
+    const noticeMore = total > items.length
+      ? `<p class="eb-hint" style="margin-bottom:8px">当前展示最新 ${items.length} 条（共 ${total} 条成功）；点击上方「复制全部链接」或「导出 TXT」可获取全部 ${total} 条。</p>`
+      : '';
+    wrap.innerHTML = `${noticeMore}<div class="eb-table-wrap"><table class="eb-table">
+      <thead><tr><th>账号 ID</th><th>邮箱</th><th>方式</th><th>支付链接 / 二维码（实时出现，最新置顶）</th><th>支付到期</th><th>成功时间</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>`;
+  };
+
+  function ebRenderActiveTable() {
+    const wrap = document.getElementById('ebActiveContent');
+    const items = ebCurrentDetail?.active_items || [];
+    if (!items.length) {
+      ebSetHtmlIfChanged(wrap, 'active', '<div class="eb-empty"><strong>当前没有进行中或排队中的远端任务</strong></div>');
+      return;
+    }
+    const rows = items.map(it => {
+      const pct = Math.max(0, Math.min(100, Number(it.progress_percent || 0)));
+      const st = it.status || 'running';
+      return `<tr>
+        <td>#${ebEsc(it.account_id)}</td>
+        <td>${ebEsc(it.email)}</td>
+        <td><span class="eb-pill eb-pill--${ebEsc(st)}">${ebEsc(EB_STATUS_LABELS[st] || st)}</span></td>
+        <td><span class="eb-mini-progress"><span style="width:${pct}%"></span></span>${pct}% ${it.current_step ? '· ' + ebEsc(it.current_step) : ''}</td>
+        <td>${ebEsc(it.message || '执行中')}</td>
+        <td style="font-family:monospace;font-size:11px;color:#64748b">${ebEsc(it.remote_task_id || '—')}</td>
+      </tr>`;
+    }).join('');
+    ebSetHtmlIfChanged(wrap, 'active', `<div class="eb-table-wrap"><table class="eb-table">
+      <thead><tr><th>账号 ID</th><th>邮箱</th><th>状态</th><th>步骤进度</th><th>当前说明</th><th>远端任务 ID</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>`);
+  }
+
+  function ebRenderFailedTable() {
+    const wrap = document.getElementById('ebFailedContent');
+    const items = ebCurrentDetail?.failed || [];
+    const total = Number(ebCurrentDetail?.failed_total || 0);
+    if (!items.length) {
+      ebSetHtmlIfChanged(wrap, 'failed', '<div class="eb-empty"><strong>暂无失败、跳过或取消记录</strong></div>');
+      return;
+    }
+    const rows = items.map(it => {
+      const st = it.status || 'failed';
+      return `<tr>
+        <td>#${ebEsc(it.account_id)}</td>
+        <td>${ebEsc(it.email)}</td>
+        <td><span class="eb-pill eb-pill--${ebEsc(st)}">${ebEsc(EB_STATUS_LABELS[st] || st)}</span></td>
+        <td>${ebEsc(it.failure_code || '—')}</td>
+        <td class="eb-reason">${ebEsc(it.error || it.message || '—')}</td>
+        <td style="font-family:monospace;font-size:11px;color:#64748b">${ebEsc(it.remote_task_id || '—')}</td>
+        <td>${ebEsc(ebFormatTime(it.completed_at || it.updated_at))}</td>
+      </tr>`;
+    }).join('');
+    const more = total > items.length ? `<p class="eb-hint" style="margin-bottom:8px">展示最新 ${items.length} 条（共 ${total} 条）。</p>` : '';
+    ebSetHtmlIfChanged(wrap, 'failed', `${more}<div class="eb-table-wrap"><table class="eb-table">
+      <thead><tr><th>账号 ID</th><th>邮箱</th><th>状态</th><th>错误码</th><th>原因详情</th><th>远端任务 ID</th><th>时间</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>`);
+  }
+
+  function ebRenderRunHeader(detail) {
+    const run = detail.run;
+    const total = Number(run.total_count || 0);
+    const processed = Number(run.processed_count || 0);
+    const pct = total ? Math.min(100, Math.floor(processed / total * 100)) : (run.status === 'completed' ? 100 : 0);
+    const succ = Number(run.succeeded_count || 0);
+    const active = Number(run.active_count || 0);
+    const pending = Number(run.pending_count || 0);
+    const failed = Number(run.failed_count || 0);
+    const other = Number(run.skipped_count || 0) + Number(run.canceled_count || 0) + Number(run.unknown_count || 0);
+
+    document.getElementById('ebProgressTitleText').textContent = `一键提链 #${run.id}`;
+    const stPill = document.getElementById('ebProgressStatusPill');
+    stPill.textContent = EB_STATUS_LABELS[run.status] || run.status;
+    stPill.className = `eb-pill eb-pill--${run.status || 'queued'}`;
+
+    const pPill = document.getElementById('ebProgressProviderPill');
+    pPill.textContent = `${run.provider_label || run.provider} · ${String(run.link_type || '').toUpperCase()}`;
+    pPill.hidden = false;
+
+    document.getElementById('ebProgressMeta').textContent =
+      `资格：${EB_ELIGIBILITY_LABELS[run.eligibility] || run.eligibility} · 来源：${EB_SCOPE_LABELS[run.scope] || run.scope}（${ebArchivedName(run.archived)}）· 开始：${ebFormatTime(run.created_at)}` +
+      (run.finished_at ? ` · 结束：${ebFormatTime(run.finished_at)}` : ' · 每 2.5 秒自动更新');
+
+    const alertBox = document.getElementById('ebRunAlertBox');
+    alertBox.hidden = !run.error;
+    alertBox.textContent = run.error ? `任务提示：${run.error}` : '';
+
+    document.getElementById('ebProgressSummaryWrap').hidden = false;
+    document.getElementById('ebKpiGrid').hidden = false;
+    document.getElementById('ebProgressFraction').textContent = `已处理 ${processed} / ${total}（${pct}%）`;
+    document.getElementById('ebProgressBarFill').style.width = `${pct}%`;
+    const pb = document.querySelector('#ebProgressSummaryWrap [role="progressbar"]');
+    if (pb) pb.setAttribute('aria-valuenow', String(pct));
+
+    const cdk = run.cdk_info;
+    const cdkMeta = document.getElementById('ebProgressCdkMeta');
+    if (cdk && cdk.remainingUses != null) {
+      cdkMeta.textContent = `Lumen Flow CDK：可用 ${cdk.remainingUses} · 预占 ${cdk.reservedUses ?? 0}` +
+        (run.service_status?.resolvedProcessingMode ? ` · 模式 ${run.service_status.resolvedProcessingMode}` : '');
+    } else {
+      cdkMeta.textContent = '';
+    }
+
+    document.getElementById('ebKpiSucceeded').textContent = String(succ);
+    document.getElementById('ebKpiActive').textContent = String(active);
+    document.getElementById('ebKpiPending').textContent = String(pending);
+    document.getElementById('ebKpiFailed').textContent = String(failed);
+    document.getElementById('ebKpiOther').textContent = String(other);
+
+    document.getElementById('ebTabCountSucceeded').textContent = String(detail.succeeded_total ?? succ);
+    document.getElementById('ebTabCountActive').textContent = String(active);
+    document.getElementById('ebTabCountFailed').textContent = String(detail.failed_total ?? (failed + other));
+
+    const isTerminal = !['queued', 'running'].includes(run.status);
+    document.getElementById('ebBtnNewRun').hidden = !!ebActiveRun;
+    document.getElementById('ebBtnStopQueue').hidden = !run.can_stop;
+    document.getElementById('ebBtnForceCancel').hidden = !run.can_force_cancel;
+    const canRefreshUnknown = isTerminal && run.provider === 'lumen_flow' && Number(run.unknown_count || 0) > 0;
+    document.getElementById('ebBtnRefreshUnknown').hidden = !canRefreshUnknown;
+    const retryable = !ebActiveRun && isTerminal && (failed + Number(run.canceled_count || 0) + Number(run.skipped_count || 0)) > 0;
+    document.getElementById('ebBtnRetryFailed').hidden = !retryable;
+  }
+
+  window.changeBatchExtractHistoryPage = function (delta) {
+    const maxPage = Math.max(1, Math.ceil(ebHistoryTotal / 20));
+    const next = Math.max(1, Math.min(maxPage, ebHistoryPage + delta));
+    if (next === ebHistoryPage) return;
+    ebHistoryPage = next;
+    void loadBatchExtractHistoryList();
+  };
+
+  async function loadBatchExtractHistoryList() {
+    const wrap = document.getElementById('ebHistoryContent');
+    try {
+      const data = await api('/api/accounts/extract-link-batch?page=' + ebHistoryPage);
+      ebActiveRun = data.active || null;
+      ebHistoryTotal = Number(data.total || 0);
+      ebUpdateToolbarButton();
+      const items = data.items || [];
+      items.forEach(r => ebRunsById.set(Number(r.id), r));
+      if (!items.length) {
+        wrap.innerHTML = '<div class="eb-empty"><strong>暂无一键提链历史记录</strong><p>点击账号页「一键提链」即可创建任务。</p></div>';
+        return;
+      }
+      const rows = items.map(r => {
+        const total = Number(r.total_count || 0);
+        const proc = Number(r.processed_count || 0);
+        const pct = total ? Math.min(100, Math.floor(proc / total * 100)) : 0;
+        const canRetry = !ebActiveRun && !['queued', 'running'].includes(r.status) && (Number(r.failed_count || 0) + Number(r.canceled_count || 0) + Number(r.skipped_count || 0) > 0);
+        return `<tr>
+          <td><strong>#${ebEsc(r.id)}</strong></td>
+          <td>${ebEsc(r.provider_label || r.provider)} · ${ebEsc(String(r.link_type || '').toUpperCase())}</td>
+          <td>${ebEsc(EB_ELIGIBILITY_LABELS[r.eligibility] || r.eligibility)} / ${ebEsc(EB_SCOPE_LABELS[r.scope] || r.scope)}</td>
+          <td><span class="eb-pill eb-pill--${ebEsc(r.status)}">${ebEsc(EB_STATUS_LABELS[r.status] || r.status)}</span></td>
+          <td>${proc} / ${total} (${pct}%)</td>
+          <td><strong style="color:#15803d">${Number(r.succeeded_count || 0)}</strong> / <span style="color:#be123c">${Number(r.failed_count || 0)}</span></td>
+          <td>${ebEsc(ebFormatTime(r.created_at))}</td>
+          <td>
+            <button type="button" class="eb-btn eb-btn--sm eb-btn--primary" onclick="openBatchExtractProgress(${Number(r.id)}, 'succeeded')">查看结果</button>
+            ${canRetry ? `<button type="button" class="eb-btn eb-btn--sm" onclick="retryBatchExtractRun(${Number(r.id)}, '${ebEsc(r.archived || '0')}', '${ebEsc(r.eligibility || 'all')}')">重试失败</button>` : ''}
+          </td>
+        </tr>`;
+      }).join('');
+      const totalPages = Math.max(1, Math.ceil(ebHistoryTotal / 20));
+      const pager = `<div style="display:flex;align-items:center;justify-content:space-between;margin-top:10px;font-size:12px;color:#64748b">
+        <span>共 ${ebHistoryTotal} 条记录 · 第 ${ebHistoryPage} / ${totalPages} 页</span>
+        <div class="eb-footer-actions">
+          <button type="button" class="eb-btn eb-btn--sm" onclick="changeBatchExtractHistoryPage(-1)" ${ebHistoryPage <= 1 ? 'disabled' : ''}>上一页</button>
+          <button type="button" class="eb-btn eb-btn--sm" onclick="changeBatchExtractHistoryPage(1)" ${ebHistoryPage >= totalPages ? 'disabled' : ''}>下一页</button>
+        </div>
+      </div>`;
+      wrap.innerHTML = `<div class="eb-table-wrap"><table class="eb-table">
+        <thead><tr><th>任务</th><th>服务 / 方式</th><th>范围</th><th>状态</th><th>进度</th><th>成功 / 失败</th><th>开始时间</th><th>操作</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>${pager}`;
+    } catch (err) {
+      wrap.innerHTML = `<div class="eb-empty"><strong>读取历史记录失败</strong><p>${ebEsc(err.message)}</p></div>`;
+    }
+  }
+
+  window.refreshBatchExtractView = async function () {
+    if (ebLoadingDetail) {
+      ebDetailRefreshPending = true;
+      return;
+    }
+    ebLoadingDetail = true;
+    const reqVersion = ++ebDetailVersion;
+    try {
+      const listData = await api('/api/accounts/extract-link-batch?page=1');
+      if (reqVersion !== ebDetailVersion) return;
+      const wasActive = !!ebActiveRun;
+      ebActiveRun = listData.active || null;
+      ebUpdateToolbarButton();
+      if (!ebActiveRun) {
+        try { localStorage.removeItem(EB_STORAGE_KEY); } catch (_) {}
+      }
+      if (!ebCurrentRunId) {
+        if (ebActiveRun) ebCurrentRunId = Number(ebActiveRun.id);
+        else if (listData.items && listData.items.length) ebCurrentRunId = Number(listData.items[0].id);
+      }
+
+      if (ebActiveTab === 'history') {
+        await loadBatchExtractHistoryList();
+        if (reqVersion !== ebDetailVersion) return;
+      }
+      if (!ebCurrentRunId) {
+        document.getElementById('ebProgressTitleText').textContent = '一键提链 · 历史记录';
+        document.getElementById('ebProgressStatusPill').textContent = '空闲';
+        document.getElementById('ebProgressStatusPill').className = 'eb-pill';
+        document.getElementById('ebProgressSummaryWrap').hidden = true;
+        document.getElementById('ebKpiGrid').hidden = true;
+        document.getElementById('ebBtnNewRun').hidden = false;
+        if (ebActiveTab !== 'history') {
+          ebActiveTab = 'history';
+          ebApplyTabState();
+          await loadBatchExtractHistoryList();
+        }
+        return;
+      }
+
+      const targetRunId = Number(ebCurrentRunId);
+      const detail = await api(`/api/accounts/extract-link-batch/${targetRunId}`);
+      // 快速切换任务时丢弃旧 runId 或过期版本的迟到响应，避免页面显示 A 却复制/导出 B
+      if (reqVersion !== ebDetailVersion || targetRunId !== Number(ebCurrentRunId)) return;
+      ebCurrentDetail = detail;
+      if (detail.run) ebRunsById.set(Number(detail.run.id), detail.run);
+      ebRenderRunHeader(detail);
+      renderBatchExtractSucceededTable();
+      ebRenderActiveTable();
+      ebRenderFailedTable();
+
+      const succNow = Number(detail.succeeded_total || 0);
+      const nowMs = Date.now();
+      const finishedNow = wasActive && !ebActiveRun;
+      if ((succNow > ebLastSucceededTotalForAccountsRefresh && nowMs - ebLastAccountsRefreshAt > 4000) || finishedNow) {
+        ebLastSucceededTotalForAccountsRefresh = succNow;
+        ebLastAccountsRefreshAt = nowMs;
+        if (typeof loadAccounts === 'function') loadAccounts();
+        if (typeof loadSummary === 'function') loadSummary();
+      }
+    } catch (err) {
+      if (document.getElementById('extractBatchProgressDialog').open) {
+        ebFlashNotice('刷新进度失败：' + err.message);
+      }
+    } finally {
+      ebLoadingDetail = false;
+      if (ebDetailRefreshPending) {
+        ebDetailRefreshPending = false;
+        void refreshBatchExtractView();
+      }
+    }
+  };
+
+  window.stopBatchExtractRun = async function (force = false) {
+    if (!ebCurrentRunId) return;
+    const msg = force
+      ? '确定强制取消所有进行中的 Lumen Flow 远端任务吗？已发出的支付不会被撤销，额度以额度明细为准。'
+      : '确定停止继续排队剩余账号吗？Lumen Flow 排队中任务也会一并取消，已在执行中的任务会继续收尾以保留结果。';
+    if (!confirm(msg)) return;
+    try {
+      await api(`/api/accounts/extract-link-batch/${ebCurrentRunId}/stop`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force }),
+      });
+      ebFlashNotice(force ? '已发送强制取消请求' : '已停止排队，等待进行中任务收尾');
+      void refreshBatchExtractView();
+    } catch (err) {
+      ebFlashNotice('停止失败：' + err.message);
+    }
+  };
+
+  window.refreshBatchExtractUnknown = async function () {
+    if (!ebCurrentRunId || Number(ebCurrentDetail?.run?.id) !== Number(ebCurrentRunId)) return;
+    const btn = document.getElementById('ebBtnRefreshUnknown');
+    if (btn) btn.disabled = true;
+    try {
+      const r = await api(`/api/accounts/extract-link-batch/${ebCurrentRunId}/refresh-unknown`, { method: 'POST' });
+      const noIdTip = (r.no_task_id || 0) > 0 ? `（含 ${r.no_task_id} 条无 taskId 需人工核实）` : '';
+      ebFlashNotice(`核对完成：已查 ${r.checked || 0} 条，成功 ${r.succeeded || 0}，失败 ${r.failed || 0}，取消 ${r.canceled || 0}，仍待确认 ${r.still_unknown || 0}${noIdTip}`);
+      await refreshBatchExtractView();
+      if ((r.succeeded || 0) > 0 && typeof loadAccounts === 'function') loadAccounts();
+    } catch (err) {
+      ebFlashNotice('核对待确认项失败：' + err.message);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  window.retryBatchExtractRun = function (runId, archived = '0', eligibility = 'all') {
+    const cached = ebRunsById.get(Number(runId)) || (ebCurrentDetail?.run && Number(ebCurrentDetail.run.id) === Number(runId) ? ebCurrentDetail.run : null);
+    document.getElementById('extractBatchProgressDialog').close();
+    void openBatchExtractDialog({
+      runId: Number(runId),
+      archived: cached?.archived || archived,
+      eligibility: cached?.eligibility || eligibility,
+      lumen_options: cached?.lumen_options || null,
+      resolved_processing_mode: cached?.service_status?.resolvedProcessingMode || null,
+      workers: cached?.workers || null,
+    });
+  };
+
+  window.retryBatchExtractFailed = function () {
+    const run = ebCurrentDetail?.run;
+    if (!run) return;
+    retryBatchExtractRun(Number(run.id), run.archived || '0', run.eligibility || 'all');
+  };
+
+  window.copyAllBatchExtractLinks = async function (fmt = 'links') {
+    if (!ebCurrentRunId || Number(ebCurrentDetail?.run?.id) !== Number(ebCurrentRunId)) return;
+    const targetRunId = Number(ebCurrentRunId);
+    try {
+      const data = await api(`/api/accounts/extract-link-batch/${targetRunId}/export?format=${encodeURIComponent(fmt)}&raw=1`);
+      if (!data.count || !data.text) {
+        ebFlashNotice('当前暂无可复制的成功链接');
+        return;
+      }
+      await ebCopy(data.text.trim(), `已复制 ${data.count} 条${fmt === 'email_link' ? '邮箱+链接' : '链接'}`);
+    } catch (err) {
+      ebFlashNotice('获取链接失败：' + err.message);
+    }
+  };
+
+  window.downloadBatchExtractLinks = function (fmt = 'links') {
+    if (!ebCurrentRunId || Number(ebCurrentDetail?.run?.id) !== Number(ebCurrentRunId)) return;
+    const a = document.createElement('a');
+    a.href = `/api/accounts/extract-link-batch/${Number(ebCurrentRunId)}/export?format=${encodeURIComponent(fmt)}`;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => a.remove(), 1000);
+    ebFlashNotice('已开始下载 TXT');
+  };
+
+  // 事件委托：复制与二维码
+  document.getElementById('extractBatchProgressDialog').addEventListener('click', e => {
+    const copyEl = e.target.closest('[data-eb-copy]');
+    if (copyEl) {
+      const val = ebCopyStore.get(copyEl.dataset.ebCopy);
+      if (val) void ebCopy(val, '已复制到剪贴板');
+      return;
+    }
+    const qrEl = e.target.closest('[data-eb-qr]');
+    if (qrEl) {
+      const url = qrEl.dataset.ebQr || '';
+      const email = qrEl.dataset.ebQrEmail || '';
+      if (!url) return;
+      document.getElementById('ebQrSubtitle').textContent = email;
+      document.getElementById('ebQrImg').src = url;
+      document.getElementById('ebQrOpenBtn').href = url;
+      document.getElementById('ebQrCopyBtn').onclick = () => void ebCopy(url, '已复制二维码链接');
+      document.getElementById('extractBatchQrDialog').showModal();
+    }
+  });
+
+  // 初始检测是否存在进行中的一键提链任务 & 2.5s 自动轮询
+  async function ebPollStatusQuietly() {
+    try {
+      const dlgOpen = document.getElementById('extractBatchProgressDialog')?.open;
+      if (dlgOpen) {
+        await refreshBatchExtractView();
+        return;
+      }
+      const tabAccounts = document.getElementById('tab-accounts');
+      const accountsVisible = !tabAccounts || !tabAccounts.classList.contains('hidden');
+      if (!accountsVisible && !ebActiveRun) return;
+      const listData = await api('/api/accounts/extract-link-batch?page=1');
+      const wasActive = !!ebActiveRun;
+      ebActiveRun = listData.active || null;
+      ebUpdateToolbarButton();
+      if (wasActive && !ebActiveRun) {
+        if (typeof loadAccounts === 'function') loadAccounts();
+        if (typeof loadSummary === 'function') loadSummary();
+      }
+    } catch (_) {}
+  }
+
+  void ebPollStatusQuietly();
+  setInterval(() => {
+    if (document.hidden) return;
+    const viewingRunning = document.getElementById('extractBatchProgressDialog')?.open
+      && ['queued', 'running'].includes(ebCurrentDetail?.run?.status);
+    if (viewingRunning || ebActiveRun) {
+      void ebPollStatusQuietly();
+    }
+  }, 2500);
+})();
+</script>

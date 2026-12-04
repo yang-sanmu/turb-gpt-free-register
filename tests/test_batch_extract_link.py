@@ -1,0 +1,614 @@
+# -*- coding: utf-8 -*-
+import json
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from config import link_providers as cfg
+from core import batch_extract_link_service as svc, db, lumen_flow_client as lf
+from webui.app import create_app
+
+
+class BatchExtractLinkTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        accounts = [
+            {"id": 1, "email": "plus1@example.test", "access_token": "tok-1", "current_plan_type": "free", "plus_trial_eligible": True},
+            {"id": 2, "email": "plus2@example.test", "access_token": "tok-2", "current_plan_type": "free", "plus_trial_eligible": True, "extract_link_status": "success", "extract_link_long_url": "https://old/link"},
+            {"id": 3, "email": "regular@example.test", "access_token": "tok-3", "current_plan_type": "free", "plus_trial_eligible": False},
+            {"id": 4, "email": "notoken@example.test", "access_token": ""},
+            {"id": 5, "email": "dead@example.test", "access_token": "tok-5", "live_check_status": "deactivated"},
+            {"id": 6, "email": "archived@example.test", "access_token": "tok-6", "archived": True, "current_plan_type": "free", "plus_trial_eligible": True},
+        ]
+        (root / "accounts.json").write_text(json.dumps(accounts), encoding="utf-8")
+        paths = {
+            name: root / (name + ".missing")
+            for name in (
+                "_OUTLOOK_JSON", "_GENERIC_API_EMAIL_JSON", "_DOMAIN_EMAIL_JSON", "_JOBS_JSON",
+                "_LEGACY_ACCOUNTS_JSON", "_LEGACY_OUTLOOK_JSON", "_LEGACY_JOBS_JSON",
+                "_LEGACY_SQLITE", "_LEGACY_CODEX_EXPORT_STATE", "_CODEX_DIR", "_CODEX_AGENT_DIR",
+                "_TOKENS_TXT", "_ACCOUNTS_TXT",
+            )
+        }
+        paths.update(_ACCOUNTS_JSON=root / "accounts.json", _SQLITE_READY=False, _SQLITE_READY_PATH=None)
+        self.db_patch = patch.multiple(db, **paths)
+        self.db_patch.start()
+        self.addCleanup(self.db_patch.stop)
+        svc._reset_schema_cache()
+        self.addCleanup(svc._reset_schema_cache)
+
+        self.cfg_patch = patch.multiple(
+            cfg,
+            LINK_PROVIDER="lumen_flow",
+            LUMEN_FLOW_API_BASE="https://api.int31.space",
+            LUMEN_FLOW_CDK="CDK-BATCH-OK",
+            LUMEN_FLOW_PAYMENT_METHOD="IDEAL",
+            LUMEN_FLOW_PLAN_NAME="chatgptplusplan",
+            LUMEN_FLOW_PROCESSING_MODE="auto",
+            LUMEN_FLOW_CHECKOUT_COUNTRY="",
+            LUMEN_FLOW_APPLY_PROMOTION="auto",
+            LUMEN_FLOW_PROMOTION_CAMPAIGN_ID="",
+            LUMEN_FLOW_PROMO_CODE="",
+            LUMEN_FLOW_MAX_AMOUNT_CENTS=0,
+            LUMEN_FLOW_PROXY_POOL=[],
+            LUMEN_FLOW_MAX_CONCURRENT=0,
+            LUMEN_FLOW_POLL_INTERVAL=2,
+            LUMEN_FLOW_TIMEOUT=60,
+        )
+        self.cfg_patch.start()
+        self.addCleanup(self.cfg_patch.stop)
+
+    def _wait_finished(self, run_id: int, timeout: float = 5.0) -> dict:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            detail = svc.get_run_detail(run_id)
+            if detail and detail["run"]["status"] not in ("queued", "running"):
+                return detail
+            time.sleep(0.05)
+        raise AssertionError(f"run #{run_id} did not finish within {timeout}s")
+
+    def test_preview_all_vs_plus_trial_and_skip_succeeded(self):
+        # all + skip_succeeded=True -> accounts 1, 3 (skips 2 already succeeded, 4 no token, 5 deactivated, 6 archived)
+        p_all = svc.preview_batch_extract(archived="0", eligibility="all", scope="all", skip_succeeded=True)
+        self.assertEqual(p_all["total_count"], 2)
+        self.assertEqual(p_all["skipped_succeeded_count"], 1)
+
+        # all + skip_succeeded=False -> accounts 1, 2, 3
+        p_all_no_skip = svc.preview_batch_extract(archived="0", eligibility="all", scope="all", skip_succeeded=False)
+        self.assertEqual(p_all_no_skip["total_count"], 3)
+        self.assertEqual(p_all_no_skip["skipped_succeeded_count"], 0)
+
+        # plus_trial + skip_succeeded=True -> account 1 only
+        p_trial = svc.preview_batch_extract(archived="0", eligibility="plus_trial", scope="all", skip_succeeded=True)
+        self.assertEqual(p_trial["total_count"], 1)
+        self.assertEqual(p_trial["skipped_succeeded_count"], 1)
+
+        # archived=only -> account 6
+        p_arch = svc.preview_batch_extract(archived="only", eligibility="plus_trial", scope="all", skip_succeeded=True)
+        self.assertEqual(p_arch["total_count"], 1)
+
+    def test_lumen_flow_batch_surfaces_succeeded_items_in_realtime_before_completion(self):
+        first_poll_done = threading.Event()
+        allow_second_poll = threading.Event()
+        poll_count = {"n": 0}
+        tid_by_token = {}
+
+        def fake_submit(items, max_concurrent=None, base_url=None):
+            results = []
+            for idx, req in enumerate(items):
+                tid = f"00000000-0000-0000-0000-{idx+1:012d}"
+                tid_by_token[req["accessToken"]] = tid
+                results.append({
+                    "index": idx,
+                    "outcome": "ACCEPTED",
+                    "status": 202,
+                    "task": {"taskId": tid, "status": "QUEUED"},
+                })
+            return {"total": len(items), "accepted": len(items), "reused": 0, "rejected": 0, "unknown": 0, "results": results}
+
+        def fake_poll(task_ids, base_url=None):
+            poll_count["n"] += 1
+            t1 = tid_by_token["tok-1"]
+            t3 = tid_by_token["tok-3"]
+            if poll_count["n"] == 1:
+                # tok-1 立刻成功，tok-3 仍在运行
+                return {
+                    "tasks": [
+                        {
+                            "taskId": t1, "status": "SUCCEEDED", "paymentMethodType": "IDEAL", "pollingRequired": False,
+                            "result": {"hostedUrl": "https://pay.test/hosted-1", "paymentArtifact": {"url": "https://pay.test/live-1", "expiresAt": "2026-12-06T00:00:00Z"}},
+                        },
+                        {
+                            "taskId": t3, "status": "RUNNING", "currentStep": "CREATE_PAYMENT_METHOD", "progressPercent": 60, "pollingRequired": True,
+                        },
+                    ],
+                    "missingTaskIds": [],
+                }
+            first_poll_done.set()
+            allow_second_poll.wait(timeout=5)
+            return {
+                "tasks": [
+                    {
+                        "taskId": t3, "status": "FAILED", "failureCode": "PROMOTION_NOT_ELIGIBLE", "failureType": "PROMO_FAIL",
+                        "currentStep": "CREATE_CHECKOUT", "pollingRequired": False,
+                    }
+                ],
+                "missingTaskIds": [],
+            }
+
+        with patch.object(lf, "validate_cdk", return_value={"valid": True, "remainingUses": 10, "reservedUses": 0, "allowedPlans": ["chatgptplusplan"], "maxConcurrent": 5, "maxActiveTasks": 50}), \
+                patch.object(lf, "get_service_status", return_value={"acceptingTasks": True, "acceptUserProxy": False, "strictModePaymentMethods": [], "blockedEmailDomains": {}}), \
+                patch.object(lf, "submit_batch", side_effect=fake_submit), \
+                patch.object(lf, "poll_batch", side_effect=fake_poll), \
+                patch.object(svc, "_wait_interruptible", return_value=False):
+            run, created = svc.start_batch_extract(archived="0", eligibility="all", scope="all", skip_succeeded=True)
+            self.assertTrue(created)
+            run_id = run["id"]
+
+            # 等待第一轮轮询完成（此时 tok-3 仍在跑，但 tok-1 必须已经实时可见！）
+            self.assertTrue(first_poll_done.wait(timeout=5))
+            mid = svc.get_run_detail(run_id)
+            self.assertEqual(mid["run"]["status"], "running")
+            self.assertEqual(mid["succeeded_total"], 1)
+            self.assertEqual(mid["succeeded"][0]["email"], "plus1@example.test")
+            self.assertEqual(mid["succeeded"][0]["long_url"], "https://pay.test/live-1")
+            # 同时账号主表也必须已即时写入
+            acc1 = db.get_account(1)
+            self.assertEqual(acc1["extract_link_status"], "success")
+            self.assertEqual(acc1["extract_link_long_url"], "https://pay.test/live-1")
+
+            # 放行第二轮轮询，任务结束
+            allow_second_poll.set()
+            final = self._wait_finished(run_id)
+            self.assertEqual(final["run"]["status"], "completed")
+            self.assertEqual(final["run"]["succeeded_count"], 1)
+            self.assertEqual(final["run"]["failed_count"], 1)
+            self.assertEqual(final["failed"][0]["failure_code"], "PROMOTION_NOT_ELIGIBLE")
+
+        # 历史失败重试：只选中失败的账号 3（已成功的 1 不会重提）
+        retry_preview = svc.preview_batch_extract(archived="0", eligibility="all", scope="history_failed", source_run_id=run_id)
+        self.assertEqual(retry_preview["total_count"], 1)
+
+    def test_stop_cancels_queued_remote_and_pending_items(self):
+        submitted = threading.Event()
+        cancel_called = []
+
+        def fake_submit(items, max_concurrent=None, base_url=None):
+            submitted.set()
+            return {
+                "total": len(items), "accepted": len(items), "reused": 0, "rejected": 0, "unknown": 0,
+                "results": [
+                    {"index": i, "outcome": "ACCEPTED", "status": 202, "task": {"taskId": f"11111111-1111-1111-1111-{i+1:012d}", "status": "QUEUED"}}
+                    for i in range(len(items))
+                ],
+            }
+
+        def fake_cancel_queued(tids, base_url=None):
+            cancel_called.extend(tids)
+            return {"tasks": [{"taskId": t, "status": "CANCELED"} for t in tids], "missingTaskIds": []}
+
+        with patch.object(lf, "validate_cdk", return_value={"valid": True, "remainingUses": 10, "reservedUses": 0, "allowedPlans": ["chatgptplusplan"], "maxConcurrent": 2, "maxActiveTasks": 1}), \
+                patch.object(lf, "get_service_status", return_value={"acceptingTasks": True, "acceptUserProxy": False, "strictModePaymentMethods": [], "blockedEmailDomains": {}}), \
+                patch.object(lf, "submit_batch", side_effect=fake_submit), \
+                patch.object(lf, "poll_batch", return_value={"tasks": [], "missingTaskIds": []}), \
+                patch.object(lf, "cancel_queued_tasks", side_effect=fake_cancel_queued):
+            run, created = svc.start_batch_extract(archived="0", eligibility="all", scope="all", skip_succeeded=True)
+            self.assertTrue(created)
+            self.assertTrue(submitted.wait(timeout=5))
+            self.assertTrue(svc.stop_batch_extract(run["id"], force=False))
+            final = self._wait_finished(run["id"])
+            self.assertEqual(final["run"]["status"], "stopped")
+            self.assertEqual(len(cancel_called), 1)
+            self.assertEqual(final["run"]["canceled_count"], 2)
+
+    def test_stop_queue_does_not_busy_loop_while_running_and_reused_tid_updates_all_accounts(self):
+        # 1) 两个账号复用同一 REUSED taskId，终态时两个账号都应落库成功
+        shared_tid = "33333333-3333-3333-3333-333333333333"
+        poll_calls = {"n": 0}
+
+        def fake_submit_reused(items, max_concurrent=None, base_url=None):
+            return {
+                "total": len(items), "accepted": 1, "reused": len(items) - 1, "rejected": 0, "unknown": 0,
+                "results": [
+                    {"index": i, "outcome": "ACCEPTED" if i == 0 else "REUSED", "status": 202, "task": {"taskId": shared_tid, "status": "RUNNING"}}
+                    for i in range(len(items))
+                ],
+            }
+
+        def fake_poll_reused(tids, base_url=None):
+            poll_calls["n"] += 1
+            return {
+                "tasks": [{
+                    "taskId": shared_tid, "status": "SUCCEEDED", "paymentMethodType": "IDEAL", "pollingRequired": False,
+                    "result": {"paymentArtifact": {"url": "https://pay.test/shared"}},
+                }],
+                "missingTaskIds": [],
+            }
+
+        with patch.object(lf, "validate_cdk", return_value={"valid": True, "remainingUses": 10, "reservedUses": 0, "allowedPlans": ["chatgptplusplan"], "maxConcurrent": 3, "maxActiveTasks": 10}), \
+                patch.object(lf, "get_service_status", return_value={"acceptingTasks": True, "acceptUserProxy": False, "strictModePaymentMethods": [], "blockedEmailDomains": {}}), \
+                patch.object(lf, "submit_batch", side_effect=fake_submit_reused), \
+                patch.object(lf, "poll_batch", side_effect=fake_poll_reused), \
+                patch.object(svc, "_wait_interruptible", return_value=False):
+            run, created = svc.start_batch_extract(archived="0", eligibility="all", scope="all", skip_succeeded=True)
+            self.assertTrue(created)
+            final = self._wait_finished(run["id"])
+            self.assertEqual(final["run"]["succeeded_count"], 2)
+            self.assertEqual(db.get_account(1)["extract_link_long_url"], "https://pay.test/shared")
+            self.assertEqual(db.get_account(3)["extract_link_long_url"], "https://pay.test/shared")
+
+        # 2) stop_queue (force=False) 后收尾轮询 RUNNING 任务时，stop_event 已清零不会空转
+        submitted = threading.Event()
+        waited_events = []
+
+        def fake_submit_running(items, max_concurrent=None, base_url=None):
+            submitted.set()
+            return {
+                "total": len(items), "accepted": len(items), "reused": 0, "rejected": 0, "unknown": 0,
+                "results": [{"index": 0, "outcome": "ACCEPTED", "status": 202, "task": {"taskId": "44444444-4444-4444-4444-444444444444", "status": "RUNNING"}}],
+            }
+
+        def spy_wait(control, seconds):
+            waited_events.append(control.stop_event.is_set())
+            if len(waited_events) == 1:
+                # 首次等待直到 stop_batch_extract 触发
+                control.stop_event.wait(timeout=5)
+                return True
+            return False
+
+        poll_seq = {"n": 0}
+        def fake_poll_running(tids, base_url=None):
+            poll_seq["n"] += 1
+            if poll_seq["n"] == 1:
+                return {"tasks": [{"taskId": tids[0], "status": "RUNNING", "pollingRequired": True}], "missingTaskIds": []}
+            return {"tasks": [{"taskId": tids[0], "status": "SUCCEEDED", "paymentMethodType": "IDEAL", "pollingRequired": False, "result": {"paymentArtifact": {"url": "https://pay.test/after-stop"}}}], "missingTaskIds": []}
+
+        with patch.object(lf, "validate_cdk", return_value={"valid": True, "remainingUses": 10, "reservedUses": 0, "allowedPlans": ["chatgptplusplan"], "maxConcurrent": 2, "maxActiveTasks": 1}), \
+                patch.object(lf, "get_service_status", return_value={"acceptingTasks": True, "acceptUserProxy": False, "strictModePaymentMethods": [], "blockedEmailDomains": {}}), \
+                patch.object(lf, "submit_batch", side_effect=fake_submit_running), \
+                patch.object(lf, "poll_batch", side_effect=fake_poll_running), \
+                patch.object(svc, "_wait_interruptible", side_effect=spy_wait):
+            run2, created2 = svc.start_batch_extract(archived="0", eligibility="all", scope="all", skip_succeeded=False)
+            self.assertTrue(created2)
+            self.assertTrue(submitted.wait(timeout=5))
+            self.assertTrue(svc.stop_batch_extract(run2["id"], force=False))
+            final2 = self._wait_finished(run2["id"])
+            self.assertEqual(final2["run"]["status"], "stopped")
+            self.assertEqual(final2["run"]["succeeded_count"], 1)
+            # 第二次进入 _wait_interruptible 时 stop_event 必须为 False（不会空转）
+            self.assertGreaterEqual(len(waited_events), 2)
+            self.assertFalse(waited_events[1])
+
+    def test_generic_provider_batch_and_recovery(self):
+        with patch.object(cfg, "LINK_PROVIDER", "nerver_upi"), \
+                patch.object(
+                    svc.link_providers,
+                    "active",
+                    return_value=svc.link_providers.LinkProvider(
+                        "nerver_upi",
+                        "upi",
+                        lambda account_id, access_token: {
+                            "ok": True, "status": "success", "link_type": "upi", "job_id": f"req_{account_id}",
+                            "result": {"long_url": f"https://upi.test/{account_id}", "image_url_png": f"https://upi.test/{account_id}.png"},
+                        },
+                    ),
+                ):
+            run, created = svc.start_batch_extract(archived="0", eligibility="all", scope="all", skip_succeeded=True, workers=2)
+            self.assertTrue(created)
+            final = self._wait_finished(run["id"])
+            self.assertEqual(final["run"]["status"], "completed")
+            self.assertEqual(final["run"]["succeeded_count"], 2)
+            urls = {it["long_url"] for it in final["succeeded"]}
+            self.assertEqual(urls, {"https://upi.test/1", "https://upi.test/3"})
+
+    def test_recover_interrupted_runs_preserves_succeeded_items(self):
+        # 构造一条包含 1 条已成功、1 条运行中的中断任务，验证重启恢复保留成功项
+        with patch.object(cfg, "LINK_PROVIDER", "nerver_upi"), \
+                patch.object(
+                    svc.link_providers,
+                    "active",
+                    return_value=svc.link_providers.LinkProvider(
+                        "nerver_upi",
+                        "upi",
+                        lambda account_id, access_token: {
+                            "ok": True, "status": "success", "link_type": "upi", "job_id": f"req_{account_id}",
+                            "result": {"long_url": f"https://upi.test/{account_id}"},
+                        },
+                    ),
+                ):
+            run, created = svc.start_batch_extract(archived="0", eligibility="all", scope="all", skip_succeeded=True, workers=1)
+            self.assertTrue(created)
+            self._wait_finished(run["id"])
+
+        # 人为把 run 和其中 1 条 item 改回 running，且加上 remote_task_id + 活跃 result_unknown 场景
+        tid_unk = "55555555-5555-5555-5555-555555555555"
+        with svc.closing(svc._conn()) as conn, conn:
+            conn.execute("UPDATE batch_extract_link_runs SET status='running', provider='lumen_flow', finished_at=NULL WHERE id=?", (run["id"],))
+            conn.execute(
+                "UPDATE batch_extract_link_items SET status='result_unknown', remote_task_id=?, completed_at='' WHERE run_id=? AND account_id=3",
+                (tid_unk, run["id"]),
+            )
+
+        recovered = svc.recover_interrupted_runs()
+        self.assertEqual(recovered, 1)
+        detail = svc.get_run_detail(run["id"])
+        self.assertEqual(detail["run"]["status"], "interrupted")
+        self.assertEqual(detail["run"]["active_count"], 0)
+        self.assertEqual(detail["run"]["processed_count"], 2)
+        self.assertEqual(detail["succeeded_total"], 1)
+        self.assertEqual(detail["succeeded"][0]["account_id"], 1)
+        self.assertEqual(detail["run"]["unknown_count"], 1)
+        self.assertEqual(db.get_account(3)["extract_link_status"], "result_unknown")
+
+        # 通过 refresh_unknown_items 核对后找回已完成的链接
+        with patch.object(
+            lf,
+            "poll_batch",
+            return_value={
+                "tasks": [{
+                    "taskId": tid_unk, "status": "SUCCEEDED", "paymentMethodType": "IDEAL", "pollingRequired": False,
+                    "result": {"paymentArtifact": {"url": "https://pay.test/recovered-3"}},
+                }],
+                "missingTaskIds": [],
+            },
+        ):
+            stats = svc.refresh_unknown_items(run["id"])
+        self.assertEqual(stats["succeeded"], 1)
+        detail2 = svc.get_run_detail(run["id"])
+        self.assertEqual(detail2["succeeded_total"], 2)
+        self.assertEqual(detail2["run"]["unknown_count"], 0)
+        self.assertEqual(db.get_account(3)["extract_link_long_url"], "https://pay.test/recovered-3")
+
+    def test_f1_f2_f4_f5_regressions(self):
+        # F2: submit_batch 读取响应超时 -> 记为 result_unknown（账号表一致）且不进入 history_failed 重试
+        with patch.object(lf, "validate_cdk", return_value={"valid": True, "remainingUses": 10, "reservedUses": 0, "allowedPlans": ["chatgptplusplan"], "maxConcurrent": 3, "maxActiveTasks": 10}), \
+                patch.object(lf, "get_service_status", return_value={"acceptingTasks": True, "acceptUserProxy": False, "strictModePaymentMethods": [], "blockedEmailDomains": {}}), \
+                patch.object(lf, "submit_batch", side_effect=TimeoutError("read timed out")):
+            run_f2, created = svc.start_batch_extract(archived="0", eligibility="plus_trial", scope="all", skip_succeeded=True)
+            self.assertTrue(created)
+            final_f2 = self._wait_finished(run_f2["id"])
+        self.assertEqual(final_f2["run"]["unknown_count"], 1)
+        self.assertEqual(final_f2["run"]["failed_count"], 0)
+        self.assertEqual(db.get_account(1)["extract_link_status"], "result_unknown")
+        # history_failed 不应包含 result_unknown
+        retry_p = svc.preview_batch_extract(archived="0", eligibility="all", scope="history_failed", source_run_id=run_f2["id"])
+        self.assertEqual(retry_p["total_count"], 0)
+
+        # 复位账号 1 状态继续测 F4 和 F5
+        db.update_account_extract(1, {"ok": False, "status": "failed", "error": "reset"})
+
+        # F4: maxActiveTasks=1 时，第 1 个账号收到单账号 503，但 /status 仍 acceptingTasks=True -> 第 2 个账号正常提交成功
+        submit_calls = {"n": 0}
+        def fake_submit_503(items, max_concurrent=None, base_url=None):
+            submit_calls["n"] += 1
+            if submit_calls["n"] == 1:
+                return {"results": [{"index": 0, "outcome": "REJECTED", "status": 503, "error": "old payment check unavailable"}]}
+            return {"results": [{"index": 0, "outcome": "ACCEPTED", "status": 202, "task": {"taskId": "66666666-6666-6666-6666-666666666666", "status": "SUCCEEDED", "paymentMethodType": "IDEAL", "result": {"paymentArtifact": {"url": "https://pay.test/second-ok"}}}}]}
+
+        with patch.object(lf, "validate_cdk", return_value={"valid": True, "remainingUses": 10, "reservedUses": 0, "allowedPlans": ["chatgptplusplan"], "maxConcurrent": 1, "maxActiveTasks": 1}), \
+                patch.object(lf, "get_service_status", return_value={"acceptingTasks": True, "acceptUserProxy": False, "strictModePaymentMethods": [], "blockedEmailDomains": {}}), \
+                patch.object(lf, "submit_batch", side_effect=fake_submit_503), \
+                patch.object(svc, "_wait_interruptible", return_value=False):
+            run_f4, created = svc.start_batch_extract(archived="0", eligibility="all", scope="all", skip_succeeded=True)
+            self.assertTrue(created)
+            final_f4 = self._wait_finished(run_f4["id"])
+        self.assertEqual(submit_calls["n"], 2)
+        self.assertEqual(final_f4["run"]["failed_count"], 1)
+        self.assertEqual(final_f4["run"]["succeeded_count"], 1)
+
+        # F5: 排队等待期间某账号已被行内提链成功 -> 轮到它时原子跳过，不覆盖原链接也不再提交
+        # 当前账号 1 或 3 刚成功，先都设回 failed，再在第一个提交时把第二个在 DB 中标记为 success
+        db.update_account_extract(1, {"ok": False, "status": "failed", "error": "reset"})
+        db.update_account_extract(3, {"ok": False, "status": "failed", "error": "reset"})
+        submitted_tokens = []
+        def fake_submit_f5(items, max_concurrent=None, base_url=None):
+            submitted_tokens.append(items[0]["accessToken"])
+            # 模拟等待期间账号 1 从行内入口先提链成功
+            db.update_account_extract(1, {"ok": True, "status": "success", "link_type": "ideal", "result": {"long_url": "https://pay.test/inline-win"}})
+            return {"results": [{"index": 0, "outcome": "ACCEPTED", "status": 202, "task": {"taskId": "77777777-7777-7777-7777-777777777777", "status": "SUCCEEDED", "paymentMethodType": "IDEAL", "result": {"paymentArtifact": {"url": "https://pay.test/batch-3"}}}}]}
+
+        with patch.object(lf, "validate_cdk", return_value={"valid": True, "remainingUses": 10, "reservedUses": 0, "allowedPlans": ["chatgptplusplan"], "maxConcurrent": 1, "maxActiveTasks": 1}), \
+                patch.object(lf, "get_service_status", return_value={"acceptingTasks": True, "acceptUserProxy": False, "strictModePaymentMethods": [], "blockedEmailDomains": {}}), \
+                patch.object(lf, "submit_batch", side_effect=fake_submit_f5), \
+                patch.object(svc, "_wait_interruptible", return_value=False):
+            run_f5, created = svc.start_batch_extract(archived="0", eligibility="all", scope="all", skip_succeeded=True)
+            self.assertTrue(created)
+            final_f5 = self._wait_finished(run_f5["id"])
+        self.assertEqual(submitted_tokens, ["tok-3"])  # ORDER BY id DESC 先提交 3，再轮到 1 时自动跳过
+        self.assertEqual(final_f5["run"]["skipped_count"], 1)
+        self.assertEqual(db.get_account(1)["extract_link_long_url"], "https://pay.test/inline-win")
+
+        # F1: 强制取消遇到 cancel_task 超时且 poll 仍非终态 -> 记为 result_unknown（绝不伪造 CANCELED）
+        db.update_account_extract(3, {"ok": False, "status": "failed", "error": "reset"})
+        sub_ev = threading.Event()
+        def fake_submit_f1(items, max_concurrent=None, base_url=None):
+            sub_ev.set()
+            return {"results": [{"index": 0, "outcome": "ACCEPTED", "status": 202, "task": {"taskId": "88888888-8888-8888-8888-888888888888", "status": "RUNNING"}}]}
+
+        with patch.object(lf, "validate_cdk", return_value={"valid": True, "remainingUses": 10, "reservedUses": 0, "allowedPlans": ["chatgptplusplan"], "maxConcurrent": 1, "maxActiveTasks": 1}), \
+                patch.object(lf, "get_service_status", return_value={"acceptingTasks": True, "acceptUserProxy": False, "strictModePaymentMethods": [], "blockedEmailDomains": {}}), \
+                patch.object(lf, "submit_batch", side_effect=fake_submit_f1), \
+                patch.object(lf, "cancel_task", side_effect=TimeoutError("cancel timeout")), \
+                patch.object(lf, "poll_batch", return_value={"tasks": [{"taskId": "88888888-8888-8888-8888-888888888888", "status": "RUNNING", "pollingRequired": True}], "missingTaskIds": []}):
+            run_f1, created = svc.start_batch_extract(archived="0", eligibility="all", scope="selected", account_ids=[3], skip_succeeded=False)
+            self.assertTrue(created)
+            self.assertTrue(sub_ev.wait(timeout=5))
+            self.assertTrue(svc.stop_batch_extract(run_f1["id"], force=True))
+            final_f1 = self._wait_finished(run_f1["id"])
+        self.assertEqual(final_f1["run"]["canceled_count"], 0)
+        self.assertEqual(final_f1["run"]["unknown_count"], 1)
+        self.assertEqual(db.get_account(3)["extract_link_status"], "result_unknown")
+
+    def test_f13_f14_f16_f17_f18_f19_regressions(self):
+        # F14: submit_batch 超时产生无 taskId 的 result_unknown -> 普通预览排除该账号，核对报告 no_task_id=1
+        with patch.object(lf, "validate_cdk", return_value={"valid": True, "remainingUses": 10, "reservedUses": 0, "allowedPlans": ["chatgptplusplan"], "maxConcurrent": 2, "maxActiveTasks": 10}), \
+                patch.object(lf, "get_service_status", return_value={"acceptingTasks": True, "acceptUserProxy": False, "strictModePaymentMethods": [], "blockedEmailDomains": {}}), \
+                patch.object(lf, "submit_batch", side_effect=TimeoutError("timeout")):
+            run_u, _ = svc.start_batch_extract(archived="0", eligibility="plus_trial", scope="all", skip_succeeded=True)
+            self._wait_finished(run_u["id"])
+        p_after_unk = svc.preview_batch_extract(archived="0", eligibility="plus_trial", scope="all", skip_succeeded=True)
+        self.assertEqual(p_after_unk["total_count"], 0)
+        self.assertEqual(p_after_unk["busy_excluded_count"], 1)
+        ref_stats = svc.refresh_unknown_items(run_u["id"])
+        self.assertEqual(ref_stats["checked"], 0)
+        self.assertEqual(ref_stats["no_task_id"], 1)
+        self.assertEqual(ref_stats["still_unknown"], 1)
+
+        # F13: 核对旧批次时，若同账号已在更新的批次/任务成功，绝不覆盖账号表中的新成功链接
+        tid_old = "99999999-9999-9999-9999-999999999991"
+        with svc.closing(svc._conn()) as conn, conn:
+            conn.execute("UPDATE batch_extract_link_items SET remote_task_id=? WHERE run_id=? AND account_id=1", (tid_old, run_u["id"]))
+        db.update_account_extract(1, {"ok": True, "status": "success", "job_id": "new-job-id", "link_type": "ideal", "result": {"long_url": "https://pay.test/newer-win"}})
+        with patch.object(lf, "poll_batch", return_value={"tasks": [{"taskId": tid_old, "status": "FAILED", "failureCode": "TIMEOUT"}], "missingTaskIds": []}):
+            st_f13 = svc.refresh_unknown_items(run_u["id"])
+        self.assertEqual(st_f13["failed"], 1)
+        # 历史明细更新为 failed，但账号主表仍保持 newer-win
+        self.assertEqual(db.get_account(1)["extract_link_status"], "success")
+        self.assertEqual(db.get_account(1)["extract_link_long_url"], "https://pay.test/newer-win")
+
+        # F16: 提交中（status='queued' 无 remote_task_id）遇到重启 -> 收口为 result_unknown 而非 canceled
+        db.update_account_extract(3, {"ok": False, "status": "failed", "error": "reset"})
+        with svc.closing(svc._conn()) as conn, conn:
+            cur = conn.execute(
+                "INSERT INTO batch_extract_link_runs(status, provider, link_type, created_at, finished_at, payload) VALUES ('running','lumen_flow','ideal','2026-12-04T10:00:00',NULL,?)",
+                (json.dumps({"id": 999, "status": "running", "provider": "lumen_flow", "total_count": 1}),),
+            )
+            sub_run_id = int(cur.lastrowid)
+            conn.execute(
+                "INSERT INTO batch_extract_link_items(run_id, account_id, email, status, remote_task_id, updated_at) VALUES (?,?,?,?,?,?)",
+                (sub_run_id, 3, "regular@example.test", "queued", "", "2026-12-04T10:00:01"),
+            )
+        svc.recover_interrupted_runs()
+        det_f16 = svc.get_run_detail(sub_run_id)
+        self.assertEqual(det_f16["run"]["unknown_count"], 1)
+        self.assertEqual(det_f16["run"]["canceled_count"], 0)
+        self.assertEqual(db.get_account(3)["extract_link_status"], "result_unknown")
+
+        # F18: 行内提链运行超过 120s（即使超过 _PLAN_CHECK_STALE_SECONDS）仍不得被一键任务重复领取
+        db.update_account_extract(3, {"ok": False, "status": "running", "message": "inline polling"})
+        with db._LOCK:
+            acc3 = db.get_account(3)
+            self.assertEqual(acc3["extract_link_status"], "running")
+        claim_state, _, _ = svc._claim_account_for_batch(3, link_type="ideal", skip_succeeded=True)
+        self.assertEqual(claim_state, "skipped")
+
+        # F17: stop_req 时 cancel_queued_tasks 返回 missingTaskIds -> 下轮观测到仍 QUEUED 会重试取消
+        db.update_account_extract(3, {"ok": False, "status": "failed", "error": "reset"})
+        tid_q = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        cancel_attempts = []
+        sub_ev2 = threading.Event()
+        def fake_sub_q(items, max_concurrent=None, base_url=None):
+            sub_ev2.set()
+            return {"results": [{"index": 0, "outcome": "ACCEPTED", "status": 202, "task": {"taskId": tid_q, "status": "QUEUED"}}]}
+        def fake_cancel_q(tids, base_url=None):
+            cancel_attempts.append(list(tids))
+            if len(cancel_attempts) == 1:
+                return {"tasks": [], "missingTaskIds": list(tids)}
+            return {"tasks": [{"taskId": t, "status": "CANCELED"} for t in tids], "missingTaskIds": []}
+
+        with patch.object(lf, "validate_cdk", return_value={"valid": True, "remainingUses": 10, "reservedUses": 0, "allowedPlans": ["chatgptplusplan"], "maxConcurrent": 1, "maxActiveTasks": 1}), \
+                patch.object(lf, "get_service_status", return_value={"acceptingTasks": True, "acceptUserProxy": False, "strictModePaymentMethods": [], "blockedEmailDomains": {}}), \
+                patch.object(lf, "submit_batch", side_effect=fake_sub_q), \
+                patch.object(lf, "poll_batch", return_value={"tasks": [{"taskId": tid_q, "status": "QUEUED", "pollingRequired": True}], "missingTaskIds": []}), \
+                patch.object(lf, "cancel_queued_tasks", side_effect=fake_cancel_q), \
+                patch.object(svc, "_wait_interruptible", return_value=False):
+            run_f17, _ = svc.start_batch_extract(archived="0", eligibility="all", scope="selected", account_ids=[3], skip_succeeded=False)
+            self.assertTrue(sub_ev2.wait(timeout=5))
+            svc.stop_batch_extract(run_f17["id"], force=False)
+            final_f17 = self._wait_finished(run_f17["id"])
+        self.assertEqual(len(cancel_attempts), 2)
+        self.assertEqual(final_f17["run"]["canceled_count"], 1)
+
+        # F19: 批量轮询连续异常达到 5 次 -> 收口为 result_unknown 释放一键任务槽位
+        db.update_account_extract(3, {"ok": False, "status": "failed", "error": "reset"})
+        tid_err = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        with patch.object(lf, "validate_cdk", return_value={"valid": True, "remainingUses": 10, "reservedUses": 0, "allowedPlans": ["chatgptplusplan"], "maxConcurrent": 1, "maxActiveTasks": 1}), \
+                patch.object(lf, "get_service_status", return_value={"acceptingTasks": True, "acceptUserProxy": False, "strictModePaymentMethods": [], "blockedEmailDomains": {}}), \
+                patch.object(lf, "submit_batch", return_value={"results": [{"index": 0, "outcome": "ACCEPTED", "status": 202, "task": {"taskId": tid_err, "status": "QUEUED"}}]}), \
+                patch.object(lf, "poll_batch", side_effect=TimeoutError("poll down")), \
+                patch.object(svc, "_wait_interruptible", return_value=False):
+            run_f19, _ = svc.start_batch_extract(archived="0", eligibility="all", scope="selected", account_ids=[3], skip_succeeded=False)
+            final_f19 = self._wait_finished(run_f19["id"])
+        self.assertEqual(final_f19["run"]["unknown_count"], 1)
+        self.assertEqual(final_f19["run"]["active_count"], 0)
+        self.assertEqual(db.get_account(3)["extract_link_status"], "result_unknown")
+
+    def test_webui_routes_export_config_and_relaxed_single_extract(self):
+        app = create_app(auth_code="test-auth-code")
+        client = app.test_client()
+        login = client.post("/login", data={"auth_code": "test-auth-code", "next": "/"})
+        self.assertEqual(login.status_code, 302)
+
+        # 主页与旧版页模板均可正常渲染，包含一键提链按钮与弹窗
+        page = client.get("/")
+        self.assertEqual(page.status_code, 200)
+        page_html = page.get_data(as_text=True)
+        self.assertIn("btnBatchExtractLinks", page_html)
+        self.assertIn("extractBatchProgressDialog", page_html)
+
+        with patch.object(lf, "get_service_status", return_value={"acceptingTasks": True, "acceptUserProxy": False, "strictModePaymentMethods": ["UPI"], "blockedEmailDomains": {}}), \
+                patch.object(lf, "validate_cdk", return_value={"valid": True, "remainingUses": 9, "reservedUses": 1, "allowedPlans": ["chatgptplusplan"]}):
+            r = client.get("/api/extract-link/lumen-flow/status")
+            self.assertEqual(r.status_code, 200)
+            body = r.get_json()
+            self.assertTrue(body["ok"])
+            self.assertEqual(body["provider"], "lumen_flow")
+            self.assertEqual(body["cdk_info"]["remainingUses"], 9)
+
+            vr = client.post("/api/extract-link/lumen-flow/validate-cdk", json={"cdk": "CDK-X"})
+            self.assertEqual(vr.status_code, 200)
+            self.assertEqual(vr.get_json()["cdk_info"]["remainingUses"], 9)
+
+        # preview endpoint
+        pr = client.post("/api/accounts/extract-link-batch/preview", json={"archived": "0", "eligibility": "plus_trial", "scope": "all", "skip_succeeded": True})
+        self.assertEqual(pr.status_code, 200)
+        self.assertEqual(pr.get_json()["total_count"], 1)
+
+        # 启动批量任务并导出成功链接
+        with patch.object(lf, "validate_cdk", return_value={"valid": True, "remainingUses": 9, "reservedUses": 0, "allowedPlans": ["chatgptplusplan"], "maxConcurrent": 3, "maxActiveTasks": 50}), \
+                patch.object(lf, "get_service_status", return_value={"acceptingTasks": True, "acceptUserProxy": False, "strictModePaymentMethods": [], "blockedEmailDomains": {}}), \
+                patch.object(lf, "submit_batch", return_value={
+                    "total": 1, "accepted": 1, "reused": 0, "rejected": 0, "unknown": 0,
+                    "results": [{"index": 0, "outcome": "ACCEPTED", "status": 202, "task": {"taskId": "22222222-2222-2222-2222-222222222222", "status": "SUCCEEDED", "paymentMethodType": "IDEAL", "result": {"paymentArtifact": {"url": "https://pay.test/exported"}}}}],
+                }):
+            sr = client.post("/api/accounts/extract-link-batch", json={"archived": "0", "eligibility": "plus_trial", "scope": "all", "skip_succeeded": True})
+            self.assertEqual(sr.status_code, 202)
+            run_id = sr.get_json()["run"]["id"]
+            self._wait_finished(run_id)
+
+        dr = client.get(f"/api/accounts/extract-link-batch/{run_id}", headers={"Accept-Encoding": "identity"})
+        self.assertEqual(dr.status_code, 200)
+        self.assertEqual(dr.get_json()["succeeded_total"], 1)
+
+        exp_raw = client.get(f"/api/accounts/extract-link-batch/{run_id}/export?format=email_link&raw=1", headers={"Accept-Encoding": "identity"})
+        self.assertEqual(exp_raw.status_code, 200)
+        self.assertEqual(exp_raw.get_json()["text"].strip(), "plus1@example.test----https://pay.test/exported")
+
+        exp_txt = client.get(f"/api/accounts/extract-link-batch/{run_id}/export?format=links", headers={"Accept-Encoding": "identity"})
+        self.assertEqual(exp_txt.status_code, 200)
+        self.assertEqual(exp_txt.get_data(as_text=True).strip(), "https://pay.test/exported")
+
+        # 配置页字段包含 lumen_flow
+        from webui import config_editor
+        fields_by_key = {f["key"]: f for f in config_editor.get_config()}
+        self.assertIn("LUMEN_FLOW_CDK", fields_by_key)
+        self.assertIn("lumen_flow", {c["value"] for c in fields_by_key["LINK_PROVIDER"]["choices"]})
+
+        # 单账号提链已放开：非可Plus试用的账号 3（有 AT 且未废）可正常入队；已废账号 5 返回 400
+        with patch("core.extract_link_service.enqueue_account_extract", return_value={"accepted": True, "busy": False, "link_type": "ideal"}) as enq:
+            ok_resp = client.post("/api/accounts/extract-link", json={"account_id": 3})
+            self.assertEqual(ok_resp.status_code, 202)
+            enq.assert_called_once()
+        bad_dead = client.post("/api/accounts/extract-link", json={"account_id": 5})
+        self.assertEqual(bad_dead.status_code, 400)
+        bad_no_tok = client.post("/api/accounts/extract-link", json={"account_id": 4})
+        self.assertEqual(bad_no_tok.status_code, 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

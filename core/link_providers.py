@@ -124,8 +124,16 @@ def run_nerver_upi(*, account_id: int, access_token: str) -> dict:
         s.close()
 
 
+def run_lumen_flow(*, account_id: int, access_token: str) -> dict:
+    """按配置调用 Lumen Flow Checkout API 完成单账号提链。"""
+    from core import lumen_flow_client
+
+    return lumen_flow_client.run_single(account_id=account_id, access_token=access_token)
+
+
 PROVIDERS = {
     "nerver_upi": LinkProvider("nerver_upi", "upi", run_nerver_upi),
+    "lumen_flow": LinkProvider("lumen_flow", "ideal", run_lumen_flow),
 }
 
 
@@ -136,4 +144,7 @@ def active() -> LinkProvider | None:
         return None
     if name not in PROVIDERS:
         raise ValueError(f"LINK_PROVIDER 无效：{name}，可选 cdk / {' / '.join(PROVIDERS)}")
+    if name == "lumen_flow":
+        pm = str(getattr(cfg, "LUMEN_FLOW_PAYMENT_METHOD", "IDEAL") or "IDEAL").strip().lower() or "ideal"
+        return LinkProvider("lumen_flow", pm, run_lumen_flow)
     return PROVIDERS[name]

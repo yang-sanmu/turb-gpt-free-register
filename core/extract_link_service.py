@@ -88,6 +88,16 @@ def _session():
 
 
 def query_cdk(*, cdk: str | None = None) -> dict:
+    from core import link_providers
+    provider = link_providers.active()
+    if provider is not None and provider.name == "lumen_flow":
+        from core import lumen_flow_client
+        info = lumen_flow_client.validate_cdk(cdk=cdk)
+        return {
+            "provider": "lumen_flow",
+            "remaining": info.get("remainingUses"),
+            **info,
+        }
     base = _api_base()
     code = _cdk(cdk)
     timeout = _int_setting("EXTRACT_LINK_REQUEST_TIMEOUT", 30, 5, 300)

@@ -1,0 +1,364 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const html = fs.readFileSync('webui/templates/extract_link_batch.html', 'utf8');
+const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+
+async function flush() {
+  for (let i = 0; i < 16; i++) await Promise.resolve();
+}
+
+function createHarness() {
+  const elements = new Map();
+  const requests = [];
+  const toasts = [];
+  const copied = [];
+  const execCopyAppendedTo = [];
+  let execCopyResult = true;
+  let accountsReloaded = 0;
+  let startedRun = false;
+  let deferStatusResolve = null;
+  const deferredDetailResolvers = new Map();
+
+  function makeEl(id) {
+    if (!elements.has(id)) {
+      const attrs = new Map();
+      elements.set(id, {
+        id,
+        value: id === 'ebScopeSelect' ? 'all' : (id === 'ebGenericWorkers' ? '3' : ''),
+        checked: id === 'ebSkipSucceeded',
+        open: false,
+        hidden: false,
+        disabled: false,
+        textContent: '',
+        innerHTML: '',
+        className: '',
+        style: {},
+        dataset: {},
+        classList: {
+          _set: new Set(),
+          toggle(c, f) { if (f) this._set.add(c); else this._set.delete(c); },
+          contains(c) { return this._set.has(c); },
+        },
+        listeners: {},
+        addEventListener(ev, fn) { this.listeners[ev] = fn; },
+        appendChild(node) { execCopyAppendedTo.push({ host: id, value: node.value }); },
+        setAttribute(k, v) { attrs.set(k, v); },
+        getAttribute(k) { return attrs.get(k); },
+        showModal() { this.open = true; },
+        close() { this.open = false; },
+      });
+    }
+    return elements.get(id);
+  }
+
+  const radioAll = { value: 'all', checked: true };
+  const radioTrial = { value: 'plus_trial', checked: false };
+  const tabs = ['succeeded', 'active', 'failed', 'history'].map(name => ({
+    dataset: { ebTab: name },
+    classList: {
+      _active: name === 'succeeded',
+      toggle(c, f) { if (c === 'is-active') this._active = !!f; },
+    },
+  }));
+
+  const context = vm.createContext({
+    window: {},
+    document: {
+      hidden: false,
+      getElementById: makeEl,
+      querySelector(sel) {
+        if (sel === 'input[name="ebEligibility"]:checked') return radioTrial.checked ? radioTrial : radioAll;
+        return null;
+      },
+      querySelectorAll(sel) {
+        if (sel === 'input[name="ebEligibility"]') return [radioAll, radioTrial];
+        if (sel === '[data-eb-tab]') return tabs;
+        return [];
+      },
+      createElement() {
+        return { style: {}, value: '', setAttribute() {}, focus() {}, select() {}, click() {}, remove() {} };
+      },
+      body: { appendChild(node) { execCopyAppendedTo.push({ host: 'body', value: node.value }); } },
+      execCommand() { return execCopyResult; },
+    },
+    navigator: {
+      clipboard: {
+        async writeText(text) { copied.push(text); },
+      },
+    },
+    localStorage: {
+      _m: new Map(),
+      getItem(k) { return this._m.get(k) || null; },
+      setItem(k, v) { this._m.set(k, v); },
+      removeItem(k) { this._m.delete(k); },
+    },
+    SHOW_ARCHIVED_ACCOUNTS: false,
+    ACCOUNT_SELECTED: new Set([1, 2]),
+    confirm() { return true; },
+    setTimeout() { return 1; },
+    clearTimeout() {},
+    setInterval() { return 1; },
+    showToast(msg) { toasts.push(msg); },
+    loadAccounts() { accountsReloaded++; },
+    loadSummary() {},
+    esc(v) {
+      return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    },
+    api(url, opts) {
+      requests.push({ url, opts });
+      if (url.startsWith('/api/extract-link/lumen-flow/status')) {
+        const resp = {
+          ok: true,
+          provider: 'lumen_flow',
+          provider_label: 'Lumen Flow',
+          link_type: 'ideal',
+          has_cdk: true,
+          lumen_options: {
+            payment_method: 'IDEAL',
+            plan_name: 'chatgptplusplan',
+            processing_mode: 'auto',
+            checkout_country: 'DE',
+            apply_promotion: 'auto',
+            promotion_campaign_id: '',
+            promo_code: '',
+            max_amount_cents: 0,
+            max_concurrent: 0,
+          },
+          service_status: {
+            acceptingTasks: true,
+            acceptUserProxy: false,
+            strictModePaymentMethods: ['IDEAL'],
+            blockedEmailDomains: {},
+            paypalMarkets: [],
+          },
+          cdk_info: {
+            valid: true,
+            remainingUses: 8,
+            reservedUses: 2,
+            allowedPlans: ['chatgptplusplan'],
+            defaultConcurrent: 3,
+            maxConcurrent: 5,
+            maxActiveTasks: 100,
+          },
+        };
+        if (deferStatusResolve === 'pending') {
+          return new Promise(resolve => { deferStatusResolve = () => resolve(resp); });
+        }
+        return Promise.resolve(resp);
+      }
+      if (url === '/api/accounts/extract-link-batch/preview') {
+        const body = JSON.parse(opts.body);
+        const cnt = body.eligibility === 'plus_trial' ? 2 : 5;
+        return Promise.resolve({ ok: true, total_count: cnt, skipped_succeeded_count: 1, busy_excluded_count: 0 });
+      }
+      if (url === '/api/accounts/extract-link-batch' && opts?.method === 'POST') {
+        startedRun = true;
+        return Promise.resolve({
+          ok: true,
+          run: { id: 42, status: 'running', total_count: 5, succeeded_count: 0 },
+        });
+      }
+      if (url.startsWith('/api/accounts/extract-link-batch?page=')) {
+        if (!startedRun) {
+          return Promise.resolve({ ok: true, active: null, items: [], total: 0 });
+        }
+        const page = Number(url.split('page=')[1] || 1);
+        return Promise.resolve({
+          ok: true,
+          active: page === 1 ? { id: 42, status: 'running', total_count: 5, succeeded_count: 1 } : null,
+          items: [{ id: page === 2 ? 21 : 42, status: 'completed', total_count: 5, succeeded_count: 1, failed_count: 1, processed_count: 2, provider: 'lumen_flow', provider_label: 'Lumen Flow', link_type: 'paypal', eligibility: 'plus_trial', scope: 'all', archived: '0', lumen_options: { payment_method: 'PAYPAL', plan_name: 'chatgptgoplan', processing_mode: 'STANDARD', checkout_country: 'US', apply_promotion: 'false', promotion_campaign_id: '', promo_code: 'GO1', max_amount_cents: -1, max_concurrent: 2 }, service_status: { resolvedProcessingMode: 'STRICT' } }],
+          total: 25,
+        });
+      }
+      if (url === '/api/accounts/extract-link-batch/42' || url === '/api/accounts/extract-link-batch/21') {
+        const rid = url.endsWith('/21') ? 21 : 42;
+        const payload = {
+          ok: true,
+          run: {
+            id: rid, status: rid === 21 ? 'completed' : 'running', provider: 'lumen_flow', provider_label: 'Lumen Flow', link_type: 'ideal',
+            eligibility: 'all', scope: 'all', archived: '0', created_at: '2026-12-04T10:00:00',
+            total_count: 5, processed_count: 1, succeeded_count: 1, active_count: rid === 21 ? 0 : 4, pending_count: 0,
+            failed_count: 0, skipped_count: 0, canceled_count: 0, unknown_count: 0,
+            can_stop: rid !== 21, can_force_cancel: false,
+            cdk_info: { remainingUses: 7, reservedUses: 3 },
+            service_status: { resolvedProcessingMode: 'STRICT' },
+          },
+          succeeded_total: 1,
+          succeeded: [
+            {
+              id: rid === 21 ? 201 : 101,
+              account_id: 7,
+              email: rid === 21 ? 'old21@example.test' : 'fast<script>@example.test',
+              link_type: 'ideal',
+              long_url: rid === 21 ? 'https://pay.int31.space/live/201' : 'https://pay.int31.space/live/101',
+              image_url_png: 'https://qr.int31.space/101.png',
+              expires_at: '2026-12-05T10:00:00Z',
+              completed_at: '2026-12-04T10:00:08.120',
+            },
+          ],
+          active_items: [
+            { id: 102, account_id: 8, email: 'wait@example.test', status: 'running', progress_percent: 58, current_step: 'CREATE_PAYMENT_METHOD', message: 'Lumen Flow: CREATE_PAYMENT_METHOD (58%)', remote_task_id: 'uuid-8' },
+          ],
+          failed_total: 0,
+          failed: [],
+        };
+        if (deferredDetailResolvers.get(rid) === 'pending') {
+          return new Promise(resolve => { deferredDetailResolvers.set(rid, () => resolve(payload)); });
+        }
+        return Promise.resolve(payload);
+      }
+      if (url.startsWith('/api/accounts/extract-link-batch/42/export')) {
+        return Promise.resolve({ ok: true, count: 1, text: 'https://pay.int31.space/live/101\n' });
+      }
+      if (url === '/api/accounts/extract-link-batch/42/stop') {
+        return Promise.resolve({ ok: true, force: false });
+      }
+      return Promise.resolve({ ok: true });
+    },
+  });
+  context.window = context;
+  context.isSecureContext = true;
+
+  vm.runInContext(script, context);
+  return {
+    context, makeEl, requests, toasts, copied, execCopyAppendedTo, radioAll, radioTrial,
+    setDeferStatus(v) { deferStatusResolve = v; },
+    resolveDeferredStatus() { if (typeof deferStatusResolve === 'function') { const fn = deferStatusResolve; deferStatusResolve = null; fn(); } },
+    deferDetail(rid) { deferredDetailResolvers.set(rid, 'pending'); },
+    resolveDetail(rid) { const fn = deferredDetailResolvers.get(rid); deferredDetailResolvers.delete(rid); if (typeof fn === 'function') fn(); },
+    setExecCopyResult(v) { execCopyResult = v; },
+    setStartedRun(v) { startedRun = v; },
+    get accountsReloaded() { return accountsReloaded; },
+  };
+}
+
+(async () => {
+  const h = createHarness();
+  await flush();
+
+  // 1. 打开启动弹窗
+  await h.context.openBatchExtractDialog();
+  await flush();
+  assert.equal(h.makeEl('extractBatchStartDialog').open, true);
+  assert.match(h.makeEl('ebProviderBadge').textContent, /Lumen Flow/);
+  assert.match(h.makeEl('ebServiceStatusBox').innerHTML, /CDK 可用 8 次/);
+  assert.match(h.makeEl('ebServiceStatusBox').innerHTML, /STRICT/);
+  assert.match(h.makeEl('ebPreviewText').innerHTML, /5/);
+
+  // F9: 切到 PAYPAL 并清空国家，仍显式传递 checkout_country: ""
+  h.makeEl('ebLumenPaymentMethod').value = 'PAYPAL';
+  h.makeEl('ebLumenCheckoutCountry').value = '';
+  h.context.onBatchExtractLumenChange();
+  await flush();
+  const lastPreview = [...h.requests].reverse().find(r => r.url === '/api/accounts/extract-link-batch/preview');
+  assert.equal(JSON.parse(lastPreview.opts.body).lumen_options.checkout_country, '');
+  h.makeEl('ebLumenPaymentMethod').value = 'IDEAL';
+
+  // F7 & F20: 关闭再重开弹窗时，在 /status 返回前即使手动点“重新统计”也不能启用确认按钮或提交旧参数
+  h.makeEl('extractBatchStartDialog').close();
+  h.setDeferStatus('pending');
+  const reopenPromise = h.context.openBatchExtractDialog();
+  assert.equal(h.makeEl('ebBtnConfirmStart').disabled, true);
+  await h.context.previewBatchExtract();
+  assert.equal(h.makeEl('ebBtnConfirmStart').disabled, true);
+  const reqCountBefore = h.requests.length;
+  await h.context.submitBatchExtract({ preventDefault() {} });
+  assert.equal(h.requests.length, reqCountBefore); // 不能放行提交
+  h.resolveDeferredStatus();
+  await reopenPromise;
+  await flush();
+  assert.equal(h.makeEl('ebBtnConfirmStart').disabled, false);
+
+  // 2. 切换到「仅可 Plus 试用」范围并重新统计
+  h.radioAll.checked = false;
+  h.radioTrial.checked = true;
+  h.context.changeBatchExtractSelection();
+  await flush();
+  assert.match(h.makeEl('ebPreviewText').innerHTML, /2/);
+
+  // 3. 提交启动，立刻打开进度弹窗并展示实时成功项（含 XSS 转义 & 新行高亮）
+  await h.context.submitBatchExtract({ preventDefault() {} });
+  await flush();
+  assert.equal(h.makeEl('extractBatchStartDialog').open, false);
+  assert.equal(h.makeEl('extractBatchProgressDialog').open, true);
+  assert.equal(h.makeEl('ebPanelSucceeded').hidden, false);
+  assert.equal(h.makeEl('ebKpiSucceeded').textContent, '1');
+  const succHtml = h.makeEl('ebSucceededContent').innerHTML;
+  assert.match(succHtml, /https:\/\/pay\.int31\.space\/live\/101/);
+  assert.match(succHtml, /eb-row--new/);
+  assert.match(succHtml, /fast&lt;script&gt;@example\.test/);
+  assert.doesNotMatch(succHtml, /<script>/);
+  assert.match(h.makeEl('btnBatchExtractLinks').textContent, /1\/5/);
+
+  // F10: 筛选无匹配后清空关键词必须能恢复表格
+  h.makeEl('ebSucceededFilter').value = 'no-such-email-xyz';
+  h.context.renderBatchExtractSucceededTable();
+  assert.match(h.makeEl('ebSucceededContent').innerHTML, /没有匹配的成功记录/);
+  h.makeEl('ebSucceededFilter').value = '';
+  h.context.renderBatchExtractSucceededTable();
+  assert.match(h.makeEl('ebSucceededContent').innerHTML, /https:\/\/pay\.int31\.space\/live\/101/);
+
+  // 4. 复制全部成功链接（安全上下文）
+  await h.context.copyAllBatchExtractLinks('links');
+  await flush();
+  assert.deepEqual(h.copied, ['https://pay.int31.space/live/101']);
+
+  // F11: 非 HTTPS 局域网回退复制挂载在打开的 dialog 内，且检查 execCommand 返回值
+  h.context.isSecureContext = false;
+  await h.context.copyAllBatchExtractLinks('links');
+  await flush();
+  assert.equal(h.execCopyAppendedTo[h.execCopyAppendedTo.length - 1].host, 'extractBatchProgressDialog');
+  h.setExecCopyResult(false);
+  await h.context.copyAllBatchExtractLinks('links');
+  await flush();
+  assert.match(h.toasts[h.toasts.length - 1], /复制失败/);
+  h.context.isSecureContext = true;
+
+  // F12: 历史翻页（共 25 条时支持翻到第 2 页） + F8: 历史失败重试回填来源任务参数
+  h.context.switchBatchExtractTab('history');
+  await flush();
+  assert.match(h.makeEl('ebHistoryContent').innerHTML, /第 1 \/ 2 页/);
+  h.context.changeBatchExtractHistoryPage(1);
+  await flush();
+  assert.ok(h.requests.some(r => r.url === '/api/accounts/extract-link-batch?page=2'));
+  assert.match(h.makeEl('ebHistoryContent').innerHTML, /#21/);
+
+  // F8 & F20: 切历史重试 #21 时，上一次弹窗迟到的 /status 响应不得覆盖已回填的 PAYPAL/US/chatgptgoplan/STRICT
+  h.setDeferStatus('pending');
+  const firstOpen = h.context.openBatchExtractDialog();
+  h.setDeferStatus(null);
+  h.context.retryBatchExtractRun(21, '0', 'plus_trial');
+  await flush();
+  // 现在迟到的第一次 /status 返回，不应覆盖表单
+  h.resolveDeferredStatus();
+  await firstOpen;
+  await flush();
+  assert.equal(h.makeEl('ebLumenPaymentMethod').value, 'PAYPAL');
+  assert.equal(h.makeEl('ebLumenPlanName').value, 'chatgptgoplan');
+  assert.equal(h.makeEl('ebLumenCheckoutCountry').value, 'US');
+  assert.equal(h.makeEl('ebLumenProcessingMode').value, 'STRICT');
+  assert.equal(h.makeEl('ebLumenPromoCode').value, 'GO1');
+
+  // F21: 快速从 #42 切到 #21 时，#42 迟到响应必须被丢弃且补刷 #21，不得出现显示 #42 却复制 #21
+  h.deferDetail(42);
+  h.context.openBatchExtractProgress(42, 'succeeded');
+  await flush();
+  h.context.openBatchExtractProgress(21, 'succeeded');
+  assert.equal(h.makeEl('ebBtnCopyAllLinks').disabled, true);
+  h.resolveDetail(42);
+  await flush();
+  assert.equal(h.makeEl('ebProgressTitleText').textContent, '一键提链 #21');
+  assert.match(h.makeEl('ebSucceededContent').innerHTML, /old21@example\.test/);
+
+  // 5. 停止排队调用 /stop
+  await h.context.stopBatchExtractRun(false);
+  await flush();
+  assert.ok(h.requests.some(r => r.url === '/api/accounts/extract-link-batch/21/stop'));
+
+  console.log('test_extract_link_batch_ui.cjs OK');
+})().catch(err => {
+  console.error(err);
+  process.exit(1);
+});
