@@ -83,6 +83,34 @@ def _change_email(account: dict, selection: dict, executor: ThreadPoolExecutor) 
     return queued["future"].result()
 
 
+def _resume_registration(account: dict, executor: ThreadPoolExecutor) -> dict:
+    from core import registration_service
+
+    try:
+        job, created = db.create_registration_resume_job(int(account["id"]))
+    except (LookupError, ValueError) as exc:
+        return {"ok": False, "error": str(exc)}
+    if not created:
+        return {"skipped": True}
+    try:
+        future = executor.submit(registration_service._run_one_job, job["id"], job["log_file"])
+    except Exception as exc:
+        db.update_job(
+            int(job["id"]),
+            status="failed",
+            expected_statuses=("pending",),
+            error=f"队列提交失败：{type(exc).__name__}: {exc}"[:500],
+            completed_at=datetime.now().isoformat(timespec="seconds"),
+        )
+        return {"ok": False, "job_id": job["id"], "error": f"队列提交失败：{type(exc).__name__}: {exc}"}
+    future.result()
+    latest = db.get_job(int(job["id"])) or {}
+    if latest.get("status") == "success":
+        return {"ok": True, "job_id": job["id"]}
+    err = str(latest.get("error_message") or ("用户手动停止" if latest.get("status") == "stopped" else "继续注册失败")).strip()
+    return {"ok": False, "job_id": job["id"], "error": err}
+
+
 def validate_workers(workers: int) -> int:
     if type(workers) is not int or not 1 <= workers <= MAX_WORKERS:
         raise ValueError(f"任务线程数必须为 1–{MAX_WORKERS} 的整数")
@@ -156,6 +184,25 @@ def _run(run: dict, live_progress: _LiveInspectionProgress | None = None) -> Non
             or not db.inspection_retry_still_eligible(account_id, run)
         ):
             record(skipped_count=1, processed_count=1)
+            return
+        if mode == "registration_resume":
+            if str(account.get("access_token") or "").strip() or not db._matches_codex_status_filter(account, "password_registered"):
+                record(skipped_count=1, processed_count=1)
+                return
+            try:
+                result = _resume_registration(account, stage_executor)
+            except Exception as exc:
+                logger.exception("批量继续注册异常 account_id=%s", account_id)
+                result = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:1500]}"}
+            if result.get("skipped"):
+                record(skipped_count=1, processed_count=1)
+                return
+            ok = bool(result.get("ok"))
+            record(checked_count=1, processed_count=1,
+                   failure=None if ok else dict(account_id=account_id, email=account.get("email", ""),
+                                               status="registration_resume_failed",
+                                               error=result.get("error") or "继续注册失败"),
+                   **{"registration_resume_success_count" if ok else "registration_resume_failed_count": 1})
             return
         if mode == "email_change":
             from core.email_change_options import matches_skipped_domain
@@ -313,7 +360,7 @@ def list_inspections(limit: int = 50, offset: int = 0) -> dict:
             _recover_orphaned_inspections()
         result = db.list_account_inspections(limit=limit, offset=offset)
         active = result["active"]
-        if active and active.get("mode") == "live":
+        if active and active.get("mode") in ("live", "registration_resume"):
             with _CLAIM_LOCK:
                 progress = _LIVE_PROGRESS.get(active["id"])
                 if progress is not None:
@@ -332,8 +379,8 @@ def _validate_selection(*, workers=DEFAULT_WORKERS, archived="0", mode="inspecti
                         account_ids=None, filters=None, source_inspection_id=None,
                         email_source=None, skip_same_domain=False, email_domains=None):
     workers = validate_workers(workers)
-    if not isinstance(mode, str) or mode not in ("inspection", "plan", "live", "email_change"):
-        raise ValueError("任务类型必须为 inspection（巡检）、plan（查套餐）、live（查活刷新 AT）或 email_change（换绑邮箱）")
+    if not isinstance(mode, str) or mode not in ("inspection", "plan", "live", "email_change", "registration_resume"):
+        raise ValueError("任务类型必须为 inspection（巡检）、plan（查套餐）、live（查活刷新 AT）、email_change（换绑邮箱）或 registration_resume（继续注册）")
     if type(archived) is bool:
         archived = "only" if archived else "0"
     if not isinstance(archived, str) or archived not in ("0", "only", "all"):
@@ -395,7 +442,7 @@ def start_inspection(workers: int = DEFAULT_WORKERS, archived: str | bool = "0",
         _recover_orphaned_inspections()
         run, created = db.create_account_inspection(workers=workers, archived=archived, mode=mode, selection=selection)
         if created:
-            live_progress = _LiveInspectionProgress() if mode == "live" else None
+            live_progress = _LiveInspectionProgress() if mode in ("live", "registration_resume") else None
             if live_progress is not None:
                 with _CLAIM_LOCK:
                     _LIVE_PROGRESS[run["id"]] = live_progress

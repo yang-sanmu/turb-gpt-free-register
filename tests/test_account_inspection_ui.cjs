@@ -434,5 +434,20 @@ function harness(storage = new Map(), deferPreview = false) {
   assert.equal(staleMail.element('inspectionEmailOptions').hidden,true);
   assert.equal(staleMail.run('inspectionMode'),'live');
   assert.equal(staleMail.run('inspectionSelectionOptions().email_source'),undefined);
-  console.log('账号任务 UI 验收通过：范围筛选、分阶段重试、邮箱换绑及域名跳过、预览竞态、进度恢复、分页与转义。');
+  // 一键继续注册：仅针对无 Token 待完成账号，独立结果列并支持重试失败项。
+  const resume=harness();await resume.resolve(0,empty);
+  resume.run("startAccountInspection('registration_resume')");await flush();
+  assert.equal(resume.element('inspectionStartTitle').textContent,'启动继续注册');
+  assert.match(resume.element('inspectionFailedOption').textContent,/继续注册失败/);
+  const resumeSubmit=resume.run('submitAccountInspection({preventDefault(){}})');
+  assert.deepEqual(JSON.parse(resume.requests[1].options.body),{workers:4,archived:'only',mode:'registration_resume',scope:'all'});
+  await resume.resolve(1,{ok:true});await resumeSubmit;
+  await resume.resolve(2,{active:null,total:1,items:[{id:91,mode:'registration_resume',archived:'only',status:'completed',
+    total_count:3,processed_count:3,registration_resume_success_count:2,registration_resume_failed_count:1,failure_count:1,
+    failure_details_available:true,selection:{scope:'all'}}]});
+  const resumeHtml=resume.element('inspectionHistoryContent').innerHTML;
+  assert.match(resumeHtml,/续注册结果/);
+  assert.match(resumeHtml,/retryInspectionFailures\(91, 'registration_resume', 'only'\)/);
+  assert.match(resumeHtml,/重试续注册失败项/);
+  console.log('账号任务 UI 验收通过：范围筛选、分阶段重试、邮箱换绑及域名跳过、一键继续注册、预览竞态、进度恢复、分页与转义。');
 })().catch(error=>{console.error(error);process.exitCode=1;});

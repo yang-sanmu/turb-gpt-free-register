@@ -3965,6 +3965,16 @@ def _inspection_selection_ids(conn, *, archived, mode, selection, only_account_i
     if mode == "email_change" and selection.get("skip_same_domain"):
         where.append("lower(trim(substr(email, instr(email, '@') + 1))) NOT IN (SELECT value FROM json_each(?))")
         params.append(json.dumps(selection["email_domains"]))
+    if mode == "registration_resume":
+        extra_expr = "json_extract(payload, '$.extra_json')"
+        safe_extra = f"CASE WHEN json_valid({extra_expr}) THEN {extra_expr} ELSE '{{}}' END"
+        where.append("length(trim(COALESCE(CAST(json_extract(payload, '$.access_token') AS TEXT), ''))) = 0")
+        where.append(f"json_extract({safe_extra}, '$.registration_stage') = 'password_registered'")
+        where.append(
+            "NOT EXISTS (SELECT 1 FROM registration_jobs rj "
+            "WHERE rj.status IN ('pending','running','stopping') "
+            "AND rj.email = accounts.email COLLATE NOCASE)"
+        )
     if archived != "all":
         where.append("archived=?")
         params.append(int(archived == "only"))
@@ -3988,7 +3998,16 @@ def _inspection_selection_ids(conn, *, archived, mode, selection, only_account_i
                 where.append(f"created_at {op} ?")
                 params.append(value + (suffix if len(value) == 10 else ""))
     if scope == "failed":
-        where.append(f"{email_change if mode == 'email_change' else plan if mode == 'plan' else live} = 'failed'")
+        if mode == "registration_resume":
+            where.append("""EXISTS (SELECT 1 FROM registration_jobs rj
+                WHERE rj.email = accounts.email COLLATE NOCASE
+                  AND json_extract(rj.payload, '$.job_type') = 'registration_resume'
+                  AND rj.status = 'failed'
+                  AND rj.id = (SELECT MAX(rj2.id) FROM registration_jobs rj2
+                               WHERE rj2.email = accounts.email COLLATE NOCASE
+                                 AND json_extract(rj2.payload, '$.job_type') = 'registration_resume'))""")
+        else:
+            where.append(f"{email_change if mode == 'email_change' else plan if mode == 'plan' else live} = 'failed'")
     if scope == "history_failed":
         source_id = selection["source_inspection_id"]
         source = conn.execute("SELECT payload FROM account_inspections WHERE id=?", (source_id,)).fetchone()
@@ -3999,25 +4018,34 @@ def _inspection_selection_ids(conn, *, archived, mode, selection, only_account_i
             raise ValueError("该历史任务未保存失败明细，无法重试")
         if source.get("status") in {"queued", "running"}:
             raise ValueError("来源任务尚未结束，请等待完成后重试")
-        stage_status = "f.status = 'plan_failed'" if mode == "plan" else "f.status IN ('failed','error','rejected')"
-        success_status = plan if mode == "plan" else live
-        success_value = "success" if mode == "plan" else "live"
-        checked_key = "plan_checked_at" if mode == "plan" else "live_checked_at"
-        completed_key = "plan_check_completed_at" if mode == "plan" else "live_check_completed_at"
-        if mode == "email_change":
-            if source.get("mode") != "email_change":
-                raise ValueError("来源任务不是邮箱换绑任务")
-            stage_status = "f.status = 'email_change_failed'"
-            success_status, success_value = email_change, "success"
-            checked_key = completed_key = "email_change_completed_at"
-        # 失败后账号已换邮箱、被删除或该阶段后来成功，则不重放旧任务。
-        where.append(f"""EXISTS (SELECT 1 FROM account_inspection_failures f
-            WHERE f.inspection_id=? AND f.account_id=accounts.id
-              AND lower(f.email)=lower(accounts.email) AND {stage_status}
-              AND NOT ({success_status}=? AND
-                COALESCE(json_extract(payload, '$.{completed_key}'),
-                         json_extract(payload, '$.{checked_key}'), '') >= f.failed_at))""")
-        params.extend([source_id, success_value])
+        if mode == "registration_resume":
+            if source.get("mode") != "registration_resume":
+                raise ValueError("来源任务不是继续注册任务")
+            # mode == 'registration_resume' 的基础条件已排除已有 Token 或阶段已变化的账号。
+            where.append("""EXISTS (SELECT 1 FROM account_inspection_failures f
+                WHERE f.inspection_id=? AND f.account_id=accounts.id
+                  AND lower(f.email)=lower(accounts.email) AND f.status='registration_resume_failed')""")
+            params.append(source_id)
+        else:
+            stage_status = "f.status = 'plan_failed'" if mode == "plan" else "f.status IN ('failed','error','rejected')"
+            success_status = plan if mode == "plan" else live
+            success_value = "success" if mode == "plan" else "live"
+            checked_key = "plan_checked_at" if mode == "plan" else "live_checked_at"
+            completed_key = "plan_check_completed_at" if mode == "plan" else "live_check_completed_at"
+            if mode == "email_change":
+                if source.get("mode") != "email_change":
+                    raise ValueError("来源任务不是邮箱换绑任务")
+                stage_status = "f.status = 'email_change_failed'"
+                success_status, success_value = email_change, "success"
+                checked_key = completed_key = "email_change_completed_at"
+            # 失败后账号已换邮箱、被删除或该阶段后来成功，则不重放旧任务。
+            where.append(f"""EXISTS (SELECT 1 FROM account_inspection_failures f
+                WHERE f.inspection_id=? AND f.account_id=accounts.id
+                  AND lower(f.email)=lower(accounts.email) AND {stage_status}
+                  AND NOT ({success_status}=? AND
+                    COALESCE(json_extract(payload, '$.{completed_key}'),
+                             json_extract(payload, '$.{checked_key}'), '') >= f.failed_at))""")
+            params.extend([source_id, success_value])
     return [row[0] for row in conn.execute("SELECT id FROM accounts WHERE " + " AND ".join(where) + " ORDER BY id DESC", params)]
 
 
@@ -4083,6 +4111,8 @@ def create_account_inspection(account_ids: list[int] | None = None, workers: int
             run.update(email_change_success_count=0, email_change_failed_count=0)
             run.update(_inspection_selection_counts(conn, archived=archived, mode=mode,
                        selection=selection or {}, account_ids=account_ids))
+        if mode == "registration_resume":
+            run.update(registration_resume_success_count=0, registration_resume_failed_count=0)
         if selection is not None:
             # ID 清单仅放在不可变快照表，避免每次更新进度重复写入。
             run["selection"] = {k: v for k, v in selection.items() if k != "account_ids"}

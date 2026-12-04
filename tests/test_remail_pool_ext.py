@@ -67,18 +67,21 @@ class RemailPoolExtTests(unittest.TestCase):
         defaults.update(overrides)
         return patch.multiple(email_config, create=True, **defaults)
 
-    def _save_account(self, email: str) -> None:
+    def _save_account(self, email: str, *, access_token: str = "tok-valid", extra: dict | None = None) -> None:
+        payload = {"email": email, "email_source": "remail", "access_token": access_token}
+        if extra is not None:
+            payload["extra_json"] = json.dumps(extra, ensure_ascii=False)
         with closing(db._sqlite_conn()) as conn, conn:
             conn.execute(
                 "INSERT INTO accounts(id, email, status, archived, created_at, updated_at, payload) "
                 "VALUES((SELECT COALESCE(MAX(id), 0) + 1 FROM accounts), ?, 'active', 0, '', '', ?)",
-                (email, json.dumps({"email": email, "email_source": "remail"})),
+                (email, json.dumps(payload)),
             )
 
     def _pool_row(self, email: str):
         with closing(db._sqlite_conn()) as conn:
             return conn.execute(
-                f"SELECT email, service_token, order_no, project_id, email_suffix, api_base, status, note "
+                f"SELECT email, delivery_email, service_token, order_no, project_id, email_suffix, api_base, status, note "
                 f"FROM {remail_pool_ext._TABLE} WHERE email=?",
                 (email,),
             ).fetchone()
@@ -158,7 +161,12 @@ class RemailPoolExtTests(unittest.TestCase):
             self.assertFalse(email_provider.release_email_if_unconsumed(a, note="任务兜底"))
             self.assertEqual(self._pool_row(a)["status"], "failed")
 
-            # 下次领取会买新单 b，而不是复用 failed 的 a。
+            # 下次领取会买新单 b，而不是复用 failed 的 a（但 failed 的裸单允许分裂一次 +后缀）。
+            b_alias = email_provider.acquire_email()
+            self.assertRegex(b_alias, r"^a\+[a-z0-9]{7}@icloud\.com$")
+            self.assertEqual(request.call_count, 1)
+            # 标废 a 的分裂别名后，下次领取才会买新单 b。
+            email_provider.release_email(b_alias, status="failed", note="分裂别名已消耗")
             b = email_provider.acquire_email()
             self.assertEqual(b, "b@icloud.com")
 
@@ -170,7 +178,10 @@ class RemailPoolExtTests(unittest.TestCase):
                 self.assertFalse(email_provider.release_email_if_unconsumed(b, note="任务兜底"))
             self.assertEqual(self._pool_row(b)["status"], "disabled")
 
-            # 下次领取买新单 c，不复用 disabled 的 b。
+            # b 的 +后缀 别名同样只可分裂一次，标废后再领就会买新单 c。
+            b_split = email_provider.acquire_email()
+            self.assertRegex(b_split, r"^b\+[a-z0-9]{7}@icloud\.com$")
+            email_provider.release_email(b_split, status="disabled", note="分裂别名停用")
             c = email_provider.acquire_email()
             self.assertEqual(c, "c@icloud.com")
             self.assertEqual(request.call_count, 3)
@@ -195,12 +206,19 @@ class RemailPoolExtTests(unittest.TestCase):
             self.assertEqual(self._pool_row(first)["status"], "used")
 
             # 即使数据库被人工改成了 available，pick_account 也必须跳过已存在的本地账号。
+            # 同时验证已落库完整账号会分裂出一次 +随机后缀 别名，不再复用裸邮箱。
             with closing(db._sqlite_conn()) as conn, conn:
                 conn.execute(f"UPDATE {remail_pool_ext._TABLE} SET status='available' WHERE email=?", (first,))
 
             second = email_provider.acquire_email()
-            self.assertEqual(second, "fresh@icloud.com")
+            self.assertRegex(second, r"^saved\+[a-z0-9]{7}@icloud\.com$")
             self.assertEqual(self._pool_row(first)["status"], "used")
+            self.assertEqual(request.call_count, 1)
+
+            # 分裂出的 +后缀 邮箱落库后，该订单 2 次名额用完，第三次才会下新单。
+            self._save_account(second)
+            third = email_provider.acquire_email()
+            self.assertEqual(third, "fresh@icloud.com")
             self.assertEqual(request.call_count, 2)
 
     @patch("core.remail_client.requests.request")
@@ -385,6 +403,221 @@ class RemailPoolExtTests(unittest.TestCase):
                 worker_a.submit(in_job, 103, lambda: service._disable_job_email(email, "手动任务停用")).result(timeout=10)
             )
             self.assertEqual(self._pool_row(email)["status"], "disabled")
+
+    @patch("core.remail_client.requests.request")
+    def test_split_once_uses_base_delivery_email_for_pickup_and_reuses_fixed_suffix(self, request):
+        otp_response = Mock(
+            status_code=200,
+            json=Mock(return_value={
+                "items": [{
+                    "id": 10,
+                    "receivedAt": "2026-12-03T07:01:00Z",
+                    "subject": "Your ChatGPT code",
+                    "verificationCode": "987654",
+                }]
+            }),
+        )
+        request.side_effect = [
+            _make_order_response("ORD-SPLIT", "hunches_deserts_6p@icloud.com", "st-split"),
+            otp_response,
+            otp_response,
+            _make_order_response("ORD-NEXT", "next@icloud.com", "st-next"),
+        ]
+
+        with self._purchase_config():
+            base = email_provider.acquire_email()
+            self.assertEqual(base, "hunches_deserts_6p@icloud.com")
+
+            # 原邮箱尚在注册中（未落库）且无 token 时，绝不并发分裂。
+            self._save_account(base, access_token="", extra={"registration_stage": "password_registered"})
+            # 把未完成账号先改为有 token 之前，不应分裂；这里先直接验证 _base_ready_for_split。
+            with closing(db._sqlite_conn()) as conn:
+                self.assertFalse(remail_pool_ext._base_ready_for_split(conn, base, "used"))
+
+            # 原账号拿到 access_token 后，即可分裂出 1 个 +7位随机后缀 别名。
+            with closing(db._sqlite_conn()) as conn, conn:
+                conn.execute(
+                    "UPDATE accounts SET payload=? WHERE account_email_lower(email)=?",
+                    (json.dumps({"email": base, "email_source": "remail", "access_token": "real-at"}), base.lower()),
+                )
+
+            alias = email_provider.acquire_email()
+            self.assertRegex(alias, r"^hunches_deserts_6p\+[a-z0-9]{7}@icloud\.com$")
+            self.assertEqual(self._pool_row(alias)["delivery_email"], base)
+            self.assertEqual(request.call_count, 1)
+
+            # 取码时必须向 Remail /v1/pickup 传原交付邮箱 base，而不是 +后缀别名。
+            code = email_provider.wait_for_otp(
+                alias,
+                after_ts=remail_client._parse_timestamp("2026-12-03T07:00:30Z"),
+                max_wait=1,
+                poll_interval=1,
+                settle_seconds=0,
+            )
+            self.assertEqual(code, "987654")
+            self.assertEqual(request.call_args.args[:2], ("GET", "https://remail.example.test/v1/pickup"))
+            self.assertEqual(
+                request.call_args.kwargs["params"],
+                {"email": base, "token": "st-split"},
+            )
+
+            # 分裂别名失败回收后，下次沿用同一后缀，不生成第 3 个地址。
+            email_provider.release_email(alias, status="available", note="网络失败")
+            reused_alias = email_provider.acquire_email()
+            self.assertEqual(reused_alias, alias)
+
+            # 模拟重启清空内存缓存，已保存的 +后缀账号仍能通过原交付邮箱取码。
+            self._save_account(
+                alias,
+                access_token="alias-at",
+                extra={"email_service": {"source": "remail", "email": alias, "service_token": "st-split", "order_no": "ORD-SPLIT"}},
+            )
+            remail_client._CONTEXT_CACHE.clear()
+            code2 = email_provider.wait_for_otp(
+                alias,
+                after_ts=remail_client._parse_timestamp("2026-12-03T07:00:30Z"),
+                max_wait=1,
+                poll_interval=1,
+                settle_seconds=0,
+                email_source="remail",
+            )
+            self.assertEqual(code2, "987654")
+            self.assertEqual(request.call_args.kwargs["params"]["email"], base)
+
+            # 裸邮箱和 +后缀别名都已落库后，再领才会下新单。
+            nxt = email_provider.acquire_email()
+            self.assertEqual(nxt, "next@icloud.com")
+
+    @patch("core.remail_client.requests.request")
+    def test_concurrent_split_creates_only_one_alias_per_order(self, request):
+        seq = {"n": 0}
+        lock = threading.Lock()
+
+        def fake_request(method, url, **kwargs):
+            with lock:
+                seq["n"] += 1
+                idx = seq["n"]
+            return _make_order_response(f"ORD-{idx}", f"base{idx}@icloud.com", f"st-{idx}")
+
+        request.side_effect = fake_request
+
+        with self._purchase_config():
+            base = remail_client.pick_account().email
+            self._save_account(base, access_token="done-at")
+            self.assertEqual(seq["n"], 1)
+
+            barrier = threading.Barrier(4)
+
+            def worker():
+                barrier.wait(timeout=5)
+                return remail_client.pick_account().email
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                picked = [f.result(timeout=10) for f in [pool.submit(worker) for _ in range(4)]]
+
+            splits = [e for e in picked if e.startswith("base1+")]
+            self.assertEqual(len(splits), 1)
+            self.assertEqual(len(set(picked)), 4)
+            # 1 次原单 + 3 次新单 = 4 次下单（1 个线程命中分裂复用）。
+            self.assertEqual(seq["n"], 4)
+
+    @patch("core.remail_client.requests.request")
+    def test_mother_email_changed_preserves_remaining_split_and_recycled_child(self, request):
+        request.side_effect = [
+            _make_order_response("ORD-M1", "mother1@icloud.com", "st-m1"),
+            _make_order_response("ORD-M2", "mother2@icloud.com", "st-m2"),
+            _make_order_response("ORD-M3", "inflight@icloud.com", "st-m3"),
+            _make_order_response("ORD-M4", "fresh@icloud.com", "st-m4"),
+        ]
+
+        with self._purchase_config():
+            # 1) 母账号 1 先注册并分裂出子邮箱，子邮箱失败回收后，母账号换绑到新邮箱。
+            m1 = email_provider.acquire_email()
+            self._save_account(m1, access_token="at-m1")
+            c1 = email_provider.acquire_email()
+            self.assertRegex(c1, r"^mother1\+[a-z0-9]{7}@icloud\.com$")
+            email_provider.release_email(c1, status="available", note="子邮箱失败回收")
+            with closing(db._sqlite_conn()) as conn, conn:
+                conn.execute(
+                    "UPDATE accounts SET email=?, payload=? WHERE account_email_lower(email)=?",
+                    (
+                        "moved1@other.test",
+                        json.dumps({
+                            "email": "moved1@other.test",
+                            "original_email": m1,
+                            "email_history": [m1.upper()],
+                            "email_source": "outlook",
+                            "access_token": "at-m1-new",
+                        }),
+                        m1.lower(),
+                    ),
+                )
+            # 换绑后，已回收的子邮箱仍可正常领取。
+            self.assertEqual(email_provider.acquire_email(), c1)
+            self._save_account(c1, access_token="at-c1")
+
+            # 2) 母账号 2 注册后尚未分裂即换绑到新邮箱，仍应保留一次分裂机会。
+            m2 = email_provider.acquire_email()
+            self._save_account(m2, access_token="at-m2")
+            with closing(db._sqlite_conn()) as conn, conn:
+                conn.execute(
+                    "UPDATE accounts SET email=?, payload=? WHERE account_email_lower(email)=?",
+                    (
+                        "moved2@other.test",
+                        json.dumps({
+                            "email": "moved2@other.test",
+                            "original_email": m2,
+                            "email_history": [m2],
+                            "email_source": "outlook",
+                            "access_token": "at-m2-new",
+                        }),
+                        m2.lower(),
+                    ),
+                )
+            c2 = email_provider.acquire_email()
+            self.assertRegex(c2, r"^mother2\+[a-z0-9]{7}@icloud\.com$")
+            self._save_account(c2, access_token="at-c2")
+
+            # 3) 仍在注册中（既不在 accounts 也不在 email_history）的母邮箱仍不得分裂。
+            m3 = email_provider.acquire_email()
+            self.assertEqual(m3, "inflight@icloud.com")
+            m4 = email_provider.acquire_email()
+            self.assertEqual(m4, "fresh@icloud.com")
+            self.assertEqual(request.call_count, 4)
+
+    @patch("core.remail_client.requests.request")
+    def test_code_order_with_native_plus_address_is_not_rewritten_on_pickup(self, request):
+        request.side_effect = [
+            _make_order_response("ORD-PLUS-CODE", "native+tag@outlook.com", "st-native"),
+            Mock(
+                status_code=200,
+                json=Mock(return_value={
+                    "items": [{
+                        "id": 1,
+                        "receivedAt": "2026-12-03T07:01:00Z",
+                        "subject": "OpenAI verification",
+                        "verificationCode": "123456",
+                    }]
+                }),
+            ),
+        ]
+
+        with self._purchase_config(REMAIL_SERVICE_MODE="code", REMAIL_EMAIL_SUFFIX="outlook.com"):
+            addr = email_provider.acquire_email()
+            self.assertEqual(addr, "native+tag@outlook.com")
+            code = email_provider.wait_for_otp(
+                addr,
+                after_ts=remail_client._parse_timestamp("2026-12-03T07:00:30Z"),
+                max_wait=1,
+                poll_interval=1,
+                settle_seconds=0,
+            )
+            self.assertEqual(code, "123456")
+            self.assertEqual(
+                request.call_args.kwargs["params"],
+                {"email": "native+tag@outlook.com", "token": "st-native"},
+            )
+            self.assertIsNone(remail_client.get_account_context("native@outlook.com"))
 
 
 if __name__ == "__main__":

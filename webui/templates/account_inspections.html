@@ -120,7 +120,7 @@
     <button class="inspection-btn inspection-close" type="button" aria-label="关闭任务进度" onclick="document.getElementById('inspectionHistoryDialog').close()">×</button>
   </div>
   <div class="inspection-body">
-    <div class="inspection-notice"><strong>一键查套餐 · 一键查活刷新 AT · 一键换绑邮箱 · 巡检</strong><span>按启动时选择的范围执行；可从已结束的任务重试对应失败项。</span>
+    <div class="inspection-notice"><strong>一键查套餐 · 一键查活刷新 AT · 一键换绑邮箱 · 一键继续注册 · 巡检</strong><span>按启动时选择的范围执行；可从已结束的任务重试对应失败项。</span>
       <span>换绑结果单独统计；换绑成功后自动查活刷新 AT，后续查活失败可从「一键查活刷新 AT」重试。因同域名排除的账号不进入执行总数。</span>
       <details><summary>统计口径与执行规则</summary><p>一键查套餐使用现有 AT 查询；一键查活会重新登录并刷新 AT，成功后同会话查询套餐；巡检仅在本地判断 AT 失效后查活。进度按全部处理结束的账号计数，含跳过；已废或已删除账号跳过。缺少 AT、队列忙碌及查询错误计为对应失败，可查看详情。服务重启后任务标记为已中断，保留已有统计。</p></details>
     </div>
@@ -152,13 +152,14 @@ const inspectionModes = {
   plan: {name:'查套餐', button:'一键查套餐', description:'使用现有 AT 查询所选范围的套餐及 Plus 试用资格', hint:'缺少或失效的 AT 可能查询失败，可先查活刷新 AT。只重试套餐不会重新登录。'},
   live: {name:'查活刷新 AT', button:'一键查活刷新 AT', description:'重新登录所选范围的账号，刷新 AT 并自动查询套餐', hint:'所选账号无论 AT 是否过期都会查活。成功后复用同一会话查询套餐。'},
   email_change: {name:'换绑邮箱', button:'一键换绑邮箱', description:'从所选来源领取新邮箱，自动完成邮箱换绑', hint:'需要现有 AT；换绑成功后自动查活刷新 AT，原邮箱保留在账号记录中。进度仅统计换绑结果，后续查活结果见账号状态。'},
+  registration_resume: {name:'继续注册', button:'一键继续注册', description:'仅针对无 Token 的待完成账号，使用原邮箱和已保存密码继续完成注册', hint:'仅选择无 Token 且处于“注册未完成（已设密码）”的账号；不会领取新邮箱，可实时查看进度、停止排队并重试失败项。'},
 };
 const inspectionSelectionNames = {all:'全部账号', filtered:'当前筛选结果', selected:'已勾选账号', failed:'最近一次失败', history_failed:'历史失败重试'};
 let inspectionFilters = {}, inspectionSelected = [], inspectionSourceId = null;
 let inspectionPreviewReady = false, inspectionPreviewCount = 0, inspectionPreviewVersion = 0;
 let inspectionEmailSources = [], inspectionEmailReady = false, inspectionEmailVersion = 0;
 const inspectionTaskSelections = new Map();
-function inspectionStageName(mode) { return mode === 'email_change' ? '邮箱换绑' : mode === 'plan' ? '套餐查询' : '查活'; }
+function inspectionStageName(mode) { return mode === 'registration_resume' ? '继续注册' : mode === 'email_change' ? '邮箱换绑' : mode === 'plan' ? '套餐查询' : '查活'; }
 async function loadInspectionEmailOptions(selection = null) {
   const version = ++inspectionEmailVersion;
   inspectionEmailReady = false;
@@ -231,7 +232,7 @@ async function previewInspectionSelection() {
   }
 }
 function retryInspectionFailures(taskId, mode, archived) {
-  if (!Number.isSafeInteger(taskId) || taskId <= 0 || !['live','plan','email_change'].includes(mode)) return;
+  if (!Number.isSafeInteger(taskId) || taskId <= 0 || !['live','plan','email_change','registration_resume'].includes(mode)) return;
   if (inspectionActive || inspectionStarting || inspectionUncertain) { openInspectionHistory(); return; }
   document.getElementById('inspectionFailuresDialog').close();
   document.getElementById('inspectionHistoryDialog').close();
@@ -243,7 +244,8 @@ function inspectionRetryButton(run, mode) {
   if (!Number.isSafeInteger(id) || id <= 0 || !['completed','failed','interrupted','stopped'].includes(run.status)
       || !run.failure_details_available || !inspectionCount(run[mode + '_failed_count'])) return '';
   const archived = ['0','only','all'].includes(run.archived) ? run.archived : '0';
-  return `<button class="inspection-btn inspection-detail-link" type="button" onclick="retryInspectionFailures(${id}, '${mode}', '${archived}')">重试${mode === 'email_change' ? '换绑' : mode === 'plan' ? '套餐' : '查活'}失败项</button>`;
+  const label = mode === 'registration_resume' ? '续注册' : mode === 'email_change' ? '换绑' : mode === 'plan' ? '套餐' : '查活';
+  return `<button class="inspection-btn inspection-detail-link" type="button" onclick="retryInspectionFailures(${id}, '${mode}', '${archived}')">重试${label}失败项</button>`;
 }
 function inspectionScopeName(archived) {
   return archived === 'only' ? '已归档' : (archived === 'all' ? '全部账号' : '未归档');
@@ -317,11 +319,12 @@ function inspectionButtonState() {
   stopButton.textContent = inspectionActiveTask?.stop_requested ? '正在收尾…' : '停止排队';
   const runningCount = document.getElementById('inspectionRunningCount');
   const running = inspectionActiveTask?.running_count;
-  const message = running === undefined ? '' : (running === null ? '查活人数待刷新' : `正在查活 ${running} 个`);
+  const runningLabel = inspectionActiveTask?.mode === 'registration_resume' ? '继续注册' : '查活';
+  const message = running === undefined ? '' : (running === null ? `${runningLabel}人数待刷新` : `正在${runningLabel} ${running} 个`);
   const saving = running === 0 && inspectionActiveTask?.stop_requested;
   runningCount.hidden = !message;
   runningCount.textContent = saving ? message + '，正在保存结果' : message;
-  for (const [id, mode] of [['btnStartInspection','inspection'], ['btnCheckAllPlans','plan'], ['btnCheckAllLive','live'], ['btnChangeAllEmails','email_change']]) {
+  for (const [id, mode] of [['btnStartInspection','inspection'], ['btnCheckAllPlans','plan'], ['btnCheckAllLive','live'], ['btnChangeAllEmails','email_change'], ['btnResumeAllRegistration','registration_resume']]) {
     const btn = document.getElementById(id);
     if (!btn) continue;
     btn.disabled = inspectionStarting || inspectionUncertain;
@@ -401,7 +404,8 @@ async function submitAccountInspection(event) {
 async function stopInspectionQueue() {
   const id = Number(inspectionActiveTask?.id);
   if (!Number.isSafeInteger(id) || id <= 0 || !inspectionActiveTask.can_stop || inspectionStopPending) return;
-  if (!confirm('停止领取剩余账号？已经开始的查活会继续跑完并保存结果。')) return;
+  const actionName = inspectionActiveTask?.mode === 'registration_resume' ? '继续注册' : '查活';
+  if (!confirm(`停止领取剩余账号？已经开始的${actionName}会继续跑完并保存结果。`)) return;
   inspectionStateVersion++;
   inspectionStopPending = true;
   inspectionButtonState();
@@ -493,8 +497,10 @@ async function refreshInspectionHistory() {
     if (wasActive && !inspectionActive) { loadAccounts(); loadSummary(); }
     const names = {queued:'排队中',running:'进行中',completed:'已完成',failed:'失败',interrupted:'已中断',stopped:'已停止排队'};
     const hasEmailTasks = data.items.some(r => r.mode === 'email_change');
+    const hasResumeTasks = data.items.some(r => r.mode === 'registration_resume');
     const heads = ['任务', '账号范围', '开始 / 结束时间', '状态', '线程', '处理进度', 'AT 失效', '查活结果', '套餐结果'];
     if (hasEmailTasks) heads.push('换绑结果');
+    if (hasResumeTasks) heads.push('续注册结果');
     const rows = data.items.map(r => {
       inspectionTaskSelections.set(Number(r.id), r.selection);
       const checked = inspectionCount(r.checked_count), total = inspectionCount(r.total_count), skipped = inspectionCount(r.skipped_count);
@@ -515,10 +521,11 @@ async function refreshInspectionHistory() {
         `<span class="inspection-number">${inspectionCount(r.workers) || 1}</span>`,
         `<span class="inspection-number">${processed} / ${total} · ${progress}%</span><div class="inspection-progress" role="progressbar" aria-label="账号处理进度" aria-valuenow="${progress}" aria-valuemin="0" aria-valuemax="100"><span style="width:${progress}%"></span></div><span class="inspection-sub">跳过 ${skipped} 个（已废 ${inspectionCount(r.deactivated_skipped_count)}）${mode === 'email_change' ? '<br>同域名排除 ' + inspectionCount(r.same_domain_excluded_count) + ' 个' : ''}${cancelled ? '<br>退出排队 ' + cancelled + ' 个' : ''}</span>`,
         mode === 'inspection' ? `<span class="inspection-number ${inspectionCount(r.invalid_count) ? 'inspection-failure' : ''}">${inspectionCount(r.invalid_count)}</span>` : '—',
-        ['plan','email_change'].includes(mode) ? '—' : inspectionResultCounts(r.live_success_count, r.live_failed_count) + inspectionRetryButton(r, 'live'),
-        mode === 'email_change' ? '—' : inspectionResultCounts(r.plan_success_count, r.plan_failed_count) + inspectionRetryButton(r, 'plan'),
+        ['plan','email_change','registration_resume'].includes(mode) ? '—' : inspectionResultCounts(r.live_success_count, r.live_failed_count) + inspectionRetryButton(r, 'live'),
+        ['email_change','registration_resume'].includes(mode) ? '—' : inspectionResultCounts(r.plan_success_count, r.plan_failed_count) + inspectionRetryButton(r, 'plan'),
       ];
       if (hasEmailTasks) cells.push(mode === 'email_change' ? inspectionResultCounts(r.email_change_success_count, r.email_change_failed_count) + inspectionRetryButton(r, 'email_change') : '—');
+      if (hasResumeTasks) cells.push(mode === 'registration_resume' ? inspectionResultCounts(r.registration_resume_success_count, r.registration_resume_failed_count) + inspectionRetryButton(r, 'registration_resume') : '—');
       return `<tr>${cells.map(c => `<td>${c}</td>`).join('')}</tr>` +
         (r.error ? `<tr class="inspection-error"><td colspan="${heads.length}">任务提示：${esc(r.error)}</td></tr>` : '');
     }).join('');
@@ -597,7 +604,7 @@ async function refreshInspectionFailures() {
     } else if (!data.items.length) {
       markup = '<div class="inspection-empty"><strong>暂无失败或已废跳过记录</strong><p>任务执行期间，失败记录将在处理完成后显示。</p></div>';
     } else {
-      const statuses = {deactivated_skipped:'已废跳过', email_change_failed:'邮箱换绑失败', plan_failed:'套餐查询失败', failed:'查活失败', deactivated:'账号已废', rejected:'未能入队', error:'执行异常'};
+      const statuses = {deactivated_skipped:'已废跳过', email_change_failed:'邮箱换绑失败', registration_resume_failed:'继续注册失败', plan_failed:'套餐查询失败', failed:'查活失败', deactivated:'账号已废', rejected:'未能入队', error:'执行异常'};
       const rows = data.items.map(r => `<tr><td>#${esc(r.account_id)}</td><td class="inspection-email">${esc(r.email)}</td><td>${esc(statuses[r.status] || r.status)}</td><td>${inspectionTime(r.failed_at)}</td><td class="inspection-reason">${esc(r.error)}</td></tr>`).join('');
       markup = `<p class="inspection-scroll-hint">左右滑动表格查看完整失败原因</p><div class="inspection-table-wrap" tabindex="0" role="region" aria-label="任务失败明细，可左右滚动"><table class="inspection-table inspection-failure-table"><thead><tr><th scope="col">账号 ID</th><th scope="col">账号邮箱</th><th scope="col">失败类型</th><th scope="col">记录时间</th><th scope="col">失败原因</th></tr></thead><tbody>${rows}</tbody></table></div>`;
     }
