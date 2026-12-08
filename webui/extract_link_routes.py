@@ -2,10 +2,34 @@
 """Lumen Flow 与一键批量提链 WebUI 路由（独立扩展模块，最小化 webui/app.py 改动）。"""
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from flask import Response, jsonify, request
 
-from core import batch_extract_link_service, lumen_flow_client
+from core import batch_extract_link_service, db, lumen_flow_client
+
+
+def _format_login_credentials(acc: dict) -> str:
+    """与上游 webui/app.py 的 login_credentials 保持一致：邮箱---密码---2FA密钥。"""
+    extra_raw = acc.get("extra_json")
+    extra = {}
+    if isinstance(extra_raw, str) and extra_raw.strip():
+        try:
+            extra = json.loads(extra_raw)
+        except Exception:
+            extra = {}
+    elif isinstance(extra_raw, dict):
+        extra = extra_raw
+    if not isinstance(extra, dict):
+        extra = {}
+    password = str(extra.get("registration_password") or acc.get("registration_password") or "")
+    if password == "未设置":
+        password = ""
+    email = str(acc.get("email") or "").strip()
+    totp = str(acc.get("totp_secret") or "").strip()
+    if not (email or password or totp):
+        return ""
+    return "---".join((email, password, totp))
 
 
 def _batch_request_options(data: dict) -> dict:
@@ -155,17 +179,35 @@ def register_routes(app) -> None:
             return jsonify({"ok": False, "error": "一键提链任务不存在"}), 404
         fmt = (request.args.get("format") or "links").strip().lower()
         lines: list[str] = []
-        for item in items:
-            link = (item.get("long_url") or item.get("copy_paste") or item.get("image_url_png") or item.get("image_url_svg") or "").strip()
-            if not link:
-                continue
-            if fmt == "email_link":
-                lines.append(f"{item.get('email') or ''}----{link}")
-            else:
-                lines.append(link)
+        if fmt in ("tokens", "login_credentials"):
+            for item in items:
+                acc_id = int(item.get("account_id") or 0)
+                if acc_id <= 0:
+                    continue
+                acc = db.get_account(acc_id)
+                if not acc:
+                    continue
+                val = (
+                    str(acc.get("access_token") or "").strip()
+                    if fmt == "tokens"
+                    else _format_login_credentials(acc)
+                )
+                if val:
+                    lines.append(val)
+        else:
+            for item in items:
+                link = (item.get("long_url") or item.get("copy_paste") or item.get("image_url_png") or item.get("image_url_svg") or "").strip()
+                if not link:
+                    continue
+                if fmt == "email_link":
+                    lines.append(f"{item.get('email') or ''}----{link}")
+                else:
+                    lines.append(link)
         content = "\n".join(lines) + ("\n" if lines else "")
         if request.args.get("raw", "").strip() == "1":
-            return jsonify({"ok": True, "count": len(lines), "text": content})
+            resp = jsonify({"ok": True, "count": len(lines), "text": content})
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         filename = f"extract_links_run{run_id}_{fmt}_{ts}.txt"
         return Response(

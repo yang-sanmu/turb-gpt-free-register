@@ -658,11 +658,13 @@ def map_snapshot_to_extract_result(snapshot: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(artifact, dict):
         artifact = {}
 
+    # 优先使用 paymentArtifact 内的直接支付入口（跳转链接 / Stripe 二维码支付页 / 支付方链接），
+    # result.hostedUrl 通常是 chatgpt.com/checkout/... 会话页，仅作最后兜底。
     long_url = (
         str(artifact.get("url") or "").strip()
-        or str(res.get("hostedUrl") or "").strip()
-        or str(artifact.get("processorUrl") or "").strip()
         or str(artifact.get("hostedInstructionsUrl") or "").strip()
+        or str(artifact.get("processorUrl") or "").strip()
+        or str(res.get("hostedUrl") or "").strip()
         or None
     )
     copy_paste = str(artifact.get("data") or "").strip() or None

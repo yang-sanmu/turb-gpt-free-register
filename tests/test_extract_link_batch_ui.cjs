@@ -210,7 +210,19 @@ function createHarness() {
         return Promise.resolve(payload);
       }
       if (url.startsWith('/api/accounts/extract-link-batch/42/export')) {
+        if (url.includes('format=tokens')) {
+          return Promise.resolve({ ok: true, count: 1, text: 'eyJ-tok-7\n' });
+        }
+        if (url.includes('format=login_credentials')) {
+          return Promise.resolve({ ok: true, count: 1, text: 'u7@example.test---pwd7---TOTP7\n' });
+        }
         return Promise.resolve({ ok: true, count: 1, text: 'https://pay.int31.space/live/101\n' });
+      }
+      if (url === '/api/accounts/7/secret?field=access_token') {
+        return Promise.resolve({ ok: true, id: 7, field: 'access_token', value: 'eyJ-tok-7' });
+      }
+      if (url === '/api/accounts/7/secret?field=login_credentials') {
+        return Promise.resolve({ ok: true, id: 7, field: 'login_credentials', value: 'u7@example.test---pwd7---TOTP7' });
       }
       if (url === '/api/accounts/extract-link-batch/42/stop') {
         return Promise.resolve({ ok: true, force: false });
@@ -287,6 +299,8 @@ function createHarness() {
   assert.equal(h.makeEl('ebKpiSucceeded').textContent, '1');
   const succHtml = h.makeEl('ebSucceededContent').innerHTML;
   assert.match(succHtml, /https:\/\/pay\.int31\.space\/live\/101/);
+  assert.match(succHtml, /data-eb-copy-token="7"/);
+  assert.match(succHtml, /data-eb-copy-secret="login_credentials" data-eb-account-id="7"/);
   assert.match(succHtml, /eb-row--new/);
   assert.match(succHtml, /fast&lt;script&gt;@example\.test/);
   assert.doesNotMatch(succHtml, /<script>/);
@@ -300,10 +314,36 @@ function createHarness() {
   h.context.renderBatchExtractSucceededTable();
   assert.match(h.makeEl('ebSucceededContent').innerHTML, /https:\/\/pay\.int31\.space\/live\/101/);
 
-  // 4. 复制全部成功链接（安全上下文）
+  // 4. 复制全部成功链接、复制全部 Token、单行按需复制 Token（安全上下文）
   await h.context.copyAllBatchExtractLinks('links');
   await flush();
   assert.deepEqual(h.copied, ['https://pay.int31.space/live/101']);
+
+  await h.context.copyAllBatchExtractLinks('tokens');
+  await flush();
+  assert.equal(h.copied[h.copied.length - 1], 'eyJ-tok-7');
+
+  const fakeTokBtn = { dataset: { ebCopyToken: '7' }, disabled: false };
+  h.makeEl('extractBatchProgressDialog').listeners.click({
+    target: { closest(sel) { return sel.includes('[data-eb-copy-token]') ? fakeTokBtn : null; } },
+  });
+  await flush();
+  assert.ok(h.requests.some(r => r.url === '/api/accounts/7/secret?field=access_token'));
+  assert.equal(h.copied[h.copied.length - 1], 'eyJ-tok-7');
+  assert.equal(fakeTokBtn.disabled, false);
+
+  await h.context.copyAllBatchExtractLinks('login_credentials');
+  await flush();
+  assert.equal(h.copied[h.copied.length - 1], 'u7@example.test---pwd7---TOTP7');
+
+  const fakeCredBtn = { dataset: { ebCopySecret: 'login_credentials', ebAccountId: '7' }, disabled: false };
+  h.makeEl('extractBatchProgressDialog').listeners.click({
+    target: { closest(sel) { return sel.includes('[data-eb-copy-secret]') ? fakeCredBtn : null; } },
+  });
+  await flush();
+  assert.ok(h.requests.some(r => r.url === '/api/accounts/7/secret?field=login_credentials'));
+  assert.equal(h.copied[h.copied.length - 1], 'u7@example.test---pwd7---TOTP7');
+  assert.equal(fakeCredBtn.disabled, false);
 
   // F11: 非 HTTPS 局域网回退复制挂载在打开的 dialog 内，且检查 execCommand 返回值
   h.context.isSecureContext = false;
@@ -328,7 +368,6 @@ function createHarness() {
   // F8 & F20: 切历史重试 #21 时，上一次弹窗迟到的 /status 响应不得覆盖已回填的 PAYPAL/US/chatgptgoplan/STRICT
   h.setDeferStatus('pending');
   const firstOpen = h.context.openBatchExtractDialog();
-  h.setDeferStatus(null);
   h.context.retryBatchExtractRun(21, '0', 'plus_trial');
   await flush();
   // 现在迟到的第一次 /status 返回，不应覆盖表单

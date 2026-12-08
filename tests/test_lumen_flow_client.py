@@ -199,18 +199,20 @@ class LumenFlowClientTests(unittest.TestCase):
             "status": "SUCCEEDED",
             "paymentMethodType": "PIX",
             "result": {
+                "hostedUrl": "https://chatgpt.com/checkout/openai_llc/oaics_xxx",
                 "paymentArtifact": {
                     "data": "000201pixdata",
                     "imageUrlPng": "https://qr.example/p.png",
                     "imageUrlSvg": "https://qr.example/p.svg",
-                    "hostedInstructionsUrl": "https://inst.example/p",
+                    "hostedInstructionsUrl": "https://payments.stripe.com/qr/instructions/p",
                     "expiresAt": "2026-12-05T12:00:00Z",
                 },
             },
         }
         mapped_qr = lf.map_snapshot_to_extract_result(qr_snap)
         self.assertEqual(mapped_qr["link_type"], "pix")
-        self.assertEqual(mapped_qr["result"]["long_url"], "https://inst.example/p")
+        self.assertEqual(mapped_qr["result"]["long_url"], "https://payments.stripe.com/qr/instructions/p")
+        self.assertEqual(mapped_qr["result"]["hosted_url"], "https://chatgpt.com/checkout/openai_llc/oaics_xxx")
         self.assertEqual(mapped_qr["result"]["copy_paste"], "000201pixdata")
         self.assertEqual(mapped_qr["result"]["image_url_png"], "https://qr.example/p.png")
         self.assertEqual(mapped_qr["result"]["image_url_svg"], "https://qr.example/p.svg")

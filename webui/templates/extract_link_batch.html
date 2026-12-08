@@ -284,6 +284,8 @@
         <div class="eb-subbar-actions">
           <button class="eb-btn eb-btn--sm eb-btn--good" type="button" id="ebBtnCopyAllLinks" onclick="copyAllBatchExtractLinks('links')" disabled>复制全部链接</button>
           <button class="eb-btn eb-btn--sm" type="button" id="ebBtnCopyAllEmailLinks" onclick="copyAllBatchExtractLinks('email_link')" disabled>复制 邮箱----链接</button>
+          <button class="eb-btn eb-btn--sm" type="button" id="ebBtnCopyAllTokens" onclick="copyAllBatchExtractLinks('tokens')" disabled>复制全部 Token</button>
+          <button class="eb-btn eb-btn--sm" type="button" id="ebBtnCopyAllCredentials" onclick="copyAllBatchExtractLinks('login_credentials')" disabled title="按“邮箱---密码---2FA密钥”格式复制全部成功账号的登录凭据">复制全部登录凭据</button>
           <button class="eb-btn eb-btn--sm" type="button" id="ebBtnExportLinks" onclick="downloadBatchExtractLinks('links')" disabled>导出链接 TXT</button>
           <button class="eb-btn eb-btn--sm" type="button" id="ebBtnExportEmailLinks" onclick="downloadBatchExtractLinks('email_link')" disabled>导出 邮箱----链接</button>
         </div>
@@ -759,7 +761,7 @@
         ebKnownSucceededIds = new Set();
         ebCurrentDetail = null;
         ebLastMarkup.clear();
-        for (const btnId of ['ebBtnCopyAllLinks', 'ebBtnCopyAllEmailLinks', 'ebBtnExportLinks', 'ebBtnExportEmailLinks']) {
+        for (const btnId of ['ebBtnCopyAllLinks', 'ebBtnCopyAllEmailLinks', 'ebBtnCopyAllTokens', 'ebBtnCopyAllCredentials', 'ebBtnExportLinks', 'ebBtnExportEmailLinks']) {
           const el = document.getElementById(btnId);
           if (el) el.disabled = true;
         }
@@ -801,6 +803,8 @@
     const hasLinks = total > 0;
     document.getElementById('ebBtnCopyAllLinks').disabled = !hasLinks;
     document.getElementById('ebBtnCopyAllEmailLinks').disabled = !hasLinks;
+    document.getElementById('ebBtnCopyAllTokens').disabled = !hasLinks;
+    document.getElementById('ebBtnCopyAllCredentials').disabled = !hasLinks;
     document.getElementById('ebBtnExportLinks').disabled = !hasLinks;
     document.getElementById('ebBtnExportEmailLinks').disabled = !hasLinks;
 
@@ -841,13 +845,15 @@
                   : `<span class="eb-link-url" title="${ebEsc(mainLink)}">${ebEsc(mainLink)}</span>`)
         : '<span style="color:#94a3b8">仅二维码</span>';
       const copyMain = mainLink ? ebCopyBtn('复制链接', mainLink, 'eb-btn--good') : '';
+      const copyToken = `<button type="button" class="eb-btn eb-btn--sm" data-eb-copy-token="${ebEsc(it.account_id)}" title="按需读取并复制该账号完整 Token">复制 Token</button>`;
+      const copyCred = `<button type="button" class="eb-btn eb-btn--sm" data-eb-copy-secret="login_credentials" data-eb-account-id="${ebEsc(it.account_id)}" title="按“邮箱---密码---2FA密钥”格式复制登录凭据">复制登录凭据</button>`;
       const copyExtra = copyPasteExtra ? ebCopyBtn('复制码', copyPasteExtra) : '';
       const qrBtn = qr ? `<button type="button" class="eb-btn eb-btn--sm" data-eb-qr="${ebEsc(qr)}" data-eb-qr-email="${ebEsc(it.email || '')}">二维码</button>` : '';
       return `<tr class="${isNew ? 'eb-row--new' : ''}">
         <td>#${ebEsc(it.account_id)}</td>
         <td><strong>${ebEsc(it.email)}</strong></td>
         <td><span class="eb-pill eb-pill--succeeded">${ebEsc((it.link_type || '').toUpperCase() || 'LINK')}</span></td>
-        <td><div class="eb-link-box">${linkAnchor}${copyMain}${copyExtra}${qrBtn}</div></td>
+        <td><div class="eb-link-box">${linkAnchor}${copyMain}${copyToken}${copyCred}${copyExtra}${qrBtn}</div></td>
         <td>${ebEsc(ebFormatExpire(it.expires_at))}</td>
         <td>${ebEsc(ebFormatTime(it.completed_at))}</td>
       </tr>`;
@@ -1168,15 +1174,17 @@
   window.copyAllBatchExtractLinks = async function (fmt = 'links') {
     if (!ebCurrentRunId || Number(ebCurrentDetail?.run?.id) !== Number(ebCurrentRunId)) return;
     const targetRunId = Number(ebCurrentRunId);
+    const labelMap = { links: '链接', email_link: '邮箱+链接', tokens: 'Token', login_credentials: '登录凭据' };
+    const unit = labelMap[fmt] || '链接';
     try {
       const data = await api(`/api/accounts/extract-link-batch/${targetRunId}/export?format=${encodeURIComponent(fmt)}&raw=1`);
       if (!data.count || !data.text) {
-        ebFlashNotice('当前暂无可复制的成功链接');
+        ebFlashNotice(fmt === 'tokens' ? '当前暂无可复制的 Token' : (fmt === 'login_credentials' ? '当前暂无可复制的登录凭据' : '当前暂无可复制的成功链接'));
         return;
       }
-      await ebCopy(data.text.trim(), `已复制 ${data.count} 条${fmt === 'email_link' ? '邮箱+链接' : '链接'}`);
+      await ebCopy(data.text.trim(), `已复制 ${data.count} 条${unit}`);
     } catch (err) {
-      ebFlashNotice('获取链接失败：' + err.message);
+      ebFlashNotice(`获取${unit}失败：` + err.message);
     }
   };
 
@@ -1197,6 +1205,30 @@
     if (copyEl) {
       const val = ebCopyStore.get(copyEl.dataset.ebCopy);
       if (val) void ebCopy(val, '已复制到剪贴板');
+      return;
+    }
+    const copySecretEl = e.target.closest('[data-eb-copy-token], [data-eb-copy-secret]');
+    if (copySecretEl) {
+      const field = copySecretEl.dataset.ebCopySecret || 'access_token';
+      const accId = Number(copySecretEl.dataset.ebAccountId || copySecretEl.dataset.ebCopyToken);
+      if (!accId) return;
+      const name = field === 'login_credentials' ? '登录凭据' : 'Token';
+      copySecretEl.disabled = true;
+      (async () => {
+        try {
+          const r = await api(`/api/accounts/${encodeURIComponent(accId)}/secret?field=${encodeURIComponent(field)}`);
+          const val = (r && r.value) ? String(r.value) : '';
+          if (!val) {
+            ebFlashNotice(`该账号暂无${name}`);
+            return;
+          }
+          await ebCopy(val, `${name}已复制`);
+        } catch (err) {
+          ebFlashNotice(`获取${name}失败：` + err.message);
+        } finally {
+          copySecretEl.disabled = false;
+        }
+      })();
       return;
     }
     const qrEl = e.target.closest('[data-eb-qr]');

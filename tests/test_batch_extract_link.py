@@ -18,7 +18,7 @@ class BatchExtractLinkTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name)
         accounts = [
-            {"id": 1, "email": "plus1@example.test", "access_token": "tok-1", "current_plan_type": "free", "plus_trial_eligible": True},
+            {"id": 1, "email": "plus1@example.test", "access_token": "tok-1", "registration_password": "pwd-1", "totp_secret": "TOTP1", "current_plan_type": "free", "plus_trial_eligible": True},
             {"id": 2, "email": "plus2@example.test", "access_token": "tok-2", "current_plan_type": "free", "plus_trial_eligible": True, "extract_link_status": "success", "extract_link_long_url": "https://old/link"},
             {"id": 3, "email": "regular@example.test", "access_token": "tok-3", "current_plan_type": "free", "plus_trial_eligible": False},
             {"id": 4, "email": "notoken@example.test", "access_token": ""},
@@ -592,6 +592,16 @@ class BatchExtractLinkTests(unittest.TestCase):
         exp_txt = client.get(f"/api/accounts/extract-link-batch/{run_id}/export?format=links", headers={"Accept-Encoding": "identity"})
         self.assertEqual(exp_txt.status_code, 200)
         self.assertEqual(exp_txt.get_data(as_text=True).strip(), "https://pay.test/exported")
+
+        exp_tok = client.get(f"/api/accounts/extract-link-batch/{run_id}/export?format=tokens&raw=1", headers={"Accept-Encoding": "identity"})
+        self.assertEqual(exp_tok.status_code, 200)
+        self.assertEqual(exp_tok.headers.get("Cache-Control"), "no-store")
+        self.assertEqual(exp_tok.get_json()["text"].strip(), "tok-1")
+
+        exp_cred = client.get(f"/api/accounts/extract-link-batch/{run_id}/export?format=login_credentials&raw=1", headers={"Accept-Encoding": "identity"})
+        self.assertEqual(exp_cred.status_code, 200)
+        self.assertEqual(exp_cred.headers.get("Cache-Control"), "no-store")
+        self.assertEqual(exp_cred.get_json()["text"].strip(), "plus1@example.test---pwd-1---TOTP1")
 
         # 配置页字段包含 lumen_flow
         from webui import config_editor
