@@ -84,11 +84,11 @@ class EarlyICloudEmailAllocationTests(unittest.TestCase):
         self.acquire.assert_not_called()
         self.release.assert_not_called()
 
-    def test_roxy_startup_failure_recycles_fixed_suffix_for_retry(self):
+    def test_roxy_startup_failure_recycles_bare_and_fixed_suffix_for_retry(self):
         with tempfile.TemporaryDirectory() as temp, patch(
             "core.db._active_sqlite_path", return_value=Path(temp) / "icloud.sqlite3",
         ), patch("core.db._ensure_storage"), patch("core.db._ensure_sqlite"), patch.multiple(
-            icloud_config, ICLOUD_EMAILS=["one@icloud.com"], ICLOUD_MODE="plus_once",
+            icloud_config, ICLOUD_EMAILS=["one@icloud.com"], ICLOUD_MODE="split_once",
         ), patch.object(driver_config, "REGISTRATION_DRIVER", "roxy"), patch.object(
             roxy, "RoxyBrowserClient",
         ) as client:
@@ -97,14 +97,22 @@ class EarlyICloudEmailAllocationTests(unittest.TestCase):
             self.acquire.side_effect = email_provider.acquire_email_from_source
             self.release.side_effect = icloud.release_email_if_unconsumed
             client.return_value.open_profile.side_effect = RuntimeError("browser startup failed")
-            acquired = []
+            acquired_bare = []
             for _ in range(2):
                 with self.assertRaisesRegex(RuntimeError, "browser startup failed"):
-                    registration.run_registration(None, "Test", on_email_acquired=acquired.append)
-            self.assertEqual(len(acquired), 2)
-            self.assertEqual(acquired[0], acquired[1])
-            self.assertRegex(acquired[0], r"^one\+[a-z0-9]+@icloud\.com$")
-            self.assertEqual(self.release.call_count, 2)
+                    registration.run_registration(None, "Test", on_email_acquired=acquired_bare.append)
+            self.assertEqual(acquired_bare, ["one@icloud.com", "one@icloud.com"])
+
+            # 裸邮箱已消费后进入固定分裂槽位；启动失败回收后沿用同一固定后缀。
+            icloud.release_email("one@icloud.com", status="used")
+            acquired_split = []
+            for _ in range(2):
+                with self.assertRaisesRegex(RuntimeError, "browser startup failed"):
+                    registration.run_registration(None, "Test", on_email_acquired=acquired_split.append)
+            self.assertEqual(len(acquired_split), 2)
+            self.assertEqual(acquired_split[0], acquired_split[1])
+            self.assertRegex(acquired_split[0], r"^one\+[a-z0-9]+@icloud\.com$")
+            self.assertEqual(self.release.call_count, 4)
 
     def test_callback_cancellation_releases_email_before_browser_start(self):
         callback = Mock(side_effect=StopRequested("用户手动停止"))

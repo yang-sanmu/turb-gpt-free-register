@@ -5,17 +5,27 @@ from config.env_loader import apply_env_overrides
 # 母邮箱列表，每行一个，例如 foam_grungy8c@icloud.com。
 ICLOUD_EMAILS = []
 
-# direct = 每个邮箱只用一次；plus = 循环使用母邮箱，每次注册追加 +7 位随机后缀。
-# plus_once = 每个母邮箱只成功一次，首次领取生成固定 +随机后缀，失败回收后沿用。
-# 同一母邮箱已有任意 +后缀账号则跳过；裸母邮箱账号不影响子邮箱领取。
+# plus = 循环使用母邮箱，每次注册追加 +随机后缀（不限次数）。
+# split_once = 每个母邮箱最多使用两次：裸母邮箱 1 次 + 唯一固定 +随机后缀 1 次；
+#              分裂不依赖裸邮箱是否注册成功，失败未落库回收后沿用同后缀，注册成功永久标记 used。
+#              兼容历史配置值 direct / plus_once（自动归一化为 split_once）。
 ICLOUD_MODE = "plus"
 
-# plus / plus_once 模式下新后缀长度（小写字母 + 数字），不影响已生成的固定后缀。
+# plus / split_once 模式下新后缀长度（小写字母 + 数字），不影响已生成的固定后缀。
 ICLOUD_PLUS_LENGTH = 7
 
 # iCloud 转发到 QQ 邮箱通常要 1.5～2.5 分钟；调用方未指定等待时间时，
 # 取 OTP_MAX_WAIT 与本值中较大者。
 ICLOUD_OTP_MAX_WAIT = 180
+
+
+def normalize_icloud_mode(raw: str | None) -> str:
+    """将历史模式 direct / plus_once 兼容归一化为 split_once。"""
+    mode = (str(raw).strip().lower() if raw is not None else "") or "plus"
+    if mode in ("direct", "plus_once", "split_once"):
+        return "split_once"
+    return mode
+
 
 apply_env_overrides(globals(), {
     "ICLOUD_EMAILS": "list_str_multiline",

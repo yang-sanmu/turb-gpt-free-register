@@ -3,12 +3,11 @@
 
 仅对 `REMAIL_SERVICE_MODE == "purchase"` 启用：
 1. 新购入的 purchase 订单登记到 `remail_email_pool`（`delivery_email = email`，状态 `used`）；
-2. 未消耗前失败或手动停止时回收为 `available`，后续同网关/同项目/同后缀优先原子复用；
-3. 每个裸订单最多分裂一次固定 7 位 `+随机后缀` 别名（一个订单共可用 2 次：裸邮箱 1 次 + 分裂 1 次）：
-   - 仅当原裸邮箱已注册完成（存在本地账号且已有 `access_token`，或已标记 `failed`/`disabled`）
-     且原裸邮箱当前无活跃注册/查活/换绑任务时才触发分裂，避免母子邮箱并发共用 `/v1/pickup` 串码；
-   - 分裂别名同样写入 `remail_email_pool`（`delivery_email` 指向原订单邮箱），失败回收后沿用同一后缀，
-     绝不二次分裂；
+2. 未创建账号前失败或手动停止时回收为 `available`，后续同网关/同项目/同后缀优先原子复用；已注册成功的槽位永久保持 `used`（换绑也不回收）；
+3. 每个裸订单最多分裂一次固定 7 位 `+随机后缀` 别名（一个订单严格可用 2 次：裸邮箱 1 次 + 分裂 1 次）：
+   - 分裂与原裸邮箱是否注册成功无关（无论主账号成功、半成品、失败、停用或已删除均可分裂）；
+   - 仅当同一订单另一槽位当前无活跃在途任务（注册/查活/换绑）时放行，避免母子邮箱同秒共用 `/v1/pickup` 串码；
+   - 分裂别名同样写入 `remail_email_pool`（`delivery_email` 指向原订单邮箱），未落库失败回收后沿用同一后缀，绝不二次分裂；
    - 取码（`fetch_latest_otp`）时自动用 `delivery_email` 请求 Remail `/v1/pickup`（Remail 服务端仅认原交付邮箱）；
 4. 用领取归属令牌隔离并发/迟到回收，避免旧任务覆盖新任务的领取状态与取件上下文。
 `REMAIL_SERVICE_MODE == "code"` 保持上游原有一次性逻辑，不入池。
@@ -33,6 +32,10 @@ logger = logging.getLogger(__name__)
 _TABLE = "remail_email_pool"
 _SPLIT_SUFFIX_LENGTH = 7
 _CLAIMS: dict[str, object] = {}
+_CLAIMED_JOBS: dict[str, int] = {}
+_CLAIMED_EMAIL_CHANGES: dict[str, frozenset[int]] = {}
+_ACTIVE_PICKUPS_LOCK = threading.Lock()
+_ACTIVE_PICKUPS: dict[str, int] = {}
 _CLAIM_CONTEXT = threading.local()
 _SCHEMA_READY_PATH = None
 
@@ -126,55 +129,128 @@ def _account_exists(conn, email: str) -> bool:
 def _has_active_registration_job(conn, email: str) -> bool:
     if not _table_exists(conn, "registration_jobs"):
         return False
-    return (
+    target = str(email or "").strip()
+    if (
         conn.execute(
             "SELECT 1 FROM registration_jobs "
             "WHERE status IN ('pending', 'running', 'stopping') "
             "  AND email = ? COLLATE NOCASE LIMIT 1",
-            (str(email or "").strip(),),
-        ).fetchone()
-        is not None
-    )
-
-
-def _email_in_account_history(conn, email: str) -> bool:
-    if not _table_exists(conn, "accounts"):
-        return False
-    target = _cache_key(email)
-    return (
-        conn.execute(
-            "SELECT 1 FROM accounts "
-            "WHERE json_type(payload, '$.email_history') = 'array' "
-            "  AND EXISTS ("
-            "      SELECT 1 FROM json_each(payload, '$.email_history') "
-            "      WHERE lower(trim(CAST(value AS TEXT))) = ?"
-            "  ) LIMIT 1",
             (target,),
         ).fetchone()
         is not None
-    )
+    ):
+        return True
+    key = _cache_key(target)
+    job_id = _CLAIMED_JOBS.get(key)
+    if job_id is not None:
+        active = conn.execute(
+            "SELECT 1 FROM registration_jobs "
+            "WHERE id = ? AND status IN ('pending', 'running', 'stopping') LIMIT 1",
+            (int(job_id),),
+        ).fetchone()
+        if active is not None:
+            return True
+        _CLAIMED_JOBS.pop(key, None)
+    return False
 
 
-def _base_ready_for_split(conn, base_email: str, base_status: str) -> bool:
-    """判断原裸订单是否处于安全可分裂状态（避免与原邮箱并发抢码）。"""
+def _running_email_change_ids() -> frozenset[int]:
+    svc = sys.modules.get("core.email_change_service")
+    running = getattr(svc, "_RUNNING", None)
+    if not running:
+        return frozenset()
+    lock = getattr(svc, "_LOCK", None)
+    if lock is not None:
+        with lock:
+            return frozenset(int(x) for x in running)
+    return frozenset(int(x) for x in list(running))
+
+
+def _has_active_email_change_target(conn, email: str) -> bool:
+    """检查该邮箱是否正作为活跃换绑任务的目标新邮箱（零上游改动，仅按主键查当前在跑 ID）。"""
+    running_ids = _running_email_change_ids()
+    key = _cache_key(email)
+    if not running_ids:
+        _CLAIMED_EMAIL_CHANGES.pop(key, None)
+        return False
+
+    snapshot = _CLAIMED_EMAIL_CHANGES.get(key)
+    active_snapshot = (snapshot & running_ids) if snapshot else frozenset()
+    if snapshot and not active_snapshot:
+        _CLAIMED_EMAIL_CHANGES.pop(key, None)
+
+    if _table_exists(conn, "accounts"):
+        placeholders = ",".join("?" for _ in running_ids)
+        rows = conn.execute(
+            f"SELECT id, payload FROM accounts WHERE id IN ({placeholders})",
+            tuple(running_ids),
+        ).fetchall()
+        matched_running_without_target = False
+        for rec in rows:
+            try:
+                payload = json.loads(rec["payload"])
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            status = str(payload.get("email_change_status") or "").strip().lower()
+            new_email = _cache_key(payload.get("email_change_new_email") or "")
+            # claim_account_email_change 重试时 status='queued' 但可能残留上次失败的 email_change_new_email；
+            # 只有 mark_account_email_change_running 写入后 status 才变为 'running' 且对应本次目标邮箱。
+            if status == "running" and new_email == key:
+                return True
+            if int(rec["id"]) in active_snapshot and status == "queued":
+                matched_running_without_target = True
+        if matched_running_without_target:
+            return True
+        if active_snapshot:
+            _CLAIMED_EMAIL_CHANGES.pop(key, None)
+    elif active_snapshot:
+        return True
+    return False
+
+
+def _has_active_pickup(delivery_email: str) -> bool:
+    key = _cache_key(delivery_email)
+    with _ACTIVE_PICKUPS_LOCK:
+        return _ACTIVE_PICKUPS.get(key, 0) > 0
+
+
+def _base_ready_for_split(conn, base_email: str, base_status: str = "", *, delivery_email: str = "") -> bool:
+    """判断同订单另一槽位当前无活跃在途任务（分裂不要求主账号注册成功，仅避免同秒共用 /v1/pickup 串码）。"""
+    if _has_active_pickup(delivery_email or base_email):
+        return False
     if _has_active_registration_job(conn, base_email):
         return False
+    if _has_active_email_change_target(conn, base_email):
+        return False
     account = _account_row(conn, base_email)
-    status = str(base_status or "").strip().lower()
     if account is not None:
-        # 半成品（无 access_token / 待继续注册）以及正在查活/换绑时，不得与子邮箱并发收码。
-        if not str(account.get("access_token") or "").strip():
-            return False
         if str(account.get("live_check_status") or "").strip().lower() in {"queued", "running"}:
             return False
         if str(account.get("email_change_status") or "").strip().lower() in {"queued", "running"}:
             return False
-        return True
-    if status in {"failed", "disabled"}:
-        return True
-    # 母账号成功换绑后 accounts.email 已变为新邮箱，旧邮箱保存在 email_history 中；
-    # 仍为 used 且不在 email_history 时说明原邮箱仍在注册中，不得并发分裂。
-    return status == "used" and _email_in_account_history(conn, base_email)
+    return True
+
+
+def _siblings_idle(conn, *, email: str, delivery_email: str) -> bool:
+    """确保同一 delivery_email 下的母/子另一槽位当前不在运行活跃任务。"""
+    if _has_active_pickup(delivery_email):
+        return False
+    siblings = conn.execute(
+        f"SELECT email, status FROM {_TABLE} "
+        f"WHERE delivery_email = ? COLLATE NOCASE AND email != ? COLLATE NOCASE",
+        (delivery_email, email),
+    ).fetchall()
+    for sib in siblings:
+        if not _base_ready_for_split(
+            conn,
+            str(sib["email"]).strip(),
+            str(sib["status"] or ""),
+            delivery_email=delivery_email,
+        ):
+            return False
+    return True
 
 
 def _new_split_email(conn, base_email: str) -> str:
@@ -188,10 +264,18 @@ def _new_split_email(conn, base_email: str) -> str:
     raise RuntimeError(f"生成 Remail +后缀别名失败：{base_email}")
 
 
+def _current_job_id() -> int | None:
+    service = sys.modules.get("core.registration_service")
+    raw = getattr(getattr(service, "_THREAD_CTX", None), "job_id", None)
+    try:
+        return int(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
 def _thread_claims() -> dict[str, object]:
     # 按任务 ID 隔离线程池复用线程的领取记录；CLI 未加载任务服务时 job_id 为 None。
-    service = sys.modules.get("core.registration_service")
-    job_id = getattr(getattr(service, "_THREAD_CTX", None), "job_id", None)
+    job_id = _current_job_id()
     if not hasattr(_CLAIM_CONTEXT, "claims") or getattr(_CLAIM_CONTEXT, "job_id", None) != job_id:
         _CLAIM_CONTEXT.job_id = job_id
         _CLAIM_CONTEXT.claims = {}
@@ -201,6 +285,17 @@ def _thread_claims() -> dict[str, object]:
 def _remember_claim(email: str) -> None:
     key = _cache_key(email)
     _thread_claims()[key] = _CLAIMS[key] = object()
+    job_id = _current_job_id()
+    if job_id is not None:
+        _CLAIMED_JOBS[key] = job_id
+        _CLAIMED_EMAIL_CHANGES.pop(key, None)
+        return
+    _CLAIMED_JOBS.pop(key, None)
+    running_ec = _running_email_change_ids()
+    if running_ec and threading.current_thread().name.startswith("email-change"):
+        _CLAIMED_EMAIL_CHANGES[key] = running_ec
+    else:
+        _CLAIMED_EMAIL_CHANGES.pop(key, None)
 
 
 def _can_release_claim(email: str) -> bool:
@@ -215,7 +310,7 @@ def _can_release_claim(email: str) -> bool:
 
 
 def _claim_available_from_pool(remail_mod, *, api_base: str, project_id: int, email_suffix: str):
-    """优先复用已回收邮箱；其次对已完成的 purchase 订单分裂一次 +随机后缀。"""
+    """优先复用已回收邮箱；其次对尚未分裂的 purchase 订单执行一次 +随机后缀分裂。"""
     with db._LOCK:
         db._ensure_sqlite()
         with closing(db._sqlite_conn()) as conn, conn:
@@ -250,14 +345,10 @@ def _claim_available_from_pool(remail_mod, *, api_base: str, project_id: int, em
                         ("已存在本地账号，跳过复用", now, email),
                     )
                     continue
-                if email.casefold() != delivery_email.casefold():
-                    base_rec = conn.execute(
-                        f"SELECT status FROM {_TABLE} WHERE email=? LIMIT 1",
-                        (delivery_email,),
-                    ).fetchone()
-                    base_status = str(base_rec["status"] or "") if base_rec else "used"
-                    if not _base_ready_for_split(conn, delivery_email, base_status):
-                        continue
+                if _has_active_registration_job(conn, email) or _has_active_email_change_target(conn, email):
+                    continue
+                if not _siblings_idle(conn, email=email, delivery_email=delivery_email):
+                    continue
                 claimed = conn.execute(
                     f"UPDATE {_TABLE} SET status='used', note=NULL, updated_at=? "
                     f"WHERE email=? AND status='available'",
@@ -456,6 +547,8 @@ def release_email_if_unconsumed(email: str, note: str | None = None) -> bool:
                     )
                     if res.rowcount <= 0:
                         return False
+                    _CLAIMED_JOBS.pop(_cache_key(target), None)
+                    _CLAIMED_EMAIL_CHANGES.pop(_cache_key(target), None)
                     remail_client._orig_release_account(target, status="available", note=note)
                     logger.info(
                         "[Remail] 邮箱已回收到本地复用池: %s order=%s",
@@ -547,6 +640,8 @@ def install_remail_client(remail_mod) -> None:
                             updated_pool = True
                             order_no = str(row["order_no"] or "").strip()
 
+            _CLAIMED_JOBS.pop(_cache_key(target), None)
+            _CLAIMED_EMAIL_CHANGES.pop(_cache_key(target), None)
             orig_release_account(target, status=normalized_status, note=note)
 
         if updated_pool and normalized_status == "available":
@@ -564,45 +659,59 @@ def install_remail_client(remail_mod) -> None:
         target = str(email or "").strip()
         pool_row = _pool_pickup_row(target)
         delivery_email = str((pool_row or {}).get("delivery_email") or "").strip()
-        if not delivery_email or delivery_email.casefold() == target.casefold():
+        pickup_key = _cache_key(delivery_email or target)
+
+        with _ACTIVE_PICKUPS_LOCK:
+            if pickup_key:
+                _ACTIVE_PICKUPS[pickup_key] = _ACTIVE_PICKUPS.get(pickup_key, 0) + 1
+        try:
+            if not delivery_email or delivery_email.casefold() == target.casefold():
+                return orig_fetch_latest_otp(
+                    email,
+                    after_ts=after_ts,
+                    max_wait=max_wait,
+                    poll_interval=poll_interval,
+                    settle_seconds=settle_seconds,
+                )
+
+            # 仅当本地池明确记录了不同的原交付邮箱（分裂别名）时，才映射到原交付邮箱取码。
+            account = remail_mod.get_account_context(target)
+            if account is None and str(pool_row.get("service_token") or "").strip():
+                account = remail_mod.RemailAccount(
+                    email=target,
+                    service_token=str(pool_row["service_token"]).strip(),
+                    order_no=str(pool_row.get("order_no") or "").strip(),
+                    project_id=int(pool_row.get("project_id") or 0),
+                    email_suffix=str(pool_row.get("email_suffix") or "").strip(),
+                )
+                remail_mod._cache_context(account)
+            if account is None:
+                account = remail_mod.restore_account_context(target)
+            if account is not None:
+                remail_mod._cache_context(
+                    remail_mod.RemailAccount(
+                        email=delivery_email,
+                        service_token=account.service_token,
+                        order_no=account.order_no,
+                        project_id=account.project_id,
+                        email_suffix=account.email_suffix,
+                    )
+                )
             return orig_fetch_latest_otp(
-                email,
+                delivery_email,
                 after_ts=after_ts,
                 max_wait=max_wait,
                 poll_interval=poll_interval,
                 settle_seconds=settle_seconds,
             )
-
-        # 仅当本地池明确记录了不同的原交付邮箱（分裂别名）时，才映射到原交付邮箱取码。
-        account = remail_mod.get_account_context(target)
-        if account is None and str(pool_row.get("service_token") or "").strip():
-            account = remail_mod.RemailAccount(
-                email=target,
-                service_token=str(pool_row["service_token"]).strip(),
-                order_no=str(pool_row.get("order_no") or "").strip(),
-                project_id=int(pool_row.get("project_id") or 0),
-                email_suffix=str(pool_row.get("email_suffix") or "").strip(),
-            )
-            remail_mod._cache_context(account)
-        if account is None:
-            account = remail_mod.restore_account_context(target)
-        if account is not None:
-            remail_mod._cache_context(
-                remail_mod.RemailAccount(
-                    email=delivery_email,
-                    service_token=account.service_token,
-                    order_no=account.order_no,
-                    project_id=account.project_id,
-                    email_suffix=account.email_suffix,
-                )
-            )
-        return orig_fetch_latest_otp(
-            delivery_email,
-            after_ts=after_ts,
-            max_wait=max_wait,
-            poll_interval=poll_interval,
-            settle_seconds=settle_seconds,
-        )
+        finally:
+            if pickup_key:
+                with _ACTIVE_PICKUPS_LOCK:
+                    remaining = _ACTIVE_PICKUPS.get(pickup_key, 0) - 1
+                    if remaining > 0:
+                        _ACTIVE_PICKUPS[pickup_key] = remaining
+                    else:
+                        _ACTIVE_PICKUPS.pop(pickup_key, None)
 
     pick_account_with_pool._remail_pool_ext_wrapped = True
     release_account_with_pool._remail_pool_ext_wrapped = True

@@ -471,10 +471,10 @@ EDITABLE_FIELDS = [
     {"key": "ICLOUD_EMAILS", "file": "icloud.py", "type": "list_str_multiline", "group": "邮箱 / OTP",
      "label": "iCloud 母邮箱(每行一个)", "help": "EMAIL_SOURCE=icloud 时使用；需转发到下方 QQ 邮箱", "storage": "env"},
     {"key": "ICLOUD_MODE", "file": "icloud.py", "type": "str", "group": "邮箱 / OTP",
-     "label": "iCloud 使用模式", "help": "plus=循环追加随机后缀；direct=完整地址匹配，每个邮箱只用一次；plus_once=每个母邮箱固定一个后缀，失败回收后沿用，已有同母邮箱子账号则跳过，裸母邮箱账号不影响，耗尽时报错",
-     "choices": [{"value": "plus", "label": "循环 + 随机后缀"}, {"value": "direct", "label": "每个邮箱用一次"}, {"value": "plus_once", "label": "每个邮箱用一次 + 固定随机后缀"}]},
+     "label": "iCloud 使用模式", "help": "plus=循环追加随机后缀（不限次数）；split_once=每个母邮箱用两次（裸邮箱 1 次 + 唯一固定 +随机后缀 1 次），失败未落库回收沿用同后缀，注册成功永久标记 used，耗尽时报错（兼容旧值 direct / plus_once）",
+     "choices": [{"value": "plus", "label": "循环 + 随机后缀"}, {"value": "split_once", "label": "每个邮箱用两次（原邮箱 + 固定分裂一次）"}]},
     {"key": "ICLOUD_PLUS_LENGTH", "file": "icloud.py", "type": "int", "group": "邮箱 / OTP",
-     "label": "iCloud 后缀长度", "help": "plus / plus_once 新后缀位数，默认 7；已生成的固定后缀不变"},
+     "label": "iCloud 后缀长度", "help": "plus / split_once 新后缀位数，默认 7；已生成的固定后缀不变"},
     {"key": "ICLOUD_OTP_MAX_WAIT", "file": "icloud.py", "type": "int", "group": "邮箱 / OTP",
      "label": "iCloud 验证码最长等待(秒)", "help": "iCloud 转发到 QQ 通常要 1.5～2.5 分钟；实际等待取它与 OTP_MAX_WAIT 中较大者，默认 180"},
     {
@@ -1163,6 +1163,9 @@ def get_config() -> list[dict]:
 
         if field["type"] in ("str", "list_str_multiline"):
             value = _normalize_config_value(value, field["type"])
+        if key == "ICLOUD_MODE":
+            from config.icloud import normalize_icloud_mode
+            value = normalize_icloud_mode(value)
         item = dict(field)
         from core.protocol_profiles import PROFILE_FIELDS, profile_choices
         if key in PROFILE_FIELDS:
@@ -1342,6 +1345,9 @@ def update_config(updates: dict) -> dict:
             if key != active_profile_key and str(value) == str(current_values.get(key)):
                 continue
             raise ValueError(f"{PROFILE_FIELDS[key]} 未安装，请先安装 requirements.txt")
+        if key == "ICLOUD_MODE":
+            from config.icloud import normalize_icloud_mode
+            value = normalize_icloud_mode(value)
         if choices:
             allowed = {str(item.get("value")) for item in choices}
             if str(value) not in allowed:

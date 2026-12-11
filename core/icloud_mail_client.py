@@ -71,15 +71,59 @@ def _bases() -> list[str]:
 def _record(conn, email: str, base: str, status: str, note: str | None = None) -> None:
     conn.execute(
         f"INSERT INTO {_TABLE}(email, base, status, note, updated_at) VALUES(?,?,?,?,?) "
-        "ON CONFLICT(email) DO UPDATE SET status=excluded.status, note=excluded.note, updated_at=excluded.updated_at",
-        (email, base, status, note, datetime.now().isoformat(timespec="seconds")),
+        "ON CONFLICT(email) DO UPDATE SET base=excluded.base, status=excluded.status, "
+        "note=excluded.note, updated_at=excluded.updated_at",
+        (email, base, status, note, datetime.now().isoformat(timespec="microseconds")),
     )
+
+
+def _base_of(email: str) -> str:
+    local, _, domain = str(email or "").strip().lower().partition("@")
+    if not local or not domain:
+        return str(email or "").strip().lower()
+    return f"{local.split('+', 1)[0]}@{domain}"
 
 
 def _plus_base(email: str) -> str | None:
     local, _, domain = str(email or "").strip().lower().partition("@")
     base, plus, suffix = local.partition("+")
     return f"{base}@{domain}" if base and plus and suffix and domain else None
+
+
+def _table_exists(conn, table_name: str) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1",
+            (table_name,),
+        ).fetchone()
+        is not None
+    )
+
+
+def _account_exists(conn, email: str) -> bool:
+    if not _table_exists(conn, "accounts"):
+        return False
+    return (
+        conn.execute(
+            "SELECT 1 FROM accounts WHERE account_email_lower(email)=? LIMIT 1",
+            (str(email or "").strip().lower(),),
+        ).fetchone()
+        is not None
+    )
+
+
+def _has_active_registration_job(conn, email: str) -> bool:
+    if not _table_exists(conn, "registration_jobs"):
+        return False
+    return (
+        conn.execute(
+            "SELECT 1 FROM registration_jobs "
+            "WHERE status IN ('pending', 'running', 'stopping') "
+            "  AND email = ? COLLATE NOCASE LIMIT 1",
+            (str(email or "").strip(),),
+        ).fetchone()
+        is not None
+    )
 
 
 def _thread_claims() -> dict[str, object]:
@@ -93,14 +137,17 @@ def _thread_claims() -> dict[str, object]:
 
 
 def _remember_claim(email: str) -> None:
-    _thread_claims()[email] = _CLAIMS[email] = object()
+    key = str(email or "").strip().lower()
+    if key:
+        _thread_claims()[key] = _CLAIMS[key] = object()
 
 
 def _can_release_claim(email: str) -> bool:
     # 回收后保留标识：同一任务仍可追加停用；重新领取会换标识，拒绝旧任务回写。
     # 没有本线程领取记录的调用方保留原来的回收行为，只拦截明确过期的领取。
-    current = _CLAIMS.get(email)
-    claimed = _thread_claims().get(email)
+    key = str(email or "").strip().lower()
+    current = _CLAIMS.get(key)
+    claimed = _thread_claims().get(key)
     if current is None or claimed is None or claimed is current:
         return True
     logger.info("[iCloud] 忽略旧领取的状态回写: %s", email)
@@ -108,53 +155,117 @@ def _can_release_claim(email: str) -> bool:
 
 
 def pick_email() -> str:
-    mode = str(cfg.ICLOUD_MODE or "plus").strip().lower()
-    if mode not in ("direct", "plus", "plus_once"):
-        raise ICloudMailError(f"ICLOUD_MODE={mode!r} 无效，可选 direct / plus / plus_once")
+    mode = cfg.normalize_icloud_mode(cfg.ICLOUD_MODE)
+    if mode not in ("plus", "split_once"):
+        raise ICloudMailError(f"ICLOUD_MODE={mode!r} 无效，可选 plus / split_once")
     bases = _bases()
-    with db._LOCK, closing(_conn()) as conn, conn:
-        if mode in ("direct", "plus_once"):
-            aliases = {}
-            if mode == "plus_once":
-                db._ensure_sqlite()
-                # Python 锁只保护当前进程；数据库事务覆盖检查与领取，避免多进程重复领取。
+    with db._LOCK:
+        if mode == "split_once":
+            db._ensure_sqlite()
+        with closing(_conn()) as conn, conn:
+            if mode == "split_once":
+                # Python 锁只保护当前进程；数据库事务覆盖检查与领取，避免多进程重复领取或二次分裂。
                 conn.execute("BEGIN IMMEDIATE")
-                # 独立保存映射，回收只改 usage 状态；重试、重启和配置变更都不换后缀。
+                # 独立保存映射，回收只改 usage 状态；重试、重启、切模式和改后缀长度都不换后缀。
                 conn.execute(
                     f"CREATE TABLE IF NOT EXISTS {_FIXED_ALIAS_TABLE} ("
                     "base TEXT PRIMARY KEY COLLATE NOCASE, email TEXT UNIQUE COLLATE NOCASE NOT NULL)"
                 )
-                aliases = dict(conn.execute(f"SELECT base, email FROM {_FIXED_ALIAS_TABLE}"))
-            taken = {r[0].lower() for r in conn.execute(f"SELECT email FROM {_TABLE} WHERE status != 'available'")}
-            if mode == "plus_once":
-                # 只按子邮箱的母邮箱归并；裸母邮箱账号及其使用状态不占用子邮箱名额。
+                aliases = {
+                    str(base).strip().lower(): str(alias).strip().lower()
+                    for base, alias in conn.execute(f"SELECT base, email FROM {_FIXED_ALIAS_TABLE}")
+                }
+                usage_rows = conn.execute(
+                    f"SELECT email, status, updated_at, rowid FROM {_TABLE}"
+                ).fetchall()
+                taken_emails = {
+                    str(r[0]).strip().lower()
+                    for r in usage_rows
+                    if str(r[1] or "").strip().lower() != "available"
+                }
+                account_plus_emails = (
+                    [
+                        str(r[0]).strip().lower()
+                        for r in conn.execute("SELECT email FROM accounts WHERE instr(email, '+') > 0")
+                    ]
+                    if _table_exists(conn, "accounts")
+                    else []
+                )
+                # 同一母邮箱已有任意已消费或已落库的 +后缀，即不再分裂第 2 个子邮箱。
                 taken_plus_bases = {
                     plus_base
-                    for addr in itertools.chain(taken, (r[0] for r in conn.execute("SELECT email FROM accounts WHERE instr(email, '+') > 0")))
+                    for addr in itertools.chain(taken_emails, account_plus_emails)
                     if (plus_base := _plus_base(addr)) is not None
                 }
-            for base in bases:
-                addr = aliases.get(base, base)
-                if mode == "direct":
-                    if base in taken or db.get_account_by_email(base) is not None:
-                        continue
-                elif base in taken_plus_bases:
-                    continue
-                if mode == "plus_once" and base not in aliases:
-                    addr = _new_plus_email(conn, base, check_account=True)
-                    conn.execute(f"INSERT INTO {_FIXED_ALIAS_TABLE}(base, email) VALUES(?,?)", (base, addr))
-                _record(conn, addr, base, "used")
-                _remember_claim(addr)
-                logger.info("[iCloud] 领取邮箱: %s", addr)
-                return addr
-            raise ICloudMailError(f"ICLOUD_EMAILS 中 {len(bases)} 个邮箱均已使用，请补充或切换 plus 模式")
 
-        base = bases[next(_ROUND_ROBIN) % len(bases)]
-        addr = _new_plus_email(conn, base)
-        _record(conn, addr, base, "used")
-        _remember_claim(addr)
-        logger.info("[iCloud] 生成子邮箱: %s", addr)
-        return addr
+                base_set = set(bases)
+                fixed_alias_to_base = {aliases[b]: b for b in bases if b in aliases}
+
+                # 1) 优先复用当前配置中已回收为 available 的槽位（裸邮箱或对应固定子邮箱）。
+                available_rows = sorted(
+                    (r for r in usage_rows if str(r[1] or "").strip().lower() == "available"),
+                    key=lambda r: (str(r[2] or ""), int(r[3])),
+                )
+                for row in available_rows:
+                    addr = str(row[0]).strip().lower()
+                    if addr in base_set:
+                        owner_base = addr
+                    elif addr in fixed_alias_to_base:
+                        owner_base = fixed_alias_to_base[addr]
+                    else:
+                        continue
+
+                    if _account_exists(conn, addr):
+                        _record(conn, addr, owner_base, "used", note="已存在本地账号，跳过复用")
+                        taken_emails.add(addr)
+                        if addr != owner_base:
+                            taken_plus_bases.add(owner_base)
+                        continue
+                    if addr != owner_base and owner_base in taken_plus_bases:
+                        continue
+                    if _has_active_registration_job(conn, addr):
+                        continue
+                    _record(conn, addr, owner_base, "used")
+                    _remember_claim(addr)
+                    logger.info("[iCloud] 复用回收邮箱: %s", addr)
+                    return addr
+
+                # 2) 按母邮箱顺序逐个用满两次：先领裸母邮箱（第 1 次），紧接着立刻分裂唯一固定 +后缀（第 2 次）；
+                #    分裂与裸邮箱是否注册成功无关，每个母邮箱严格最多 2 次（裸 1 次 + 固定分裂 1 次）。
+                for base in bases:
+                    if (
+                        base not in taken_emails
+                        and not _account_exists(conn, base)
+                        and not _has_active_registration_job(conn, base)
+                    ):
+                        _record(conn, base, base, "used")
+                        _remember_claim(base)
+                        logger.info("[iCloud] 领取母邮箱: %s", base)
+                        return base
+
+                    if base in taken_plus_bases:
+                        continue
+                    addr = aliases.get(base)
+                    if addr is None:
+                        addr = _new_plus_email(conn, base, check_account=True)
+                        conn.execute(f"INSERT INTO {_FIXED_ALIAS_TABLE}(base, email) VALUES(?,?)", (base, addr))
+                    elif _account_exists(conn, addr) or _has_active_registration_job(conn, addr):
+                        continue
+                    _record(conn, addr, base, "used")
+                    _remember_claim(addr)
+                    logger.info("[iCloud] 母邮箱分裂复用（+后缀）: %s -> %s", base, addr)
+                    return addr
+
+                raise ICloudMailError(
+                    f"ICLOUD_EMAILS 中 {len(bases)} 个邮箱（含各一次分裂）均已使用，请补充或切换 plus 模式"
+                )
+
+            base = bases[next(_ROUND_ROBIN) % len(bases)]
+            addr = _new_plus_email(conn, base)
+            _record(conn, addr, base, "used")
+            _remember_claim(addr)
+            logger.info("[iCloud] 生成子邮箱: %s", addr)
+            return addr
 
 
 def _new_plus_email(conn, base: str, *, check_account: bool = False) -> str:
@@ -164,7 +275,7 @@ def _new_plus_email(conn, base: str, *, check_account: bool = False) -> str:
         suffix = "".join(random.choices(string.ascii_lowercase + string.digits, k=length))
         addr = f"{local}+{suffix}@{domain}"
         if conn.execute(f"SELECT 1 FROM {_TABLE} WHERE email=?", (addr,)).fetchone() is None:
-            if not check_account or db.get_account_by_email(addr) is None:
+            if not check_account or not _account_exists(conn, addr):
                 return addr
     raise ICloudMailError("生成 iCloud 子邮箱失败：随机后缀连续冲突")
 
@@ -179,24 +290,34 @@ def is_known_email(email: str) -> bool:
 
 def release_email(email: str, status: str = "available", note: str | None = None) -> None:
     email = str(email or "").strip().lower()
+    if not email:
+        return
+    normalized_status = str(status or "available").strip().lower() or "available"
     with db._LOCK, closing(_conn()) as conn, conn:
         if not _can_release_claim(email):
             return
+        if normalized_status == "available" and _account_exists(conn, email):
+            logger.info("[iCloud] 邮箱已生成本地账号，跳过回收为 available: %s", email)
+            return
         row = conn.execute(f"SELECT base FROM {_TABLE} WHERE email=?", (email,)).fetchone()
-        _record(conn, email, row[0] if row else email.split("+", 1)[0], status, note)
+        existing_base = str(row[0] or "").strip().lower() if row else ""
+        base_addr = existing_base if "@" in existing_base else _base_of(email)
+        _record(conn, email, base_addr, normalized_status, note)
 
 
 def release_email_if_unconsumed(email: str, note: str | None = None) -> bool:
     """任务兜底只回收未落库且仍为 used 的领取，保留已判废状态及固定后缀。"""
     email = str(email or "").strip().lower()
+    if not email:
+        return False
     with db._LOCK, closing(_conn()) as conn, conn:
         if not _can_release_claim(email):
             return False
-        if db.get_account_by_email(email) is not None:
+        if _account_exists(conn, email):
             return False
         changed = conn.execute(
             f"UPDATE {_TABLE} SET status='available', note=?, updated_at=? WHERE email=? AND status='used'",
-            (note, datetime.now().isoformat(timespec="seconds"), email),
+            (note, datetime.now().isoformat(timespec="microseconds"), email),
         )
         return changed.rowcount > 0
 
