@@ -92,6 +92,233 @@ class BatchExtractLinkTests(unittest.TestCase):
         p_arch = svc.preview_batch_extract(archived="only", eligibility="plus_trial", scope="all", skip_succeeded=True)
         self.assertEqual(p_arch["total_count"], 1)
 
+    def test_skips_subscribed_accounts_in_preview_start_and_runtime_claim(self):
+        # 往测试库补充多种“已开通套餐”与“未开通/已过期恢复为 free”的账号
+        extra_accounts = [
+            # 101: 真实场景 — 已开通 Plus 且之前提链成功（不得混入 skipped_succeeded，也不得在 skip_succeeded=False 时被选中）
+            {
+                "id": 101, "email": "paid-plus@example.test", "access_token": "tok-101",
+                "current_plan_type": "plus", "plan_type": "plus",
+                "subscription_plan": "chatgptplusplan", "has_active_subscription": True,
+                "extract_link_status": "success", "extract_link_long_url": "https://old/plus",
+            },
+            # 102: 已开通 Go（未提过链）
+            {"id": 102, "email": "paid-go@example.test", "access_token": "tok-102", "current_plan_type": "go"},
+            # 103: 仅 plan_type=pro（未做过 plan_check）
+            {"id": 103, "email": "paid-pro@example.test", "access_token": "tok-103", "plan_type": "pro"},
+            # 104: has_active_subscription=True 兜底
+            {"id": 104, "email": "paid-flag@example.test", "access_token": "tok-104", "current_plan_type": "free", "has_active_subscription": True},
+            # 105: subscription_plan 为付费套餐兜底
+            {"id": 105, "email": "paid-sub@example.test", "access_token": "tok-105", "current_plan_type": "free", "subscription_plan": "chatgptprolite"},
+            # 106: 之前查套餐为 free(可试用)，付款后仅做了查限额得到 quota_plan_type=plus
+            {
+                "id": 106, "email": "paid-quota@example.test", "access_token": "tok-106",
+                "current_plan_type": "free", "plan_type": "free", "plus_trial_eligible": True,
+                "plan_last_success_at": "2026-12-10T10:00:00",
+                "quota_plan_type": "plus", "quota_last_success_at": "2026-12-10T10:30:00",
+            },
+            # 107: 旧查限额记录为 plus，但之后套餐过期并重新查套餐确认为 free -> 应允许提链
+            {
+                "id": 107, "email": "expired-back-free@example.test", "access_token": "tok-107",
+                "current_plan_type": "free", "plan_type": "free",
+                "subscription_plan": "chatgptfreeplan", "has_active_subscription": False,
+                "plan_last_success_at": "2027-01-15T10:00:00",
+                "quota_plan_type": "plus", "quota_last_success_at": "2026-12-10T10:30:00",
+            },
+            # 108: 未查套餐（空套餐字段）-> 应允许提链
+            {"id": 108, "email": "unchecked@example.test", "access_token": "tok-108"},
+            # 109: 含换行/制表符与非标准 free 变体/布尔 false -> 不得被误判为已开通套餐
+            {"id": 109, "email": "ws-free@example.test", "access_token": "tok-109", "current_plan_type": "\tfree\n", "plan_type": "chatgpt_free_plan", "subscription_plan": False},
+            # 110: 旧行无 plan_last_success_at，但 plan_check_status=success 且时间更新于旧查限额 plus -> 应允许提链
+            {
+                "id": 110, "email": "legacy-plan-ok@example.test", "access_token": "tok-110",
+                "current_plan_type": "free", "plan_check_status": "success", "plan_checked_at": "2027-01-15T10:00:00",
+                "quota_plan_type": "plus", "quota_last_success_at": "2026-12-10T10:30:00",
+            },
+            # 111: plan_check 失败时的 plan_checked_at 不得覆盖之前成功的查限额 plus -> 必须跳过
+            {
+                "id": 111, "email": "failed-plan-after-quota@example.test", "access_token": "tok-111",
+                "current_plan_type": "free", "plan_check_status": "failed", "plan_check_ok": False, "plan_checked_at": "2027-01-15T10:00:00",
+                "quota_plan_type": "plus", "quota_last_success_at": "2026-12-10T10:30:00",
+            },
+        ]
+        with svc.closing(svc._conn()) as conn, conn:
+            for acc in extra_accounts:
+                conn.execute(
+                    """INSERT INTO accounts(id, email, status, archived, created_at, updated_at, payload)
+                       VALUES (?, ?, 'ok', 0, '2026-12-10T10:00:00', '2026-12-10T10:00:00', ?)""",
+                    (acc["id"], acc["email"], json.dumps(acc, ensure_ascii=False)),
+                )
+
+        # 1) eligibility=all, skip_succeeded=True:
+        #    选中 1, 3, 107, 108, 109, 110（6个）；跳过已开通套餐 101..106, 111（7个）；跳过已成功仅 2（1个，不重复计 101）
+        p_all = svc.preview_batch_extract(archived="0", eligibility="all", scope="all", skip_succeeded=True)
+        self.assertEqual(p_all["total_count"], 6)
+        self.assertEqual(p_all["skipped_subscribed_count"], 7)
+        self.assertEqual(p_all["skipped_succeeded_count"], 1)
+
+        # 2) eligibility=all, skip_succeeded=False:
+        #    即便取消“跳过已提链成功”，仍必须跳过全部 7 个已开通套餐账号（仅多选出未开通套餐的账号 2）
+        p_no_skip = svc.preview_batch_extract(archived="0", eligibility="all", scope="all", skip_succeeded=False)
+        self.assertEqual(p_no_skip["total_count"], 7)
+        self.assertEqual(p_no_skip["skipped_subscribed_count"], 7)
+        self.assertEqual(p_no_skip["skipped_succeeded_count"], 0)
+
+        # 3) eligibility=plus_trial: 106 虽有旧 plus_trial_eligible=True，但较新查限额已为 plus -> 应被跳过
+        p_trial = svc.preview_batch_extract(archived="0", eligibility="plus_trial", scope="all", skip_succeeded=True)
+        self.assertEqual(p_trial["total_count"], 1)  # 仅账号 1
+        self.assertEqual(p_trial["skipped_subscribed_count"], 1)  # 账号 106
+        self.assertEqual(p_trial["skipped_succeeded_count"], 1)  # 账号 2
+
+        # 4) 仅勾选已开通套餐账号启动时应直接拒绝并提示原因
+        with self.assertRaisesRegex(ValueError, "已开通套餐"):
+            svc.start_batch_extract(archived="0", eligibility="all", scope="selected", account_ids=[101, 102], skip_succeeded=False)
+
+        # 5) 严格校验 SQL _subscribed_sql() 与 Python _subscribed_plan_label() 在库内每一行上完全一致
+        expected_subscribed = {101, 102, 103, 104, 105, 106, 111}
+        with svc.closing(svc._conn()) as conn:
+            sql_rows = conn.execute(f"SELECT id, ({svc._subscribed_sql()}) AS is_sub FROM accounts").fetchall()
+        for r in sql_rows:
+            acc_id = int(r["id"])
+            py_label = svc._subscribed_plan_label(db.get_account(acc_id))
+            self.assertEqual(bool(r["is_sub"]), py_label is not None, f"SQL/Python mismatch for account {acc_id}")
+            self.assertEqual(bool(r["is_sub"]), acc_id in expected_subscribed, f"Unexpected subscribed state for {acc_id}")
+
+        # 5b) has_active_subscription=True 且无具体付费套餐名 -> 跳过文案不含占位符
+        st_104, _, reason_104 = svc._claim_account_for_batch(104, link_type="ideal", skip_succeeded=True)
+        self.assertEqual(st_104, "skipped")
+        self.assertEqual(reason_104, "账号已开通套餐，自动跳过")
+
+        # 6) 排队等待期间某账号被查出已开通套餐 -> 轮到领取时原子跳过，不提交到远端
+        submitted_tokens = []
+        def fake_submit_mid_upgrade(items, max_concurrent=None, base_url=None):
+            submitted_tokens.append(items[0]["accessToken"])
+            # ORDER BY id DESC 先提交账号 3；提交期间模拟账号 1 开通了 Plus 并完成查套餐
+            db.update_account_plan_check(
+                1,
+                result={
+                    "ok": True,
+                    "current_plan_type": "plus",
+                    "subscription_plan": "chatgptplusplan",
+                    "has_active_subscription": True,
+                },
+            )
+            return {
+                "results": [{
+                    "index": 0, "outcome": "ACCEPTED", "status": 202,
+                    "task": {
+                        "taskId": "cccccccc-cccc-cccc-cccc-cccccccccccc",
+                        "status": "SUCCEEDED", "paymentMethodType": "IDEAL",
+                        "result": {"paymentArtifact": {"url": "https://pay.test/only-3"}},
+                    },
+                }],
+            }
+
+        with patch.object(lf, "validate_cdk", return_value={"valid": True, "remainingUses": 10, "reservedUses": 0, "allowedPlans": ["chatgptplusplan"], "maxConcurrent": 1, "maxActiveTasks": 1}), \
+                patch.object(lf, "get_service_status", return_value={"acceptingTasks": True, "acceptUserProxy": False, "strictModePaymentMethods": [], "blockedEmailDomains": {}}), \
+                patch.object(lf, "submit_batch", side_effect=fake_submit_mid_upgrade), \
+                patch.object(svc, "_wait_interruptible", return_value=False):
+            run, created = svc.start_batch_extract(
+                archived="0", eligibility="all", scope="selected", account_ids=[1, 3, 101], skip_succeeded=True
+            )
+            self.assertTrue(created)
+            self.assertEqual(run["total_count"], 2)  # 启动前已排除 101
+            self.assertEqual(run["skipped_subscribed_excluded_count"], 1)
+            final = self._wait_finished(run["id"])
+        self.assertEqual(submitted_tokens, ["tok-3"])
+        self.assertEqual(final["run"]["succeeded_count"], 1)
+        self.assertEqual(final["run"]["skipped_count"], 1)
+        self.assertEqual(final["failed"][0]["status"], "skipped")
+        self.assertIn("已开通套餐", final["failed"][0]["message"])
+
+        # 7) 通用服务商（非 Lumen Flow）在排队期间账号升级为已开通套餐时同样跳过，不调用远端
+        called_generic = []
+        def fake_generic_run(account_id, access_token):
+            called_generic.append(account_id)
+            if account_id == 108:
+                db.update_account_plan_check(107, result={"ok": True, "current_plan_type": "go", "has_active_subscription": True})
+            return {"ok": True, "status": "success", "link_type": "upi", "job_id": f"g_{account_id}", "result": {"long_url": f"https://upi.test/{account_id}"}}
+
+        with patch.object(cfg, "LINK_PROVIDER", "nerver_upi"), \
+                patch.object(
+                    svc.link_providers,
+                    "active",
+                    return_value=svc.link_providers.LinkProvider("nerver_upi", "upi", fake_generic_run),
+                ):
+            run_g, created_g = svc.start_batch_extract(
+                archived="0", eligibility="all", scope="selected", account_ids=[107, 108, 102], skip_succeeded=True, workers=1
+            )
+            self.assertTrue(created_g)
+            self.assertEqual(run_g["skipped_subscribed_excluded_count"], 1)
+            final_g = self._wait_finished(run_g["id"])
+        self.assertEqual(called_generic, [108])
+        self.assertEqual(final_g["run"]["succeeded_count"], 1)
+        self.assertEqual(final_g["run"]["skipped_count"], 1)
+        self.assertIn("已开通套餐（go）", final_g["failed"][0]["message"])
+
+    def test_subscribed_sql_and_python_parity_across_all_json_types(self):
+        cases = [
+            # 非字符串 JSON 类型（true/false/int/float/dict/list/null）出现在套餐或时间戳字段时，SQL 与 Python 必须完全一致且不误判为付费
+            ({"current_plan_type": True}, False),
+            ({"current_plan_type": False}, False),
+            ({"plan_type": 1}, False),
+            ({"plan_type": 0}, False),
+            ({"plan_type": 1.5}, False),
+            ({"subscription_plan": {}}, False),
+            ({"subscription_plan": []}, False),
+            ({"quota_plan_type": True}, False),
+            ({"quota_plan_type": {}}, False),
+            # 各类 free / 空 / 空白变体
+            ({"current_plan_type": ""}, False),
+            ({"current_plan_type": "   \t\r\n  "}, False),
+            ({"current_plan_type": "\tFree\r\n"}, False),
+            ({"current_plan_type": "chatgpt-free-plan"}, False),
+            ({"plan_type": "free_tier"}, False),
+            ({"plan_type": "free(可Plus试用)"}, False),
+            ({"plan_type": "free（待查资格）"}, False),
+            # 各类付费套餐字符串
+            ({"current_plan_type": "plus"}, True),
+            ({"current_plan_type": "  ChatGPT Plus \n"}, True),
+            ({"plan_type": "go"}, True),
+            ({"plan_type": "pro_lite"}, True),
+            ({"subscription_plan": "chatgptteamplan"}, True),
+            # has_active_subscription 跨 JSON 类型矩阵
+            ({"has_active_subscription": True}, True),
+            ({"has_active_subscription": False}, False),
+            ({"has_active_subscription": 1}, True),
+            ({"has_active_subscription": 0}, False),
+            ({"has_active_subscription": 2}, False),
+            ({"has_active_subscription": "true"}, True),
+            ({"has_active_subscription": " ON\n"}, True),
+            ({"has_active_subscription": "false"}, False),
+            ({"has_active_subscription": {}}, False),
+            # 非字符串时间戳不会破坏 quota_ts vs plan_ts 比较
+            ({"current_plan_type": "free", "plan_last_success_at": False, "quota_plan_type": "plus", "quota_last_success_at": "2026-12-10T10:00:00"}, True),
+            ({"current_plan_type": "free", "plan_last_success_at": "2027-01-01T00:00:00", "quota_plan_type": "plus", "quota_last_success_at": 12345}, True),
+            ({"current_plan_type": "free", "plan_check_ok": True, "plan_checked_at": "2027-01-02T00:00:00", "quota_plan_type": "plus", "quota_check_ok": True, "quota_checked_at": "2026-12-10T10:00:00"}, False),
+            ({"current_plan_type": "free", "plan_check_ok": True, "plan_checked_at": "2026-12-01T00:00:00", "quota_plan_type": "plus", "quota_check_ok": True, "quota_checked_at": "2026-12-10T10:00:00"}, True),
+        ]
+        with svc.closing(svc._conn()) as conn, conn:
+            for idx, (payload, _) in enumerate(cases, start=500):
+                acc = {"id": idx, "email": f"m{idx}@example.test", "access_token": f"tok-{idx}", **payload}
+                conn.execute(
+                    """INSERT INTO accounts(id, email, status, archived, created_at, updated_at, payload)
+                       VALUES (?, ?, 'ok', 0, '2026-12-10T10:00:00', '2026-12-10T10:00:00', ?)""",
+                    (idx, acc["email"], json.dumps(acc, ensure_ascii=False)),
+                )
+            sql_map = {
+                int(r["id"]): bool(r["is_sub"])
+                for r in conn.execute(
+                    f"SELECT id, ({svc._subscribed_sql()}) AS is_sub FROM accounts WHERE id >= 500"
+                ).fetchall()
+            }
+        for idx, (payload, expected) in enumerate(cases, start=500):
+            py_val = svc._subscribed_plan_label(payload) is not None
+            sql_val = sql_map[idx]
+            self.assertEqual(py_val, expected, f"Python mismatch for case #{idx} payload={payload}")
+            self.assertEqual(sql_val, expected, f"SQL mismatch for case #{idx} payload={payload}")
+            self.assertEqual(sql_val, py_val, f"SQL/Python mismatch for case #{idx} payload={payload}")
+
     def test_lumen_flow_batch_surfaces_succeeded_items_in_realtime_before_completion(self):
         first_poll_done = threading.Event()
         allow_second_poll = threading.Event()
@@ -565,9 +792,14 @@ class BatchExtractLinkTests(unittest.TestCase):
             self.assertEqual(vr.get_json()["cdk_info"]["remainingUses"], 9)
 
         # preview endpoint
-        pr = client.post("/api/accounts/extract-link-batch/preview", json={"archived": "0", "eligibility": "plus_trial", "scope": "all", "skip_succeeded": True})
+        pr = client.post(
+            "/api/accounts/extract-link-batch/preview",
+            json={"archived": "0", "eligibility": "plus_trial", "scope": "all", "skip_succeeded": True},
+            headers={"Accept-Encoding": "identity"},
+        )
         self.assertEqual(pr.status_code, 200)
         self.assertEqual(pr.get_json()["total_count"], 1)
+        self.assertEqual(pr.get_json()["skipped_subscribed_count"], 0)
 
         # 启动批量任务并导出成功链接
         with patch.object(lf, "validate_cdk", return_value={"valid": True, "remainingUses": 9, "reservedUses": 0, "allowedPlans": ["chatgptplusplan"], "maxConcurrent": 3, "maxActiveTasks": 50}), \
@@ -576,7 +808,11 @@ class BatchExtractLinkTests(unittest.TestCase):
                     "total": 1, "accepted": 1, "reused": 0, "rejected": 0, "unknown": 0,
                     "results": [{"index": 0, "outcome": "ACCEPTED", "status": 202, "task": {"taskId": "22222222-2222-2222-2222-222222222222", "status": "SUCCEEDED", "paymentMethodType": "IDEAL", "result": {"paymentArtifact": {"url": "https://pay.test/exported"}}}}],
                 }):
-            sr = client.post("/api/accounts/extract-link-batch", json={"archived": "0", "eligibility": "plus_trial", "scope": "all", "skip_succeeded": True})
+            sr = client.post(
+                "/api/accounts/extract-link-batch",
+                json={"archived": "0", "eligibility": "plus_trial", "scope": "all", "skip_succeeded": True},
+                headers={"Accept-Encoding": "identity"},
+            )
             self.assertEqual(sr.status_code, 202)
             run_id = sr.get_json()["run"]["id"]
             self._wait_finished(run_id)

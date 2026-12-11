@@ -151,7 +151,7 @@ function createHarness() {
       if (url === '/api/accounts/extract-link-batch/preview') {
         const body = JSON.parse(opts.body);
         const cnt = body.eligibility === 'plus_trial' ? 2 : 5;
-        return Promise.resolve({ ok: true, total_count: cnt, skipped_succeeded_count: 1, busy_excluded_count: 0 });
+        return Promise.resolve({ ok: true, total_count: cnt, skipped_subscribed_count: 3, skipped_succeeded_count: 1, busy_excluded_count: 0 });
       }
       if (url === '/api/accounts/extract-link-batch' && opts?.method === 'POST') {
         startedRun = true;
@@ -181,6 +181,7 @@ function createHarness() {
             eligibility: 'all', scope: 'all', archived: '0', created_at: '2026-12-04T10:00:00',
             total_count: 5, processed_count: 1, succeeded_count: 1, active_count: rid === 21 ? 0 : 4, pending_count: 0,
             failed_count: 0, skipped_count: 0, canceled_count: 0, unknown_count: 0,
+            skipped_subscribed_excluded_count: rid === 42 ? 2 : 0,
             can_stop: rid !== 21, can_force_cancel: false,
             cdk_info: { remainingUses: 7, reservedUses: 3 },
             service_status: { resolvedProcessingMode: 'STRICT' },
@@ -281,7 +282,9 @@ function createHarness() {
   assert.match(h.makeEl('ebProviderBadge').textContent, /Lumen Flow/);
   assert.match(h.makeEl('ebServiceStatusBox').innerHTML, /CDK 可用 8 次/);
   assert.match(h.makeEl('ebServiceStatusBox').innerHTML, /STRICT/);
+  assert.match(html, /自动跳过已开通套餐/);
   assert.match(h.makeEl('ebPreviewText').innerHTML, /5/);
+  assert.match(h.makeEl('ebPreviewText').innerHTML, /已跳过已开通套餐 3 个/);
 
   // F9: 切到 PAYPAL 并清空国家，仍显式传递 checkout_country: ""
   h.makeEl('ebLumenPaymentMethod').value = 'PAYPAL';
@@ -321,6 +324,7 @@ function createHarness() {
   assert.equal(h.makeEl('extractBatchProgressDialog').open, true);
   assert.equal(h.makeEl('ebPanelSucceeded').hidden, false);
   assert.equal(h.makeEl('ebKpiSucceeded').textContent, '1');
+  assert.match(h.makeEl('ebProgressMeta').textContent, /启动前已跳过已开通套餐 2 个/);
   const succHtml = h.makeEl('ebSucceededContent').innerHTML;
   assert.match(succHtml, /https:\/\/pay\.int31\.space\/live\/101/);
   assert.match(succHtml, /data-eb-copy-token="7"/);

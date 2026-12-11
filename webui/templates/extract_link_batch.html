@@ -122,7 +122,7 @@
       <div class="eb-seg" role="radiogroup" aria-label="账号资格范围">
         <label class="eb-seg-card">
           <input type="radio" name="ebEligibility" value="all" checked onchange="changeBatchExtractSelection()">
-          <div><strong>所有账号</strong><span>当前范围内有 AT 且未废的全部账号（含未查套餐或 Go/Pro Lite）</span></div>
+          <div><strong>所有账号</strong><span>当前范围内有 AT、未废且未开通套餐的账号（含未查套餐，自动跳过已开通套餐）</span></div>
         </label>
         <label class="eb-seg-card">
           <input type="radio" name="ebEligibility" value="plus_trial" onchange="changeBatchExtractSelection()">
@@ -646,9 +646,11 @@
       if (version !== ebPreviewVersion || !ebStartReady) return;
       ebPreviewCount = Number(data.total_count || 0);
       ebPreviewReady = true;
+      const skippedSub = Number(data.skipped_subscribed_count || 0);
       const skippedSucc = Number(data.skipped_succeeded_count || 0);
       const busy = Number(data.busy_excluded_count || 0);
       const extras = [];
+      if (skippedSub) extras.push(`已跳过已开通套餐 ${skippedSub} 个`);
       if (skippedSucc) extras.push(`已跳过已成功 ${skippedSucc} 个`);
       if (busy) extras.push(`排除提链中/待确认 ${busy} 个`);
       document.getElementById('ebPreviewText').innerHTML =
@@ -1111,8 +1113,11 @@
     pPill.textContent = `${run.provider_label || run.provider} · ${String(run.link_type || '').toUpperCase()}`;
     pPill.hidden = false;
 
+    const skippedSubRun = Number(run.skipped_subscribed_excluded_count || 0);
     document.getElementById('ebProgressMeta').textContent =
-      `资格：${EB_ELIGIBILITY_LABELS[run.eligibility] || run.eligibility} · 来源：${EB_SCOPE_LABELS[run.scope] || run.scope}（${ebArchivedName(run.archived)}）· 开始：${ebFormatTime(run.created_at)}` +
+      `资格：${EB_ELIGIBILITY_LABELS[run.eligibility] || run.eligibility} · 来源：${EB_SCOPE_LABELS[run.scope] || run.scope}（${ebArchivedName(run.archived)}）` +
+      (skippedSubRun ? ` · 启动前已跳过已开通套餐 ${skippedSubRun} 个` : '') +
+      ` · 开始：${ebFormatTime(run.created_at)}` +
       (run.finished_at ? ` · 结束：${ebFormatTime(run.finished_at)}` : ' · 每 2.5 秒自动更新');
 
     const alertBox = document.getElementById('ebRunAlertBox');

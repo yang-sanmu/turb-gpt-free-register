@@ -4,8 +4,8 @@
 特性：
   - 独立持久化表（batch_extract_link_runs / batch_extract_link_items），不修改上游账号巡检队列，
     可与查活 / 查套餐 / 换绑邮箱并行执行。
-  - 支持主范围「所有（有 AT 且未废）」/「可 Plus 试用（free 且可试用）」，
-    可叠加「当前归档全部 / 当前筛选 / 已勾选 / 重试历史失败项」，默认跳过已提链成功账号。
+  - 支持主范围「所有（有 AT、未废且未开通套餐）」/「可 Plus 试用（free 且可试用）」，
+    可叠加「当前归档全部 / 当前筛选 / 已勾选 / 重试历史失败项」，自动跳过已开通套餐账号，默认跳过已提链成功账号。
   - 实时落库：任一账号提链成功立即写入账号表和任务成功表，前端可零延迟看到并复制链接/二维码。
   - Lumen Flow 模式下直接走 /submit-batch + /batch 5 秒批量轮询 + /cancel-queued / /cancel。
 """
@@ -38,6 +38,171 @@ PROVIDER_LABELS = {
     "nerver_upi": "Nerver UPI",
     "cdk": "CDK 提链服务",
 }
+
+_NON_PAID_PLAN_NORMALIZED = frozenset({
+    "",
+    "free",
+    "chatgptfreeplan",
+    "chatgptfree",
+    "freeplan",
+    "freetier",
+    "-",
+    "none",
+    "null",
+    "unknown",
+    "false",
+    "0",
+})
+_TRUTHY_FLAGS = frozenset({"1", "true", "yes", "on"})
+_SQL_WS_CHARS = "' ' || char(9, 10, 13)"
+
+
+def _is_truthy_flag(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value == 1
+    if isinstance(value, str):
+        return value.strip().lower() in _TRUTHY_FLAGS
+    return False
+
+
+def _is_paid_plan_value(value: Any) -> bool:
+    """判断单个套餐字段值是否代表已开通付费套餐（排除非字符串、空值、free、chatgptfreeplan 等）。"""
+    if not isinstance(value, str):
+        return False
+    text = value.strip().lower()
+    normalized = text.replace("-", "").replace("_", "").replace(" ", "")
+    if text in _NON_PAID_PLAN_NORMALIZED or normalized in _NON_PAID_PLAN_NORMALIZED:
+        return False
+    if text.startswith(("free(", "free ", "free（")):
+        return False
+    return True
+
+
+def _sql_text_trimmed(json_path: str) -> str:
+    return (
+        f"CASE WHEN json_type(payload, '{json_path}') = 'text' "
+        f"THEN trim(json_extract(payload, '{json_path}'), {_SQL_WS_CHARS}) ELSE '' END"
+    )
+
+
+def _sql_text_lower(json_path: str) -> str:
+    return f"lower({_sql_text_trimmed(json_path)})"
+
+
+def _sql_flag_lower(json_path: str) -> str:
+    return (
+        f"lower(trim(COALESCE(CAST(json_extract(payload, '{json_path}') AS TEXT), ''), "
+        f"{_SQL_WS_CHARS}))"
+    )
+
+
+def _paid_plan_sql(expr: str) -> str:
+    normalized = f"replace(replace(replace({expr}, '-', ''), '_', ''), ' ', '')"
+    non_paid_list = (
+        "'', 'free', 'chatgptfreeplan', 'chatgptfree', 'freeplan', 'freetier', "
+        "'-', 'none', 'null', 'unknown', 'false', '0'"
+    )
+    return (
+        f"({expr} NOT IN ({non_paid_list}) "
+        f"AND {normalized} NOT IN ({non_paid_list}) "
+        f"AND {expr} NOT LIKE 'free(%' "
+        f"AND {expr} NOT LIKE 'free %' "
+        f"AND {expr} NOT LIKE 'free（%')"
+    )
+
+
+def _sql_success_timestamp(last_success_path: str, checked_at_path: str, status_path: str, ok_path: str) -> str:
+    last_ts = _sql_text_trimmed(last_success_path)
+    checked_ts = _sql_text_trimmed(checked_at_path)
+    st_expr = _sql_text_lower(status_path)
+    ok_expr = _sql_flag_lower(ok_path)
+    return (
+        f"COALESCE(NULLIF({last_ts}, ''), "
+        f"CASE WHEN {st_expr} = 'success' OR {ok_expr} IN ('1', 'true', 'yes', 'on') "
+        f"THEN {checked_ts} ELSE '' END)"
+    )
+
+
+def _effective_success_timestamp(
+    acc: dict[str, Any],
+    *,
+    last_success_key: str,
+    checked_at_key: str,
+    status_key: str,
+    ok_key: str,
+) -> str:
+    last_raw = acc.get(last_success_key)
+    last_ts = last_raw.strip() if isinstance(last_raw, str) else ""
+    if last_ts:
+        return last_ts
+    st_raw = acc.get(status_key)
+    st = st_raw.strip().lower() if isinstance(st_raw, str) else ""
+    if st == "success" or _is_truthy_flag(acc.get(ok_key)):
+        checked_raw = acc.get(checked_at_key)
+        return checked_raw.strip() if isinstance(checked_raw, str) else ""
+    return ""
+
+
+def _subscribed_sql() -> str:
+    """SQLite 条件：账号已开通任意付费套餐（Plus / Go / Pro / Pro Lite / Team / Business 等）。
+
+    与 _subscribed_plan_label() 保持完全一致：
+    - current_plan_type / plan_type / subscription_plan 任一为付费套餐，或 has_active_subscription 为真；
+    - quota_plan_type（来自查限额）为付费套餐且未早于最近一次成功的套餐查询。
+    """
+    cur_plan = _sql_text_lower("$.current_plan_type")
+    plan_type = _sql_text_lower("$.plan_type")
+    sub_plan = _sql_text_lower("$.subscription_plan")
+    active_sub = _sql_flag_lower("$.has_active_subscription")
+    quota_plan = _sql_text_lower("$.quota_plan_type")
+    plan_ts = _sql_success_timestamp(
+        "$.plan_last_success_at", "$.plan_checked_at", "$.plan_check_status", "$.plan_check_ok"
+    )
+    quota_ts = _sql_success_timestamp(
+        "$.quota_last_success_at", "$.quota_checked_at", "$.quota_check_status", "$.quota_check_ok"
+    )
+    quota_paid = (
+        f"({_paid_plan_sql(quota_plan)} "
+        f"AND ({plan_ts} = '' OR {quota_ts} = '' OR {quota_ts} >= {plan_ts}))"
+    )
+    return (
+        f"({_paid_plan_sql(cur_plan)} "
+        f"OR {_paid_plan_sql(plan_type)} "
+        f"OR {_paid_plan_sql(sub_plan)} "
+        f"OR {active_sub} IN ('1', 'true', 'yes', 'on') "
+        f"OR {quota_paid})"
+    )
+
+
+def _subscribed_plan_label(acc: dict[str, Any]) -> str | None:
+    """若账号已开通付费套餐，返回套餐标识（无具体名称时返回空串）；未开通返回 None。"""
+    for key in ("current_plan_type", "plan_type", "subscription_plan"):
+        raw = acc.get(key)
+        if _is_paid_plan_value(raw):
+            return str(raw).strip()
+    if _is_truthy_flag(acc.get("has_active_subscription")):
+        return ""
+    quota_raw = acc.get("quota_plan_type")
+    if _is_paid_plan_value(quota_raw):
+        plan_ts = _effective_success_timestamp(
+            acc,
+            last_success_key="plan_last_success_at",
+            checked_at_key="plan_checked_at",
+            status_key="plan_check_status",
+            ok_key="plan_check_ok",
+        )
+        quota_ts = _effective_success_timestamp(
+            acc,
+            last_success_key="quota_last_success_at",
+            checked_at_key="quota_checked_at",
+            status_key="quota_check_status",
+            ok_key="quota_check_ok",
+        )
+        if not plan_ts or not quota_ts or quota_ts >= plan_ts:
+            return str(quota_raw).strip()
+    return None
 
 
 @dataclass
@@ -272,6 +437,7 @@ def _selection_where(
     source_run_id: int | None,
     include_succeeded: bool,
     include_busy: bool = False,
+    include_subscribed: bool = False,
 ) -> tuple[list[str], list[Any]]:
     live_expr = "lower(trim(COALESCE(json_extract(payload, '$.live_check_status'), '')))"
     ext_expr = "lower(trim(COALESCE(json_extract(payload, '$.extract_link_status'), '')))"
@@ -280,6 +446,8 @@ def _selection_where(
         "length(trim(COALESCE(CAST(json_extract(payload, '$.access_token') AS TEXT), ''))) > 0",
     ]
     params: list[Any] = []
+    if not include_subscribed:
+        where.append(f"NOT {_subscribed_sql()}")
     if not include_busy:
         where.append(f"{ext_expr} NOT IN ('queued', 'running', 'result_unknown')")
     if not include_succeeded:
@@ -325,9 +493,9 @@ def _selection_where(
     return where, params
 
 
-def _select_accounts(conn, spec: dict[str, Any]) -> tuple[list[tuple[int, str]], int, int]:
+def _select_accounts(conn, spec: dict[str, Any]) -> tuple[list[tuple[int, str]], int, int, int]:
     skip_succ = bool(spec["skip_succeeded"]) or spec["scope"] == "history_failed"
-    where, params = _selection_where(
+    where_base, params_base = _selection_where(
         conn,
         archived=spec["archived"],
         eligibility=spec["eligibility"],
@@ -335,49 +503,35 @@ def _select_accounts(conn, spec: dict[str, Any]) -> tuple[list[tuple[int, str]],
         account_ids=spec["account_ids"],
         filters=spec["filters"],
         source_run_id=spec["source_run_id"],
-        include_succeeded=not skip_succ,
-        include_busy=False,
-    )
-    rows = conn.execute(
-        "SELECT id, email FROM accounts WHERE " + " AND ".join(where) + " ORDER BY id DESC",
-        params,
-    ).fetchall()
-    selected = [(int(r["id"]), str(r["email"] or "")) for r in rows]
-
-    skipped_succeeded_count = 0
-    if skip_succ:
-        where_all, params_all = _selection_where(
-            conn,
-            archived=spec["archived"],
-            eligibility=spec["eligibility"],
-            scope=spec["scope"],
-            account_ids=spec["account_ids"],
-            filters=spec["filters"],
-            source_run_id=spec["source_run_id"],
-            include_succeeded=True,
-            include_busy=False,
-        )
-        total_with_succ = int(
-            conn.execute("SELECT COUNT(*) FROM accounts WHERE " + " AND ".join(where_all), params_all).fetchone()[0]
-        )
-        skipped_succeeded_count = max(0, total_with_succ - len(selected))
-
-    where_busy, params_busy = _selection_where(
-        conn,
-        archived=spec["archived"],
-        eligibility=spec["eligibility"],
-        scope=spec["scope"],
-        account_ids=spec["account_ids"],
-        filters=spec["filters"],
-        source_run_id=spec["source_run_id"],
-        include_succeeded=not skip_succ,
+        include_succeeded=True,
         include_busy=True,
+        include_subscribed=True,
     )
-    total_with_busy = int(
-        conn.execute("SELECT COUNT(*) FROM accounts WHERE " + " AND ".join(where_busy), params_busy).fetchone()[0]
-    )
-    busy_excluded_count = max(0, total_with_busy - len(selected))
-    return selected, skipped_succeeded_count, busy_excluded_count
+    sub_sql = _subscribed_sql()
+    ext_expr = "lower(trim(COALESCE(json_extract(payload, '$.extract_link_status'), '')))"
+    rows = conn.execute(
+        f"""SELECT id, email, ({sub_sql}) AS is_sub, ({ext_expr}) AS ext_st
+            FROM accounts
+            WHERE """ + " AND ".join(where_base) + " ORDER BY id DESC",
+        params_base,
+    ).fetchall()
+    selected: list[tuple[int, str]] = []
+    skipped_subscribed_count = 0
+    busy_excluded_count = 0
+    skipped_succeeded_count = 0
+    for r in rows:
+        if r["is_sub"]:
+            skipped_subscribed_count += 1
+            continue
+        ext_st = str(r["ext_st"] or "")
+        if ext_st in ("queued", "running", "result_unknown"):
+            busy_excluded_count += 1
+            continue
+        if skip_succ and ext_st == "success":
+            skipped_succeeded_count += 1
+            continue
+        selected.append((int(r["id"]), str(r["email"] or "")))
+    return selected, skipped_succeeded_count, busy_excluded_count, skipped_subscribed_count
 
 
 def preview_batch_extract(**options) -> dict[str, Any]:
@@ -385,9 +539,10 @@ def preview_batch_extract(**options) -> dict[str, Any]:
     spec = _validate_request(**options)
     with closing(_conn()) as conn:
         conn.execute("BEGIN")
-        selected, skipped_succeeded_count, busy_excluded_count = _select_accounts(conn, spec)
+        selected, skipped_succeeded_count, busy_excluded_count, skipped_subscribed_count = _select_accounts(conn, spec)
     return {
         "total_count": len(selected),
+        "skipped_subscribed_count": skipped_subscribed_count,
         "skipped_succeeded_count": skipped_succeeded_count,
         "busy_excluded_count": busy_excluded_count,
         "provider": spec["provider"],
@@ -675,6 +830,14 @@ def _claim_account_for_batch(
             return "skipped", None, "账号已被删除"
         if str(acc.get("live_check_status") or "").strip().lower() == "deactivated":
             return "skipped", acc, "账号已废，自动跳过"
+        subscribed_plan = _subscribed_plan_label(acc)
+        if subscribed_plan is not None:
+            reason = (
+                f"账号已开通套餐（{subscribed_plan}），自动跳过"
+                if subscribed_plan
+                else "账号已开通套餐，自动跳过"
+            )
+            return "skipped", acc, reason
         token = str(acc.get("access_token") or "").strip()
         if not token:
             return "missing_token", acc, "缺少 access_token"
@@ -1350,9 +1513,9 @@ def start_batch_extract(**options) -> tuple[dict[str, Any], bool]:
         if active_row is not None:
             return json.loads(active_row["payload"]), False
 
-        selected, skipped_succeeded_count, busy_excluded_count = _select_accounts(conn, spec)
+        selected, skipped_succeeded_count, busy_excluded_count, skipped_subscribed_count = _select_accounts(conn, spec)
         if not selected:
-            raise ValueError("当前范围没有可提链的账号（已排除已废、无 AT、忙碌及已提链成功的账号）")
+            raise ValueError("当前范围没有可提链的账号（已排除已废、无 AT、已开通套餐、忙碌及已提链成功的账号）")
 
         run_payload: dict[str, Any] = {
             "status": "queued",
@@ -1379,6 +1542,7 @@ def start_batch_extract(**options) -> tuple[dict[str, Any], bool]:
             "canceled_count": 0,
             "unknown_count": 0,
             "processed_count": 0,
+            "skipped_subscribed_excluded_count": skipped_subscribed_count,
             "skipped_succeeded_excluded_count": skipped_succeeded_count,
             "busy_excluded_count": busy_excluded_count,
             "cdk_info": {},
