@@ -456,7 +456,7 @@ def _run_registration(
             navigate_create_account_password(session, authorize_final_url)
             human_delay("navigate")
             if not resume_registration:
-                registration_password = generate_registration_password()
+                registration_password = generate_registration_password(email=email)
             password_sentinel = request_password_sentinel_bundle(session)
             password_sentinel_header, password_so_header = build_sentinel_header(
                 session, password_sentinel, "username_password_create"

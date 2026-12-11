@@ -280,7 +280,7 @@ def _generate_password(length: int = 14) -> str:
     return "".join(chars)
 
 
-def _registration_password() -> str:
+def _registration_password(email: str | None = None) -> str:
     try:
         from config import register as _register_cfg
         configured = str(getattr(_register_cfg, "REGISTER_PASSWORD", "") or "").strip()
@@ -288,6 +288,9 @@ def _registration_password() -> str:
             return configured
     except Exception:
         pass
+    if email:
+        from core.registration_password_ext import get_or_create_password
+        return get_or_create_password(email, _generate_password)
     return _generate_password()
 
 
@@ -1264,7 +1267,7 @@ def _fill_password_if_present(page, email: str, timeout: int = 25, context=None)
         if state == "login_password":
             logger.info("[BrowserUse] 当前是登录密码页但未找到一次性验证码入口，跳过密码填写并交给 OTP 阶段：url=%s", state_info.get("url") or "-")
             return None
-        password = _registration_password()
+        password = _registration_password(email)
         logger.info("[BrowserUse] 检测到密码页，设置密码（%s 位）：%s", len(password), email)
         submit_result = page.evaluate(
             r"""(password) => {

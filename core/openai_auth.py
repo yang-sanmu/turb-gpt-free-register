@@ -642,7 +642,7 @@ def build_sentinel_header(session: BrowserSession, sentinel_resp: dict, flow: st
     return header_value, so_header
 
 
-def generate_registration_password(length: int = 14) -> str:
+def generate_registration_password(length: int = 14, email: str | None = None) -> str:
     """生成与 Roxy 注册一致的强密码；配置 REGISTER_PASSWORD 时优先使用。"""
     try:
         from config import register as register_cfg
@@ -651,18 +651,25 @@ def generate_registration_password(length: int = 14) -> str:
             return configured
     except Exception:
         pass
-    length = max(8, min(int(length), 64))
-    groups = (
-        "ABCDEFGHJKLMNPQRSTUVWXYZ",
-        "abcdefghjkmnpqrstuvwxyz",
-        "23456789",
-        "!@#$%^&*?_-+=",
-    )
-    chars = [secrets.choice(group) for group in groups]
-    alphabet = "".join(groups)
-    chars.extend(secrets.choice(alphabet) for _ in range(length - len(chars)))
-    random.SystemRandom().shuffle(chars)
-    return "".join(chars)
+
+    def _new_random() -> str:
+        n = max(8, min(int(length), 64))
+        groups = (
+            "ABCDEFGHJKLMNPQRSTUVWXYZ",
+            "abcdefghjkmnpqrstuvwxyz",
+            "23456789",
+            "!@#$%^&*?_-+=",
+        )
+        chars = [secrets.choice(group) for group in groups]
+        alphabet = "".join(groups)
+        chars.extend(secrets.choice(alphabet) for _ in range(n - len(chars)))
+        random.SystemRandom().shuffle(chars)
+        return "".join(chars)
+
+    if email:
+        from core.registration_password_ext import get_or_create_password
+        return get_or_create_password(email, _new_random)
+    return _new_random()
 
 
 def navigate_create_account_password(

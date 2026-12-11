@@ -256,7 +256,10 @@ def saved_registration_password(email: str) -> str | None:
     extra = extra if isinstance(extra, dict) else {}
     # account.password 可能是 Outlook/邮箱池取件密码，不能提交到 ChatGPT 登录接口。
     password = extra.get("registration_password")
-    return password if isinstance(password, str) and password else None
+    if isinstance(password, str) and password:
+        return password
+    from core.registration_password_ext import get_saved_password
+    return get_saved_password(email)
 
 
 def continue_existing_login(session, email: str, kind: str, data: dict) -> tuple[str | None, dict]:

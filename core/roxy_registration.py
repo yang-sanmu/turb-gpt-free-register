@@ -1626,7 +1626,7 @@ def _generate_roxy_password() -> str:
     return ''.join(chars)
 
 
-def _registration_password() -> str:
+def _registration_password(email: str | None = None) -> str:
     try:
         from config import register as _register_cfg
         configured = str(getattr(_register_cfg, 'REGISTER_PASSWORD', '') or '').strip()
@@ -1634,6 +1634,9 @@ def _registration_password() -> str:
             return configured
     except Exception:
         pass
+    if email:
+        from core.registration_password_ext import get_or_create_password
+        return get_or_create_password(email, _generate_roxy_password)
     return _generate_roxy_password()
 
 
@@ -1899,7 +1902,7 @@ def _fill_password_page_if_present(driver, email: str, timeout: int = 25) -> str
         if is_login_password:
             logger.info("%s 当前是登录密码页但未找到一次性验证码入口，跳过密码填写并交给 OTP 阶段：state=%s", _log_prefix(driver), last)
             return None
-        password = _registration_password()
+        password = _registration_password(email)
         logger.info("%s 检测到 create-account/password，准备设置密码（%s 位）：email=%s", _log_prefix(driver), len(password), email)
         result = driver.execute_script(r"""
         const visible = el => !!el && !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)
