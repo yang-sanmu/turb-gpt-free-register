@@ -149,6 +149,16 @@ def _compact_account_for_list(row: dict) -> dict:
         "totp_setup_error", "totp_setup_message", "totp_setup_started_at", "totp_setup_completed_at",
         "email_change_status", "email_change_error", "email_change_new_email",
         "email_change_started_at", "email_change_completed_at",
+        # 独立查限额状态（不耦合查套餐）。
+        "quota_check_status", "quota_check_ok", "quota_check_error",
+        "quota_check_queued_at", "quota_check_started_at", "quota_check_completed_at",
+        "quota_checked_at", "quota_last_success_at",
+        "quota_check_network_route", "quota_check_proxy_used",
+        "quota_type", "quota_type_label", "quota_plan_type",
+        "quota_allowed", "quota_limit_reached",
+        "quota_primary_window_seconds", "quota_primary_used_percent", "quota_primary_reset_at",
+        "quota_secondary_window_seconds", "quota_secondary_used_percent", "quota_secondary_reset_at",
+        "quota_window_summary",
     )
     for key in optional_keys:
         value = row.get(key)
@@ -357,6 +367,10 @@ def create_app(auth_code: str | None = None) -> Flask:
             recovered_email_changes = db.recover_interrupted_email_changes()
             if recovered_email_changes:
                 logger.warning("已恢复 %s 个因 WebUI 重启中断的邮箱换绑状态", recovered_email_changes)
+            from core import quota_check_service
+            recovered_quota_checks = quota_check_service.recover_interrupted_quota_checks()
+            if recovered_quota_checks:
+                logger.warning("已恢复 %s 个因 WebUI 重启中断的查限额状态", recovered_quota_checks)
 
     # ----------------------------------------------------------
     # 页面
@@ -1189,6 +1203,8 @@ def create_app(auth_code: str | None = None) -> Flask:
 
     from webui.extract_link_routes import register_routes as register_extract_link_routes
     register_extract_link_routes(app)
+    from webui.quota_check_routes import register_routes as register_quota_check_routes
+    register_quota_check_routes(app)
 
     @app.post("/api/accounts/codex-agent")
     def api_account_codex_agent():

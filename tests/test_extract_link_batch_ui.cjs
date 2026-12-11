@@ -224,6 +224,30 @@ function createHarness() {
       if (url === '/api/accounts/7/secret?field=login_credentials') {
         return Promise.resolve({ ok: true, id: 7, field: 'login_credentials', value: 'u7@example.test---pwd7---TOTP7' });
       }
+      if (url === '/api/accounts/check-quota') {
+        return Promise.resolve({ ok: true, started: true, accepted: true, account_id: 7, status: 'queued' });
+      }
+      if (url === '/api/accounts/extract-link-batch/21/check-quota' || url === '/api/accounts/extract-link-batch/42/check-quota') {
+        return Promise.resolve({ ok: true, started: [{ id: 7 }], started_count: 1, busy_count: 0, skipped_count: 0, failed_count: 0 });
+      }
+      if (url.startsWith('/api/accounts/quota-status')) {
+        return Promise.resolve({
+          ok: true,
+          active_count: 0,
+          items: {
+            '7': {
+              account_id: 7,
+              quota_check_status: 'success',
+              quota_check_ok: true,
+              quota_plan_type: 'plus',
+              quota_type: '5h_weekly',
+              quota_type_label: '5小时+周限',
+              quota_window_summary: '主窗口: 5小时 / 已用0%；次窗口: 7天(周) / 已用0%',
+              quota_checked_at: '2026-12-08T15:10:00',
+            },
+          },
+        });
+      }
       if (url === '/api/accounts/extract-link-batch/42/stop') {
         return Promise.resolve({ ok: true, force: false });
       }
@@ -391,7 +415,22 @@ function createHarness() {
   assert.equal(h.makeEl('ebProgressTitleText').textContent, '一键提链 #21');
   assert.match(h.makeEl('ebSucceededContent').innerHTML, /old21@example\.test/);
 
-  // 5. 停止排队调用 /stop
+  // 5. 提链成功页：单行查限额 + 顶部批量查限额 + 套餐/限额类型实时渲染
+  const fakeQuotaBtn = { dataset: { ebCheckQuota: '7' }, disabled: false, textContent: '查限额' };
+  h.makeEl('extractBatchProgressDialog').listeners.click({
+    target: { closest(sel) { return sel === '[data-eb-check-quota]' ? fakeQuotaBtn : null; } },
+  });
+  await flush();
+  assert.ok(h.requests.some(r => r.url === '/api/accounts/check-quota'));
+  assert.ok(h.requests.some(r => r.url.startsWith('/api/accounts/quota-status?account_ids=7')));
+  assert.match(h.makeEl('ebSucceededContent').innerHTML, /plus/);
+  assert.match(h.makeEl('ebSucceededContent').innerHTML, /5小时\+周限/);
+
+  await h.context.checkBatchExtractQuotaBulk();
+  await flush();
+  assert.ok(h.requests.some(r => r.url === '/api/accounts/extract-link-batch/21/check-quota'));
+
+  // 6. 停止排队调用 /stop
   await h.context.stopBatchExtractRun(false);
   await flush();
   assert.ok(h.requests.some(r => r.url === '/api/accounts/extract-link-batch/21/stop'));

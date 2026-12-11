@@ -1907,6 +1907,15 @@ def list_account_plan_check_statuses(
         "totp_setup_started_at", "totp_setup_completed_at", "totp_setup_checked_at",
         "original_email", "email_source", "email_change_status", "email_change_ok",
         "email_change_error", "email_change_new_email", "email_change_started_at", "email_change_completed_at",
+        "quota_check_status", "quota_check_ok", "quota_check_error",
+        "quota_check_trigger", "quota_check_queued_at", "quota_check_started_at",
+        "quota_check_completed_at", "quota_checked_at", "quota_last_success_at",
+        "quota_check_network_route", "quota_check_proxy_used",
+        "quota_type", "quota_type_label", "quota_plan_type",
+        "quota_allowed", "quota_limit_reached",
+        "quota_primary_window_seconds", "quota_primary_used_percent", "quota_primary_reset_at",
+        "quota_secondary_window_seconds", "quota_secondary_used_percent", "quota_secondary_reset_at",
+        "quota_window_summary",
     )
     with _LOCK:
         limit = max(1, int(limit))
@@ -1976,6 +1985,13 @@ def list_account_plan_check_statuses(
                     "email_source": row.get("email_source"),
                     "email_change_status": row.get("email_change_status"),
                     "email_change_error": row.get("email_change_error"),
+                    "quota_check_status": row.get("quota_check_status"),
+                    "quota_check_ok": row.get("quota_check_ok"),
+                    "quota_check_error": row.get("quota_check_error"),
+                    "quota_type": row.get("quota_type"),
+                    "quota_type_label": row.get("quota_type_label"),
+                    "quota_plan_type": row.get("quota_plan_type"),
+                    "quota_checked_at": row.get("quota_checked_at"),
                 }
                 for row in rows
             ],

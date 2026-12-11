@@ -35,6 +35,12 @@
   .eb-pill--failed { background: #fff1f2; color: #be123c; }
   .eb-pill--stopped, .eb-pill--interrupted, .eb-pill--canceled, .eb-pill--result_unknown { background: #fff7ed; color: #b45309; }
   .eb-pill--provider { background: #eef2ff; color: #4338ca; }
+  .eb-pill--quota-5h-weekly { background: #edf9f0; color: #15803d; }
+  .eb-pill--quota-weekly { background: #fff7ed; color: #c2410c; }
+  .eb-pill--quota-5w { background: #f1f5f9; color: #475569; }
+  .eb-pill--plan-paid { background: #ecfdf5; color: #047857; }
+  .eb-pill--plan-free { background: #f1f5f9; color: #64748b; }
+  .eb-quota-err { font-size: 11px; color: #be123c; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
   .eb-notice { padding: 10px 14px; border: 1px solid #dbeafe; border-radius: 10px; background: #f4f8ff; color: #334155; font-size: 12px; line-height: 1.65; margin-bottom: 14px; }
   .eb-notice--warn { border-color: #fed7aa; background: #fff7ed; color: #9a3412; }
   .eb-notice--err { border-color: #fecdd3; background: #fff1f2; color: #9f1239; }
@@ -288,8 +294,9 @@
           <button class="eb-btn eb-btn--sm" type="button" id="ebBtnCopyAllCredentials" onclick="copyAllBatchExtractLinks('login_credentials')" disabled title="按“邮箱---密码---2FA密钥”格式复制全部成功账号的登录凭据">复制全部登录凭据</button>
           <button class="eb-btn eb-btn--sm" type="button" id="ebBtnExportLinks" onclick="downloadBatchExtractLinks('links')" disabled>导出链接 TXT</button>
           <button class="eb-btn eb-btn--sm" type="button" id="ebBtnExportEmailLinks" onclick="downloadBatchExtractLinks('email_link')" disabled>导出 邮箱----链接</button>
+          <button class="eb-btn eb-btn--sm eb-btn--primary" type="button" id="ebBtnCheckAllQuota" onclick="checkBatchExtractQuotaBulk()" disabled title="通过代理池批量查询当前提链成功账号的套餐与限额类型（不走套餐/Agent专用代理）">批量查限额</button>
         </div>
-        <input id="ebSucceededFilter" class="eb-input" style="width:240px;min-height:30px;padding:4px 10px" type="text" placeholder="筛选实时成功邮箱 / 链接…" oninput="renderBatchExtractSucceededTable()">
+        <input id="ebSucceededFilter" class="eb-input" style="width:240px;min-height:30px;padding:4px 10px" type="text" placeholder="筛选邮箱 / 链接 / 套餐 / 限额…" oninput="renderBatchExtractSucceededTable()">
       </div>
       <div id="ebSucceededContent"></div>
     </div>
@@ -760,8 +767,9 @@
         ebDetailVersion++;
         ebKnownSucceededIds = new Set();
         ebCurrentDetail = null;
+        ebQuotaHadActive = false;
         ebLastMarkup.clear();
-        for (const btnId of ['ebBtnCopyAllLinks', 'ebBtnCopyAllEmailLinks', 'ebBtnCopyAllTokens', 'ebBtnCopyAllCredentials', 'ebBtnExportLinks', 'ebBtnExportEmailLinks']) {
+        for (const btnId of ['ebBtnCopyAllLinks', 'ebBtnCopyAllEmailLinks', 'ebBtnCopyAllTokens', 'ebBtnCopyAllCredentials', 'ebBtnExportLinks', 'ebBtnExportEmailLinks', 'ebBtnCheckAllQuota']) {
           const el = document.getElementById(btnId);
           if (el) el.disabled = true;
         }
@@ -796,6 +804,154 @@
     else void refreshBatchExtractView();
   };
 
+  const EB_QUOTA_FIELDS = [
+    'quota_check_status', 'quota_check_ok', 'quota_check_error', 'quota_check_trigger',
+    'quota_check_queued_at', 'quota_check_started_at', 'quota_check_completed_at',
+    'quota_checked_at', 'quota_last_success_at', 'quota_check_network_route',
+    'quota_check_proxy_used', 'quota_type', 'quota_type_label', 'quota_plan_type',
+    'quota_allowed', 'quota_limit_reached', 'quota_primary_window_seconds',
+    'quota_primary_used_percent', 'quota_primary_reset_at',
+    'quota_secondary_window_seconds', 'quota_secondary_used_percent',
+    'quota_secondary_reset_at', 'quota_window_summary', 'account_plan_type',
+  ];
+  let ebQuotaPolling = false;
+  let ebQuotaHadActive = false;
+
+  function ebRenderPlanBadge(it) {
+    const livePlan = String(it.quota_plan_type || '').trim();
+    const fallbackPlan = String(it.account_plan_type || '').trim();
+    const plan = livePlan || fallbackPlan;
+    if (!plan) return '<span style="color:#94a3b8">—</span>';
+    const lower = plan.toLowerCase();
+    const isPaid = ['plus', 'pro', 'team', 'business', 'enterprise', 'go'].some(k => lower.includes(k));
+    const cls = isPaid ? 'eb-pill--plan-paid' : 'eb-pill--plan-free';
+    const tip = livePlan
+      ? `来自限额接口实时套餐 (${livePlan})` + (it.quota_checked_at ? ` · ${it.quota_checked_at}` : '')
+      : `账号已有套餐记录 (${fallbackPlan})，点击「查限额」可获取实时套餐`;
+    return `<span class="eb-pill ${cls}" title="${ebEsc(tip)}">${ebEsc(plan)}</span>`;
+  }
+
+  function ebRenderQuotaBadge(it) {
+    const st = String(it.quota_check_status || '').trim();
+    const label = String(it.quota_type_label || '').trim();
+    const qtype = String(it.quota_type || '').trim();
+    const err = String(it.quota_check_error || '').trim();
+    const tipParts = [];
+    if (it.quota_plan_type) tipParts.push(`套餐: ${it.quota_plan_type}`);
+    if (it.quota_window_summary) tipParts.push(it.quota_window_summary);
+    if (it.quota_checked_at) tipParts.push(`查询: ${it.quota_checked_at}`);
+    if (it.quota_check_proxy_used) tipParts.push(`代理: ${it.quota_check_proxy_used}`);
+    const baseTip = tipParts.join('；');
+
+    if (st === 'queued') return '<span class="eb-pill eb-pill--queued" title="限额查询排队中">排队中</span>';
+    if (st === 'running') return '<span class="eb-pill eb-pill--running" title="正在通过代理池查询限额">查询中…</span>';
+    if (st === 'failed' || err) {
+      const reason = err || '查限额失败';
+      const lastTip = label ? `上次成功: ${label}` : '';
+      const tip = [reason, lastTip, baseTip].filter(Boolean).join('；');
+      return `<div><span class="eb-pill eb-pill--failed" title="${ebEsc(tip)}">失败</span><div class="eb-quota-err" title="${ebEsc(reason)}">${ebEsc(reason)}</div></div>`;
+    }
+    if (label) {
+      const cls = qtype === '5h_weekly' ? 'eb-pill--quota-5h-weekly'
+        : qtype === 'weekly' ? 'eb-pill--quota-weekly'
+        : qtype === '5w' ? 'eb-pill--quota-5w'
+        : 'eb-pill--provider';
+      return `<span class="eb-pill ${cls}" title="${ebEsc(baseTip || label)}">${ebEsc(label)}</span>`;
+    }
+    return '<span style="color:#94a3b8">未查</span>';
+  }
+
+  function ebHasActiveQuotaChecks() {
+    const items = ebCurrentDetail?.succeeded || [];
+    return items.some(it => ['queued', 'running'].includes(it.quota_check_status));
+  }
+
+  function ebMergeQuotaSnapshots(mapObj) {
+    const items = ebCurrentDetail?.succeeded || [];
+    if (!items.length || !mapObj || typeof mapObj !== 'object') return;
+    let changed = false;
+    items.forEach(it => {
+      const snap = mapObj[String(it.account_id)];
+      if (!snap) return;
+      for (const k of EB_QUOTA_FIELDS) {
+        const nextVal = Object.prototype.hasOwnProperty.call(snap, k) ? snap[k] : undefined;
+        if (it[k] !== nextVal) {
+          if (nextVal === undefined) delete it[k];
+          else it[k] = nextVal;
+          changed = true;
+        }
+      }
+    });
+    if (changed) renderBatchExtractSucceededTable();
+  }
+
+  window.pollBatchExtractQuotaStatuses = async function () {
+    if (ebQuotaPolling) return;
+    const items = ebCurrentDetail?.succeeded || [];
+    const accIds = Array.from(new Set(items.map(it => Number(it.account_id)).filter(n => n > 0)));
+    if (!accIds.length) return;
+    ebQuotaPolling = true;
+    try {
+      const r = await api(`/api/accounts/quota-status?account_ids=${encodeURIComponent(accIds.join(','))}`);
+      if (r && r.items) ebMergeQuotaSnapshots(r.items);
+      const activeNow = Number(r?.active_count || 0) > 0 || ebHasActiveQuotaChecks();
+      if (ebQuotaHadActive && !activeNow) {
+        if (typeof loadAccounts === 'function') loadAccounts();
+      }
+      ebQuotaHadActive = activeNow;
+    } catch (_) {
+    } finally {
+      ebQuotaPolling = false;
+    }
+  };
+
+  window.checkBatchExtractQuotaBulk = async function () {
+    if (!ebCurrentRunId || Number(ebCurrentDetail?.run?.id) !== Number(ebCurrentRunId)) return;
+    const items = ebCurrentDetail?.succeeded || [];
+    const q = (document.getElementById('ebSucceededFilter')?.value || '').trim().toLowerCase();
+    const filtered = q
+      ? items.filter(it =>
+          (it.email || '').toLowerCase().includes(q)
+          || (it.long_url || '').toLowerCase().includes(q)
+          || (it.copy_paste || '').toLowerCase().includes(q)
+          || (it.quota_plan_type || it.account_plan_type || '').toLowerCase().includes(q)
+          || (it.quota_type_label || '').toLowerCase().includes(q))
+      : items;
+    const body = q ? { account_ids: Array.from(new Set(filtered.map(it => Number(it.account_id)).filter(n => n > 0))) } : {};
+    if (q && (!body.account_ids || !body.account_ids.length)) {
+      ebFlashNotice('当前筛选结果暂无可查限额的账号');
+      return;
+    }
+    const btn = document.getElementById('ebBtnCheckAllQuota');
+    const oldText = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '提交中…'; }
+    try {
+      const r = await api(`/api/accounts/extract-link-batch/${Number(ebCurrentRunId)}/check-quota`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const startedSet = new Set((r.started || []).map(x => Number(x.id || x.account_id)));
+      items.forEach(it => {
+        if (startedSet.has(Number(it.account_id))) {
+          it.quota_check_status = 'queued';
+          delete it.quota_check_error;
+        }
+      });
+      ebQuotaHadActive = ebQuotaHadActive || startedSet.size > 0 || (r.busy_count || 0) > 0;
+      renderBatchExtractSucceededTable();
+      ebFlashNotice(`查限额已入队 ${r.started_count || 0} 个` + (r.busy_count ? `，进行中跳过 ${r.busy_count} 个` : '') + (r.skipped_count ? `，跳过 ${r.skipped_count} 个` : ''));
+      void window.pollBatchExtractQuotaStatuses();
+    } catch (err) {
+      ebFlashNotice('批量查限额失败：' + err.message);
+    } finally {
+      if (btn) {
+        btn.textContent = oldText || '批量查限额';
+        btn.disabled = !(Number(ebCurrentDetail?.succeeded_total || 0) > 0);
+      }
+    }
+  };
+
   window.renderBatchExtractSucceededTable = function () {
     const wrap = document.getElementById('ebSucceededContent');
     const items = ebCurrentDetail?.succeeded || [];
@@ -807,6 +963,8 @@
     document.getElementById('ebBtnCopyAllCredentials').disabled = !hasLinks;
     document.getElementById('ebBtnExportLinks').disabled = !hasLinks;
     document.getElementById('ebBtnExportEmailLinks').disabled = !hasLinks;
+    const quotaAllBtn = document.getElementById('ebBtnCheckAllQuota');
+    if (quotaAllBtn) quotaAllBtn.disabled = !hasLinks;
 
     if (!items.length) {
       ebLastMarkup.delete('succeeded_sig');
@@ -817,7 +975,12 @@
 
     const q = (document.getElementById('ebSucceededFilter')?.value || '').trim().toLowerCase();
     const filtered = q
-      ? items.filter(it => (it.email || '').toLowerCase().includes(q) || (it.long_url || '').toLowerCase().includes(q) || (it.copy_paste || '').toLowerCase().includes(q))
+      ? items.filter(it =>
+          (it.email || '').toLowerCase().includes(q)
+          || (it.long_url || '').toLowerCase().includes(q)
+          || (it.copy_paste || '').toLowerCase().includes(q)
+          || (it.quota_plan_type || it.account_plan_type || '').toLowerCase().includes(q)
+          || (it.quota_type_label || '').toLowerCase().includes(q))
       : items;
 
     if (!filtered.length) {
@@ -826,7 +989,9 @@
       return;
     }
 
-    const sig = `${ebCurrentRunId}:${total}:${q}:` + filtered.map(it => `${it.id}:${it.completed_at || ''}`).join(',');
+    const sig = `${ebCurrentRunId}:${total}:${q}:` + filtered.map(it =>
+      `${it.id}:${it.completed_at || ''}:${it.quota_check_status || ''}:${it.quota_type || ''}:${it.quota_type_label || ''}:${it.quota_plan_type || ''}:${it.account_plan_type || ''}:${it.quota_check_error || ''}:${it.quota_checked_at || ''}`
+    ).join(',');
     if (ebLastMarkup.get('succeeded_sig') === sig) return;
     ebLastMarkup.delete('succeeded');
     ebLastMarkup.set('succeeded_sig', sig);
@@ -847,13 +1012,17 @@
       const copyMain = mainLink ? ebCopyBtn('复制链接', mainLink, 'eb-btn--good') : '';
       const copyToken = `<button type="button" class="eb-btn eb-btn--sm" data-eb-copy-token="${ebEsc(it.account_id)}" title="按需读取并复制该账号完整 Token">复制 Token</button>`;
       const copyCred = `<button type="button" class="eb-btn eb-btn--sm" data-eb-copy-secret="login_credentials" data-eb-account-id="${ebEsc(it.account_id)}" title="按“邮箱---密码---2FA密钥”格式复制登录凭据">复制登录凭据</button>`;
+      const quotaBusy = ['queued', 'running'].includes(it.quota_check_status);
+      const quotaBtn = `<button type="button" class="eb-btn eb-btn--sm" data-eb-check-quota="${ebEsc(it.account_id)}" ${quotaBusy ? 'disabled' : ''} title="通过代理池查询该账号限额类型（5小时+周限 / 周限 / 5周限）">${quotaBusy ? '查限额中…' : '查限额'}</button>`;
       const copyExtra = copyPasteExtra ? ebCopyBtn('复制码', copyPasteExtra) : '';
       const qrBtn = qr ? `<button type="button" class="eb-btn eb-btn--sm" data-eb-qr="${ebEsc(qr)}" data-eb-qr-email="${ebEsc(it.email || '')}">二维码</button>` : '';
       return `<tr class="${isNew ? 'eb-row--new' : ''}">
         <td>#${ebEsc(it.account_id)}</td>
         <td><strong>${ebEsc(it.email)}</strong></td>
+        <td>${ebRenderPlanBadge(it)}</td>
+        <td>${ebRenderQuotaBadge(it)}</td>
         <td><span class="eb-pill eb-pill--succeeded">${ebEsc((it.link_type || '').toUpperCase() || 'LINK')}</span></td>
-        <td><div class="eb-link-box">${linkAnchor}${copyMain}${copyToken}${copyCred}${copyExtra}${qrBtn}</div></td>
+        <td><div class="eb-link-box">${linkAnchor}${copyMain}${copyToken}${copyCred}${quotaBtn}${copyExtra}${qrBtn}</div></td>
         <td>${ebEsc(ebFormatExpire(it.expires_at))}</td>
         <td>${ebEsc(ebFormatTime(it.completed_at))}</td>
       </tr>`;
@@ -865,7 +1034,7 @@
       ? `<p class="eb-hint" style="margin-bottom:8px">当前展示最新 ${items.length} 条（共 ${total} 条成功）；点击上方「复制全部链接」或「导出 TXT」可获取全部 ${total} 条。</p>`
       : '';
     wrap.innerHTML = `${noticeMore}<div class="eb-table-wrap"><table class="eb-table">
-      <thead><tr><th>账号 ID</th><th>邮箱</th><th>方式</th><th>支付链接 / 二维码（实时出现，最新置顶）</th><th>支付到期</th><th>成功时间</th></tr></thead>
+      <thead><tr><th>账号 ID</th><th>邮箱</th><th>套餐</th><th>限额类型</th><th>方式</th><th>支付链接 / 二维码（实时出现，最新置顶）</th><th>支付到期</th><th>成功时间</th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div>`;
   };
@@ -1088,6 +1257,7 @@
       // 快速切换任务时丢弃旧 runId 或过期版本的迟到响应，避免页面显示 A 却复制/导出 B
       if (reqVersion !== ebDetailVersion || targetRunId !== Number(ebCurrentRunId)) return;
       ebCurrentDetail = detail;
+      ebQuotaHadActive = ebHasActiveQuotaChecks();
       if (detail.run) ebRunsById.set(Number(detail.run.id), detail.run);
       ebRenderRunHeader(detail);
       renderBatchExtractSucceededTable();
@@ -1231,6 +1401,39 @@
       })();
       return;
     }
+    const quotaEl = e.target.closest('[data-eb-check-quota]');
+    if (quotaEl) {
+      const accId = Number(quotaEl.dataset.ebCheckQuota);
+      if (!accId) return;
+      quotaEl.disabled = true;
+      quotaEl.textContent = '查限额中…';
+      (async () => {
+        try {
+          await api('/api/accounts/check-quota', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ account_id: accId, trigger: 'batch_extract_single' }),
+          });
+          const items = ebCurrentDetail?.succeeded || [];
+          items.forEach(it => {
+            if (Number(it.account_id) === accId) {
+              it.quota_check_status = 'queued';
+              delete it.quota_check_error;
+            }
+          });
+          ebQuotaHadActive = true;
+          renderBatchExtractSucceededTable();
+          ebFlashNotice(`账号 #${accId} 已加入查限额队列`);
+          void window.pollBatchExtractQuotaStatuses();
+        } catch (err) {
+          ebFlashNotice('查限额失败：' + err.message);
+          quotaEl.disabled = false;
+          quotaEl.textContent = '查限额';
+          void window.pollBatchExtractQuotaStatuses();
+        }
+      })();
+      return;
+    }
     const qrEl = e.target.closest('[data-eb-qr]');
     if (qrEl) {
       const url = qrEl.dataset.ebQr || '';
@@ -1269,10 +1472,12 @@
   void ebPollStatusQuietly();
   setInterval(() => {
     if (document.hidden) return;
-    const viewingRunning = document.getElementById('extractBatchProgressDialog')?.open
-      && ['queued', 'running'].includes(ebCurrentDetail?.run?.status);
+    const dlgOpen = document.getElementById('extractBatchProgressDialog')?.open;
+    const viewingRunning = dlgOpen && ['queued', 'running'].includes(ebCurrentDetail?.run?.status);
     if (viewingRunning || ebActiveRun) {
       void ebPollStatusQuietly();
+    } else if (dlgOpen && (ebHasActiveQuotaChecks() || ebQuotaHadActive)) {
+      void window.pollBatchExtractQuotaStatuses();
     }
   }, 2500);
 })();

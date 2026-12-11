@@ -6,7 +6,7 @@ import json
 from datetime import datetime
 from flask import Response, jsonify, request
 
-from core import batch_extract_link_service, db, lumen_flow_client
+from core import batch_extract_link_service, db, lumen_flow_client, quota_check_service
 
 
 def _format_login_credentials(acc: dict) -> str:
@@ -150,6 +150,15 @@ def register_routes(app) -> None:
         )
         if detail is None:
             return jsonify({"ok": False, "error": "一键提链任务不存在"}), 404
+        succeeded = detail.get("succeeded") or []
+        if succeeded:
+            snapshots = quota_check_service.get_accounts_quota_snapshot(
+                [int(it["account_id"]) for it in succeeded if it.get("account_id")]
+            )
+            for it in succeeded:
+                snap = snapshots.get(int(it.get("account_id") or 0))
+                if snap:
+                    it.update(snap)
         return jsonify({"ok": True, **detail})
 
     @app.post("/api/accounts/extract-link-batch/<int:run_id>/stop")
