@@ -467,9 +467,14 @@ EDITABLE_FIELDS = [
         "key": "EMAIL_DOMAIN", "file": "email.py", "type": "str", "group": "邮箱 / OTP",
         "label": "转发域名(cloudflare_domain)", "help": "仅 cloudflare_domain 使用：Email Routing 的域名，如 mydomain.com；与 EMAIL_SOURCE=cloudflare 无关",
     },
-    # ---- iCloud 邮箱（config/icloud.py；转发到 QQ 邮箱，复用下方 QQ 收码配置）----
+    # ---- iCloud 邮箱（config/icloud.py；支持转发到 QQ IMAP 或 CloudMail 收码）----
     {"key": "ICLOUD_EMAILS", "file": "icloud.py", "type": "list_str_multiline", "group": "邮箱 / OTP",
-     "label": "iCloud 母邮箱(每行一个)", "help": "EMAIL_SOURCE=icloud 时使用；需转发到下方 QQ 邮箱", "storage": "env"},
+     "label": "iCloud 母邮箱(每行一个)", "help": "EMAIL_SOURCE=icloud 时使用；需转发到下方所选收码通道（QQ 邮箱或 CloudMail）", "storage": "env"},
+    {"key": "ICLOUD_INBOX_BACKEND", "file": "icloud.py", "type": "str", "group": "邮箱 / OTP",
+     "label": "iCloud 收码通道", "help": "qq=转发到 QQ 邮箱并走 IMAP 收码；cloudmail=转发到自建 CloudMail 域名邮箱并复用下方 CloudMail API 收码",
+     "choices": [{"value": "qq", "label": "QQ 邮箱 IMAP（默认）"}, {"value": "cloudmail", "label": "CloudMail API（推荐）"}], "storage": "env"},
+    {"key": "ICLOUD_CLOUDMAIL_TO_PATTERN", "file": "icloud.py", "type": "str", "group": "邮箱 / OTP",
+     "label": "iCloud CloudMail 收件过滤", "help": "iCloud 收码通道选 cloudmail 时使用，传给 toEmail（支持 SQL LIKE），例如 icloud-%@zhiaojiyun.com；多个用逗号分隔，留空查全部收件", "storage": "env"},
     {"key": "ICLOUD_MODE", "file": "icloud.py", "type": "str", "group": "邮箱 / OTP",
      "label": "iCloud 使用模式", "help": "plus=循环追加随机后缀（不限次数）；split_once=每个母邮箱用两次（裸邮箱 1 次 + 唯一固定 +随机后缀 1 次），失败未落库回收沿用同后缀，注册成功永久标记 used，耗尽时报错（兼容旧值 direct / plus_once）",
      "choices": [{"value": "plus", "label": "循环 + 随机后缀"}, {"value": "split_once", "label": "每个邮箱用两次（原邮箱 + 固定分裂一次）"}]},
@@ -1166,6 +1171,9 @@ def get_config() -> list[dict]:
         if key == "ICLOUD_MODE":
             from config.icloud import normalize_icloud_mode
             value = normalize_icloud_mode(value)
+        elif key == "ICLOUD_INBOX_BACKEND":
+            from config.icloud import normalize_icloud_inbox_backend
+            value = normalize_icloud_inbox_backend(value)
         item = dict(field)
         from core.protocol_profiles import PROFILE_FIELDS, profile_choices
         if key in PROFILE_FIELDS:
@@ -1348,6 +1356,9 @@ def update_config(updates: dict) -> dict:
         if key == "ICLOUD_MODE":
             from config.icloud import normalize_icloud_mode
             value = normalize_icloud_mode(value)
+        elif key == "ICLOUD_INBOX_BACKEND":
+            from config.icloud import normalize_icloud_inbox_backend
+            value = normalize_icloud_inbox_backend(value)
         if choices:
             allowed = {str(item.get("value")) for item in choices}
             if str(value) not in allowed:

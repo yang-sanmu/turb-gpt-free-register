@@ -384,6 +384,18 @@ def fetch_latest_otp(
     poll_interval: int | None = None,
     settle_seconds: int | None = None,
 ) -> str:
+    backend = cfg.normalize_icloud_inbox_backend(getattr(cfg, "ICLOUD_INBOX_BACKEND", "qq"))
+    if backend == "cloudmail":
+        from core.icloud_cloudmail_ext import fetch_latest_otp as _fetch_via_cloudmail
+        return _fetch_via_cloudmail(
+            email,
+            after_ts=after_ts,
+            max_wait=max_wait,
+            poll_interval=poll_interval,
+            settle_seconds=settle_seconds,
+        )
+    if backend != "qq":
+        raise ICloudMailError(f"ICLOUD_INBOX_BACKEND={backend!r} 无效，可选 qq / cloudmail")
     after_ts = float(after_ts or time.time())
     if max_wait is None:
         max_wait = max(int(_email_cfg.OTP_MAX_WAIT), int(getattr(cfg, "ICLOUD_OTP_MAX_WAIT", 0) or 0))

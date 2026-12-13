@@ -1,0 +1,219 @@
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+from config import email as email_cfg
+from config import env_loader
+from config import icloud as icloud_cfg
+from core import cloudmail_client
+from core import icloud_cloudmail_ext as ext
+from core import icloud_mail_client as icloud_client
+from webui import config_editor
+
+
+REAL_BARE_HEADERS = (
+    "Received-SPF: pass (spf.icloud.com: domain of "
+    "bounces+20216706-11dc-lattes_swath5g=icloud.com@em7877.tm.openai.com "
+    "designates 159.183.12.231 as permitted sender) receiver=spf.icloud.com; "
+    "envelope-from=bounces+20216706-11dc-lattes_swath5g=icloud.com@em7877.tm.openai.com\n"
+    "Authentication-Results: spf.icloud.com; spf=pass "
+    "smtp.mailfrom=bounces+20216706-11dc-lattes_swath5g=icloud.com@em7877.tm.openai.com\n"
+    "To: Hide My Email <lattes_swath5g@icloud.com>\n"
+    "X-ICLOUD-HME: p=lattes_swath5g@icloud.com; d=; f=icloud-515137599@zhiaojiyun.com; r=to; s=noreply@tm.openai.com"
+)
+
+REAL_PLUS_HEADERS = (
+    "Received-SPF: pass (spf.icloud.com: domain of "
+    "bounces+20216706-199f-lattes_swath5g+wuhek0yem=icloud.com@em7877.tm.openai.com "
+    "designates 134.128.98.111 as permitted sender) receiver=spf.icloud.com; "
+    "envelope-from=bounces+20216706-199f-lattes_swath5g+wuhek0yem=icloud.com@em7877.tm.openai.com\n"
+    "Authentication-Results: spf.icloud.com; spf=pass "
+    "smtp.mailfrom=bounces+20216706-199f-lattes_swath5g+wuhek0yem=icloud.com@em7877.tm.openai.com\n"
+    "To: Hide My Email <lattes_swath5g@icloud.com>\n"
+    "X-ICLOUD-HME: p=lattes_swath5g@icloud.com; d=; f=icloud-515137599@zhiaojiyun.com; s=noreply@tm.openai.com"
+)
+
+
+def _sample_mail(*, email_id: int, code: str, create_time: str, headers: str, to_email: str = "icloud-515137599@zhiaojiyun.com"):
+    return {
+        "emailId": email_id,
+        "sendEmail": "noreply_at_tm_openai_com_tdgcb90c425ga7_c5q85291@icloud.com",
+        "sendName": "OpenAI",
+        "subject": "Your temporary ChatGPT login code",
+        "toEmail": to_email,
+        "toName": "Hide My Email",
+        "recipient": '[{"address":"lattes_swath5g@icloud.com","name":"Hide My Email"}]',
+        "recipientHeaders": headers,
+        "type": 0,
+        "createTime": create_time,
+        "content": f"<p>Your temporary verification code is <b>{code}</b></p>",
+        "text": "",
+        "isDel": 0,
+    }
+
+
+class ICloudCloudMailExtTests(unittest.TestCase):
+    def setUp(self):
+        ext.clear_cache()
+
+    def tearDown(self):
+        ext.clear_cache()
+
+    def test_parse_to_patterns(self):
+        self.assertEqual(ext.parse_to_patterns(""), [None])
+        self.assertEqual(ext.parse_to_patterns(None), [None])
+        self.assertEqual(
+            ext.parse_to_patterns("icloud-%@zhiaojiyun.com, icloud-%@522eeff.tech\nicloud-%@zhiaojiyun.com"),
+            ["icloud-%@zhiaojiyun.com", "icloud-%@522eeff.tech"],
+        )
+
+    def test_distinguishes_real_bare_and_plus_icloud_mails_without_crosstalk(self):
+        mails = [
+            _sample_mail(email_id=10, code="654321", create_time="2026-12-11 06:30:14", headers=REAL_PLUS_HEADERS),
+            _sample_mail(email_id=9, code="123456", create_time="2026-12-11 06:30:08", headers=REAL_BARE_HEADERS),
+        ]
+        after_ts = cloudmail_client._parse_time("2026-12-11 06:30:00")
+
+        with patch.multiple(
+            email_cfg,
+            CLOUDMAIL_API_BASE="https://mail.zhiaojiyun.com",
+            CLOUDMAIL_AUTH_TOKEN="tok-test",
+            OTP_POLL_INTERVAL=1,
+            OTP_SETTLE_SECONDS=0,
+        ), patch.multiple(
+            icloud_cfg,
+            ICLOUD_INBOX_BACKEND="cloudmail",
+            ICLOUD_CLOUDMAIL_TO_PATTERN="icloud-%@zhiaojiyun.com",
+        ), patch.object(cloudmail_client, "_request", return_value=mails) as mock_req:
+            otp_plus = icloud_client.fetch_latest_otp(
+                "lattes_swath5g+wuhek0yem@icloud.com",
+                after_ts=after_ts,
+                max_wait=5,
+                poll_interval=1,
+                settle_seconds=0,
+            )
+            otp_bare = icloud_client.fetch_latest_otp(
+                "lattes_swath5g@icloud.com",
+                after_ts=after_ts,
+                max_wait=5,
+                poll_interval=1,
+                settle_seconds=0,
+            )
+
+        self.assertEqual(otp_plus, "654321")
+        self.assertEqual(otp_bare, "123456")
+        # Both calls ran within cache TTL for the same pattern, so only 1 HTTP request was issued.
+        self.assertEqual(mock_req.call_count, 1)
+        path, body = mock_req.call_args.args
+        self.assertEqual(path, "/api/public/emailList")
+        self.assertEqual(body["toEmail"], "icloud-%@zhiaojiyun.com")
+        self.assertEqual(body["startTime"], "2026-12-11 06:29:00")
+        self.assertEqual(body["type"], 0)
+        self.assertEqual(body["isDel"], 0)
+
+    def test_prefers_newer_email_id_within_same_second_and_ignores_stale_mails(self):
+        mails = [
+            _sample_mail(email_id=12, code="999888", create_time="2026-12-11 06:31:00", headers=REAL_PLUS_HEADERS),
+            _sample_mail(email_id=11, code="111222", create_time="2026-12-11 06:31:00", headers=REAL_PLUS_HEADERS),
+            _sample_mail(email_id=8, code="000111", create_time="2026-12-11 06:20:00", headers=REAL_PLUS_HEADERS),
+        ]
+        after_ts = cloudmail_client._parse_time("2026-12-11 06:30:50")
+
+        with patch.multiple(
+            email_cfg,
+            CLOUDMAIL_API_BASE="https://mail.zhiaojiyun.com",
+            CLOUDMAIL_AUTH_TOKEN="tok-test",
+        ), patch.multiple(
+            icloud_cfg,
+            ICLOUD_INBOX_BACKEND="cloudmail",
+            ICLOUD_CLOUDMAIL_TO_PATTERN="",
+        ), patch.object(cloudmail_client, "_request", return_value=mails) as mock_req:
+            otp = icloud_client.fetch_latest_otp(
+                "lattes_swath5g+wuhek0yem@icloud.com",
+                after_ts=after_ts,
+                max_wait=5,
+                poll_interval=1,
+                settle_seconds=0,
+            )
+
+        self.assertEqual(otp, "999888")
+        # Empty pattern omits toEmail so all received messages are searched.
+        self.assertNotIn("toEmail", mock_req.call_args.args[1])
+        self.assertEqual(mock_req.call_args.args[1]["startTime"], "2026-12-11 06:29:50")
+
+    def test_cached_time_range_must_cover_requested_start(self):
+        with patch.multiple(email_cfg, CLOUDMAIL_API_BASE="https://mail.example.test", CLOUDMAIL_AUTH_TOKEN="test"), \
+                patch.object(cloudmail_client, "_request", side_effect=[[], [{"emailId": 1}], []]) as request:
+            def fetch(start_time):
+                return ext._fetch_mails_for_pattern("icloud-%@example.test", start_time=start_time, cache_ttl=2)
+
+            self.assertEqual(fetch("2026-12-11 06:30:00"), [])
+            self.assertEqual(fetch("2026-12-11 06:29:00"), [{"emailId": 1}])
+            self.assertEqual(fetch("2026-12-11 06:29:01"), [{"emailId": 1}])
+            self.assertEqual(fetch(""), [])
+            self.assertEqual(request.call_count, 3)
+            self.assertNotIn("startTime", request.call_args.args[1])
+
+    def test_single_flight_coalesces_concurrent_requests(self):
+        mails = [_sample_mail(email_id=10, code="654321", create_time="2026-12-11 06:30:14", headers=REAL_PLUS_HEADERS)]
+        calls = 0
+
+        def slow_request(path, body):
+            nonlocal calls
+            calls += 1
+            time.sleep(0.05)
+            return mails
+
+        results = []
+        with patch.multiple(
+            email_cfg,
+            CLOUDMAIL_API_BASE="https://mail.zhiaojiyun.com",
+            CLOUDMAIL_AUTH_TOKEN="tok-test",
+        ), patch.object(cloudmail_client, "_request", side_effect=slow_request):
+            threads = [
+                threading.Thread(
+                    target=lambda: results.append(
+                        ext._fetch_mails_for_pattern("icloud-%@zhiaojiyun.com", size=50, cache_ttl=2.0)
+                    )
+                )
+                for _ in range(5)
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+
+        self.assertEqual(len(results), 5)
+        self.assertEqual(calls, 1)
+
+    def test_invalid_inbox_backend_raises(self):
+        with patch.object(icloud_cfg, "ICLOUD_INBOX_BACKEND", "unknown_backend"):
+            with self.assertRaisesRegex(icloud_client.ICloudMailError, "ICLOUD_INBOX_BACKEND"):
+                icloud_client.fetch_latest_otp("lattes_swath5g@icloud.com", after_ts=1.0, max_wait=2)
+
+    def test_config_editor_exposes_backend_and_pattern(self):
+        backend_field = next(f for f in config_editor.EDITABLE_FIELDS if f["key"] == "ICLOUD_INBOX_BACKEND")
+        pattern_field = next(f for f in config_editor.EDITABLE_FIELDS if f["key"] == "ICLOUD_CLOUDMAIL_TO_PATTERN")
+        self.assertEqual([c["value"] for c in backend_field["choices"]], ["qq", "cloudmail"])
+        self.assertEqual(pattern_field["file"], "icloud.py")
+
+        with patch.object(env_loader, "load_env"), \
+                patch.object(env_loader, "read_env_file", return_value={"ICLOUD_INBOX_BACKEND": "cloud-mail"}):
+            loaded = {item["key"]: item["value"] for item in config_editor.get_config()}
+        self.assertEqual(loaded["ICLOUD_INBOX_BACKEND"], "cloudmail")
+
+        with patch.object(env_loader, "load_env"), \
+                patch.object(env_loader, "read_env_file", return_value={}), \
+                patch.object(env_loader, "write_env_values", return_value=["ICLOUD_INBOX_BACKEND", "ICLOUD_CLOUDMAIL_TO_PATTERN"]) as writer:
+            res = config_editor.update_config({
+                "ICLOUD_INBOX_BACKEND": "cloud_mail",
+                "ICLOUD_CLOUDMAIL_TO_PATTERN": "icloud-%@zhiaojiyun.com",
+            })
+        self.assertEqual(res["updated"], ["ICLOUD_INBOX_BACKEND", "ICLOUD_CLOUDMAIL_TO_PATTERN"])
+        self.assertEqual(writer.call_args.args[0]["ICLOUD_INBOX_BACKEND"], "cloudmail")
+        self.assertEqual(writer.call_args.args[0]["ICLOUD_CLOUDMAIL_TO_PATTERN"], "icloud-%@zhiaojiyun.com")
+
+
+if __name__ == "__main__":
+    unittest.main()

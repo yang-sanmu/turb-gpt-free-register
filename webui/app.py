@@ -2651,8 +2651,8 @@ def create_app(auth_code: str | None = None) -> Flask:
             count = int(data.get("count", 1))
         except (TypeError, ValueError):
             return jsonify({"ok": False, "error": "count 非法"}), 400
-        if count < 1 or count > 1000:
-            return jsonify({"ok": False, "error": "count 需在 1~1000 之间"}), 400
+        if count < 1 or count > 5000:
+            return jsonify({"ok": False, "error": "count 需在 1~5000 之间"}), 400
 
         # workers 控制本次新提交任务使用的线程池；若和上次不同，服务层会为新任务切换到新池。
         try:
@@ -2734,6 +2734,21 @@ def create_app(auth_code: str | None = None) -> Flask:
                     "ok": False,
                     "error": "已选择 cloudmail 邮箱来源，请填写 CloudMail Token（配置 → 邮箱 / OTP）。",
                 }), 400
+        if "icloud" in sources:
+            from config import icloud as _icloud_cfg
+            if _icloud_cfg.normalize_icloud_inbox_backend(getattr(_icloud_cfg, "ICLOUD_INBOX_BACKEND", "qq")) == "cloudmail":
+                api_base = str(getattr(_email_cfg, "CLOUDMAIL_API_BASE", "") or "").strip()
+                token = str(getattr(_email_cfg, "CLOUDMAIL_AUTH_TOKEN", "") or "").strip()
+                if not api_base:
+                    return jsonify({
+                        "ok": False,
+                        "error": "iCloud 收码通道已设为 cloudmail，请填写 CloudMail API 地址（配置 → 邮箱 / OTP）。",
+                    }), 400
+                if not token:
+                    return jsonify({
+                        "ok": False,
+                        "error": "iCloud 收码通道已设为 cloudmail，请填写 CloudMail Token（配置 → 邮箱 / OTP）。",
+                    }), 400
         if "xigua" in sources:
             xigua_key = str(getattr(_email_cfg, "XIGUA_API_KEY", "") or "").strip()
             if not xigua_key:

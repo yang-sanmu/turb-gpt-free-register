@@ -509,6 +509,7 @@ class OtpWaitTests(unittest.TestCase):
         with patch.object(client.time, "time", side_effect=lambda: clock["now"]), \
                 patch.object(client.time, "monotonic", side_effect=lambda: clock["now"]), \
                 patch.object(client.time, "sleep", side_effect=lambda s: clock.update(now=clock["now"] + s)), \
+                patch.object(cfg, "ICLOUD_INBOX_BACKEND", "qq"), \
                 patch.object(client, "_connect_imap", side_effect=OSError("offline")), \
                 patch("config.email.OTP_MAX_WAIT", otp_max_wait), \
                 patch("config.email.OTP_POLL_INTERVAL", 10), \

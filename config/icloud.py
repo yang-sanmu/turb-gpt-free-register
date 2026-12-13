@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""iCloud 邮箱来源（转发到 QQ 邮箱，复用 QQ_EMAIL / QQ_IMAP_PASSWORD 收码）。"""
+"""iCloud 邮箱来源（支持转发到 QQ IMAP 或 CloudMail 自建域名邮箱收码）。"""
 from config.env_loader import apply_env_overrides
 
 # 母邮箱列表，每行一个，例如 foam_grungy8c@icloud.com。
@@ -18,6 +18,13 @@ ICLOUD_PLUS_LENGTH = 7
 # 取 OTP_MAX_WAIT 与本值中较大者。
 ICLOUD_OTP_MAX_WAIT = 180
 
+# iCloud 收码通道：qq = QQ 邮箱 IMAP（默认）；cloudmail = 经 CloudMail API 收取转发邮件。
+ICLOUD_INBOX_BACKEND = "qq"
+
+# ICLOUD_INBOX_BACKEND="cloudmail" 时传给 /api/public/emailList 的 toEmail 通配过滤（SQL LIKE），
+# 例如 "icloud-%@zhiaojiyun.com"；支持逗号或换行分隔多个模式，留空则查全部收件。
+ICLOUD_CLOUDMAIL_TO_PATTERN = ""
+
 
 def normalize_icloud_mode(raw: str | None) -> str:
     """将历史模式 direct / plus_once 兼容归一化为 split_once。"""
@@ -27,9 +34,21 @@ def normalize_icloud_mode(raw: str | None) -> str:
     return mode
 
 
+def normalize_icloud_inbox_backend(raw: str | None) -> str:
+    """规范化 iCloud 收码通道配置。"""
+    backend = (str(raw).strip().lower() if raw is not None else "") or "qq"
+    if backend in ("cloudmail", "cloud_mail", "cloud-mail"):
+        return "cloudmail"
+    if backend in ("qq", "qq_imap", "imap"):
+        return "qq"
+    return backend
+
+
 apply_env_overrides(globals(), {
     "ICLOUD_EMAILS": "list_str_multiline",
     "ICLOUD_MODE": "str",
     "ICLOUD_PLUS_LENGTH": "int",
     "ICLOUD_OTP_MAX_WAIT": "int",
+    "ICLOUD_INBOX_BACKEND": "str",
+    "ICLOUD_CLOUDMAIL_TO_PATTERN": "str",
 })
