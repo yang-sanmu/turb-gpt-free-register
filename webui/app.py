@@ -159,6 +159,9 @@ def _compact_account_for_list(row: dict) -> dict:
         "quota_primary_window_seconds", "quota_primary_used_percent", "quota_primary_reset_at",
         "quota_secondary_window_seconds", "quota_secondary_used_percent", "quota_secondary_reset_at",
         "quota_window_summary",
+        # 独立纯协议设置密码状态。
+        "password_setup_status", "password_setup_ok", "password_setup_error",
+        "password_setup_message", "password_setup_started_at", "password_setup_completed_at",
     )
     for key in optional_keys:
         value = row.get(key)
@@ -367,10 +370,13 @@ def create_app(auth_code: str | None = None) -> Flask:
             recovered_email_changes = db.recover_interrupted_email_changes()
             if recovered_email_changes:
                 logger.warning("已恢复 %s 个因 WebUI 重启中断的邮箱换绑状态", recovered_email_changes)
-            from core import quota_check_service
+            from core import quota_check_service, password_setup_service
             recovered_quota_checks = quota_check_service.recover_interrupted_quota_checks()
             if recovered_quota_checks:
                 logger.warning("已恢复 %s 个因 WebUI 重启中断的查限额状态", recovered_quota_checks)
+            recovered_password_setups = password_setup_service.recover_interrupted_password_setups()
+            if recovered_password_setups:
+                logger.warning("已恢复 %s 个因 WebUI 重启中断的设置密码状态", recovered_password_setups)
 
     # ----------------------------------------------------------
     # 页面
@@ -891,7 +897,7 @@ def create_app(auth_code: str | None = None) -> Flask:
 
     def inspection_request_options(data):
         allowed = {"workers", "archived", "mode", "scope", "account_ids", "filters", "source_inspection_id",
-                   "email_source", "skip_same_domain", "email_domains"}
+                   "email_source", "skip_same_domain", "email_domains", "reset_if_exists"}
         if set(data) - allowed:
             raise ValueError("请求含未知任务参数")
         return data
@@ -1205,6 +1211,8 @@ def create_app(auth_code: str | None = None) -> Flask:
     register_extract_link_routes(app)
     from webui.quota_check_routes import register_routes as register_quota_check_routes
     register_quota_check_routes(app)
+    from webui.password_setup_routes import register_routes as register_password_setup_routes
+    register_password_setup_routes(app)
 
     @app.post("/api/accounts/codex-agent")
     def api_account_codex_agent():

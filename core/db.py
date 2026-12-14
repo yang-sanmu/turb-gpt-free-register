@@ -1916,6 +1916,8 @@ def list_account_plan_check_statuses(
         "quota_primary_window_seconds", "quota_primary_used_percent", "quota_primary_reset_at",
         "quota_secondary_window_seconds", "quota_secondary_used_percent", "quota_secondary_reset_at",
         "quota_window_summary",
+        "password_setup_status", "password_setup_ok", "password_setup_error",
+        "password_setup_message", "password_setup_started_at", "password_setup_completed_at",
     )
     with _LOCK:
         limit = max(1, int(limit))
@@ -1953,6 +1955,7 @@ def list_account_plan_check_statuses(
                     item.pop(expire_key, None)
             item["codex_agent_has_token"] = bool(str(row.get("codex_agent_token") or "").strip())
             item["has_access_token"] = bool(str(row.get("access_token") or "").strip())
+            item["has_password"] = bool(_extract_registration_password(row))
             items.append(item)
         # updated_at 目前只有秒级精度；一次快速查询可能在同一秒内完成
         # queued -> running -> success/failed，导致 revision 不变，前端跳过合并状态，
@@ -1993,6 +1996,10 @@ def list_account_plan_check_statuses(
                     "quota_type_label": row.get("quota_type_label"),
                     "quota_plan_type": row.get("quota_plan_type"),
                     "quota_checked_at": row.get("quota_checked_at"),
+                    "has_password": bool(_extract_registration_password(row)),
+                    "password_setup_status": row.get("password_setup_status"),
+                    "password_setup_ok": row.get("password_setup_ok"),
+                    "password_setup_error": row.get("password_setup_error"),
                 }
                 for row in rows
             ],
@@ -3976,12 +3983,20 @@ def _inspection_selection_ids(conn, *, archived, mode, selection, only_account_i
     status = lambda key: f"lower(trim(COALESCE(json_extract(payload, '$.{key}'), '')))"
     live, plan = status("live_check_status"), status("plan_check_status")
     email_change = status("email_change_status")
+    password_setup = status("password_setup_status")
     where = [f"{live} NOT IN ('deactivated','queued','running')", f"{plan} NOT IN ('queued','running')",
-             f"{email_change} NOT IN ('queued','running')"]
+             f"{email_change} NOT IN ('queued','running')", f"{password_setup} NOT IN ('queued','running')"]
     params = []
     if mode == "email_change" and selection.get("skip_same_domain"):
         where.append("lower(trim(substr(email, instr(email, '@') + 1))) NOT IN (SELECT value FROM json_each(?))")
         params.append(json.dumps(selection["email_domains"]))
+    if mode == "password_setup":
+        extra_expr = "json_extract(payload, '$.extra_json')"
+        safe_extra = f"CASE WHEN json_valid({extra_expr}) THEN {extra_expr} ELSE '{{}}' END"
+        where.append(
+            f"length(trim(COALESCE(NULLIF(CAST(json_extract({safe_extra}, '$.registration_password') AS TEXT), ''), "
+            "CAST(json_extract(payload, '$.registration_password') AS TEXT), ''))) = 0"
+        )
     if mode == "registration_resume":
         extra_expr = "json_extract(payload, '$.extra_json')"
         safe_extra = f"CASE WHEN json_valid({extra_expr}) THEN {extra_expr} ELSE '{{}}' END"
@@ -4024,7 +4039,7 @@ def _inspection_selection_ids(conn, *, archived, mode, selection, only_account_i
                                WHERE rj2.email = accounts.email COLLATE NOCASE
                                  AND json_extract(rj2.payload, '$.job_type') = 'registration_resume'))""")
         else:
-            where.append(f"{email_change if mode == 'email_change' else plan if mode == 'plan' else live} = 'failed'")
+            where.append(f"{password_setup if mode == 'password_setup' else email_change if mode == 'email_change' else plan if mode == 'plan' else live} = 'failed'")
     if scope == "history_failed":
         source_id = selection["source_inspection_id"]
         source = conn.execute("SELECT payload FROM account_inspections WHERE id=?", (source_id,)).fetchone()
@@ -4055,6 +4070,12 @@ def _inspection_selection_ids(conn, *, archived, mode, selection, only_account_i
                 stage_status = "f.status = 'email_change_failed'"
                 success_status, success_value = email_change, "success"
                 checked_key = completed_key = "email_change_completed_at"
+            elif mode == "password_setup":
+                if source.get("mode") != "password_setup":
+                    raise ValueError("来源任务不是设置密码任务")
+                stage_status = "f.status = 'password_setup_failed'"
+                success_status, success_value = password_setup, "success"
+                checked_key = completed_key = "password_setup_completed_at"
             # 失败后账号已换邮箱、被删除或该阶段后来成功，则不重放旧任务。
             where.append(f"""EXISTS (SELECT 1 FROM account_inspection_failures f
                 WHERE f.inspection_id=? AND f.account_id=accounts.id
@@ -4130,6 +4151,8 @@ def create_account_inspection(account_ids: list[int] | None = None, workers: int
                        selection=selection or {}, account_ids=account_ids))
         if mode == "registration_resume":
             run.update(registration_resume_success_count=0, registration_resume_failed_count=0)
+        if mode == "password_setup":
+            run.update(password_setup_success_count=0, password_setup_failed_count=0)
         if selection is not None:
             # ID 清单仅放在不可变快照表，避免每次更新进度重复写入。
             run["selection"] = {k: v for k, v in selection.items() if k != "account_ids"}

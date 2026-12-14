@@ -83,6 +83,27 @@ def _change_email(account: dict, selection: dict, executor: ThreadPoolExecutor) 
     return queued["future"].result()
 
 
+def _setup_password(account: dict, selection: dict, executor: ThreadPoolExecutor) -> dict:
+    from core import password_setup_service
+
+    queued = password_setup_service.enqueue_account_password_setup(
+        account_id=int(account["id"]),
+        trigger="one_click_password_setup",
+        reset_if_exists=bool((selection or {}).get("reset_if_exists")),
+        executor=executor,
+    )
+    if not queued.get("accepted"):
+        if queued.get("skipped"):
+            return {
+                "ok": False,
+                "skipped": True,
+                "already_has_password": bool(queued.get("already_has_password")),
+                "error": queued.get("error") or "账号已跳过",
+            }
+        return {"ok": False, "error": queued.get("error") or "设置密码入队被拒绝"}
+    return queued["future"].result()
+
+
 def _resume_registration(account: dict, executor: ThreadPoolExecutor) -> dict:
     from core import registration_service
 
@@ -141,6 +162,8 @@ def _run(run: dict, live_progress: _LiveInspectionProgress | None = None) -> Non
     run.setdefault("failure_count", 0)
     run.setdefault("email_change_success_count", 0)
     run.setdefault("email_change_failed_count", 0)
+    run.setdefault("password_setup_success_count", 0)
+    run.setdefault("password_setup_failed_count", 0)
     mode = run.get("mode", "inspection")
     pending = iter(account_ids)
     stats_lock = threading.Lock()
@@ -181,9 +204,45 @@ def _run(run: dict, live_progress: _LiveInspectionProgress | None = None) -> Non
             account.get("live_check_status") in {"queued", "running"}
             or account.get("plan_check_status") in {"queued", "running"}
             or account.get("email_change_status") in {"queued", "running"}
+            or account.get("password_setup_status") in {"queued", "running"}
             or not db.inspection_retry_still_eligible(account_id, run)
         ):
             record(skipped_count=1, processed_count=1)
+            return
+        if mode == "password_setup":
+            from core import password_setup_service
+
+            if password_setup_service.account_has_password(account):
+                record(skipped_count=1, processed_count=1)
+                return
+            try:
+                result = _setup_password(account, run.get("selection") or {}, stage_executor)
+            except Exception as exc:
+                logger.exception("批量设置密码异常 account_id=%s", account_id)
+                result = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:1500]}"}
+            if result.get("skipped"):
+                failure_detail = None
+                if result.get("already_has_password"):
+                    failure_detail = dict(
+                        account_id=account_id,
+                        email=account.get("email", ""),
+                        status="password_already_set",
+                        error=result.get("error") or "服务端已存在密码，已安全跳过",
+                    )
+                record(skipped_count=1, processed_count=1, failure=failure_detail)
+                return
+            ok = bool(result.get("ok"))
+            record(
+                checked_count=1,
+                processed_count=1,
+                failure=None if ok else dict(
+                    account_id=account_id,
+                    email=account.get("email", ""),
+                    status="deactivated" if result.get("deactivated") else "password_setup_failed",
+                    error=result.get("error") or "设置密码失败",
+                ),
+                **{"password_setup_success_count" if ok else "password_setup_failed_count": 1},
+            )
             return
         if mode == "registration_resume":
             if str(account.get("access_token") or "").strip() or not db._matches_codex_status_filter(account, "password_registered"):
@@ -360,7 +419,7 @@ def list_inspections(limit: int = 50, offset: int = 0) -> dict:
             _recover_orphaned_inspections()
         result = db.list_account_inspections(limit=limit, offset=offset)
         active = result["active"]
-        if active and active.get("mode") in ("live", "registration_resume"):
+        if active and active.get("mode") in ("live", "registration_resume", "password_setup"):
             with _CLAIM_LOCK:
                 progress = _LIVE_PROGRESS.get(active["id"])
                 if progress is not None:
@@ -377,10 +436,11 @@ def list_inspections(limit: int = 50, offset: int = 0) -> dict:
 
 def _validate_selection(*, workers=DEFAULT_WORKERS, archived="0", mode="inspection", scope="all",
                         account_ids=None, filters=None, source_inspection_id=None,
-                        email_source=None, skip_same_domain=False, email_domains=None):
+                        email_source=None, skip_same_domain=False, email_domains=None,
+                        reset_if_exists=False):
     workers = validate_workers(workers)
-    if not isinstance(mode, str) or mode not in ("inspection", "plan", "live", "email_change", "registration_resume"):
-        raise ValueError("任务类型必须为 inspection（巡检）、plan（查套餐）、live（查活刷新 AT）、email_change（换绑邮箱）或 registration_resume（继续注册）")
+    if not isinstance(mode, str) or mode not in ("inspection", "plan", "live", "email_change", "registration_resume", "password_setup"):
+        raise ValueError("任务类型必须为 inspection（巡检）、plan（查套餐）、live（查活刷新 AT）、email_change（换绑邮箱）、registration_resume（继续注册）或 password_setup（设置密码）")
     if type(archived) is bool:
         archived = "only" if archived else "0"
     if not isinstance(archived, str) or archived not in ("0", "only", "all"):
@@ -395,6 +455,12 @@ def _validate_selection(*, workers=DEFAULT_WORKERS, archived="0", mode="inspecti
         selection.update(validate_options(email_source, skip_same_domain, email_domains))
     elif email_source is not None or skip_same_domain is not False or email_domains is not None:
         raise ValueError("只有换绑邮箱任务可以指定邮箱来源和跳过域名")
+    if type(reset_if_exists) is not bool:
+        raise ValueError("reset_if_exists 必须为布尔值")
+    if mode == "password_setup":
+        selection["reset_if_exists"] = reset_if_exists
+    elif reset_if_exists is not False:
+        raise ValueError("只有设置密码任务可以指定若存在密码则重设密码")
     if scope == "selected":
         if not isinstance(account_ids, list) or not account_ids or len(account_ids) > 10000 or any(
             type(i) is not int or not 0 < i <= 2**63 - 1 for i in account_ids
@@ -428,11 +494,13 @@ def preview_inspection(**options):
 
 def start_inspection(workers: int = DEFAULT_WORKERS, archived: str | bool = "0", mode: str = "inspection", *,
                      scope="all", account_ids=None, filters=None, source_inspection_id=None,
-                     email_source=None, skip_same_domain=False, email_domains=None) -> tuple[dict, bool]:
+                     email_source=None, skip_same_domain=False, email_domains=None,
+                     reset_if_exists=False) -> tuple[dict, bool]:
     workers, archived, mode, selection = _validate_selection(
         workers=workers, archived=archived, mode=mode, scope=scope, account_ids=account_ids,
         filters=filters, source_inspection_id=source_inspection_id,
-        email_source=email_source, skip_same_domain=skip_same_domain, email_domains=email_domains)
+        email_source=email_source, skip_same_domain=skip_same_domain, email_domains=email_domains,
+        reset_if_exists=reset_if_exists)
     lease = acquire_inspection_lease()
     if lease is None:
         active = db.list_account_inspections()["active"]
@@ -442,7 +510,7 @@ def start_inspection(workers: int = DEFAULT_WORKERS, archived: str | bool = "0",
         _recover_orphaned_inspections()
         run, created = db.create_account_inspection(workers=workers, archived=archived, mode=mode, selection=selection)
         if created:
-            live_progress = _LiveInspectionProgress() if mode in ("live", "registration_resume") else None
+            live_progress = _LiveInspectionProgress() if mode in ("live", "registration_resume", "password_setup") else None
             if live_progress is not None:
                 with _CLAIM_LOCK:
                     _LIVE_PROGRESS[run["id"]] = live_progress

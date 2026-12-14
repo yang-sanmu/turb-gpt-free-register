@@ -198,8 +198,8 @@
       width: 100%; max-width: 100%; min-width: 0;
       max-height: 320px; overflow: auto; line-height: 1.5;
     }
-    #logPanel, #retryLogPanel, #liveLogPanel, #totpLogPanel, #emailChangeLogPanel, #qrPanel { min-width: 0; max-width: 100%; overflow-x: hidden; }
-    #logPanel:not(.hidden), #retryLogPanel:not(.hidden), #liveLogPanel:not(.hidden), #totpLogPanel:not(.hidden), #emailChangeLogPanel:not(.hidden), #qrPanel:not(.hidden) {
+    #logPanel, #retryLogPanel, #liveLogPanel, #totpLogPanel, #emailChangeLogPanel, #passwordSetupLogPanel, #qrPanel { min-width: 0; max-width: 100%; overflow-x: hidden; }
+    #logPanel:not(.hidden), #retryLogPanel:not(.hidden), #liveLogPanel:not(.hidden), #totpLogPanel:not(.hidden), #emailChangeLogPanel:not(.hidden), #passwordSetupLogPanel:not(.hidden), #qrPanel:not(.hidden) {
       position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
       z-index: 1000; display: block; width: min(1100px, calc(100vw - 48px));
       max-height: min(760px, calc(100vh - 48px)); overflow: hidden;
@@ -207,9 +207,9 @@
       background: var(--surface); box-shadow: 0 0 0 9999px rgba(15,23,42,.45), 0 24px 70px rgba(15,23,42,.34);
     }
     #qrPanel:not(.hidden) { width: min(520px, calc(100vw - 48px)); text-align: center; }
-    #logPanel h3, #retryLogPanel h3, #liveLogPanel h3, #totpLogPanel h3, #emailChangeLogPanel h3, #qrPanel h3 { display:flex; align-items:center; gap:10px; margin-bottom:10px; }
-    #logPanel h3 .btn, #retryLogPanel h3 .btn, #liveLogPanel h3 .btn, #totpLogPanel h3 .btn, #emailChangeLogPanel h3 .btn, #qrPanel h3 .btn { margin-left:auto; float:none !important; }
-    #logPanel .log, #retryLogPanel .log, #liveLogPanel .log, #totpLogPanel .log, #emailChangeLogPanel .log { max-height: calc(min(760px, calc(100vh - 48px)) - 74px); margin-top:0; }
+    #logPanel h3, #retryLogPanel h3, #liveLogPanel h3, #totpLogPanel h3, #emailChangeLogPanel h3, #passwordSetupLogPanel h3, #qrPanel h3 { display:flex; align-items:center; gap:10px; margin-bottom:10px; }
+    #logPanel h3 .btn, #retryLogPanel h3 .btn, #liveLogPanel h3 .btn, #totpLogPanel h3 .btn, #emailChangeLogPanel h3 .btn, #passwordSetupLogPanel h3 .btn, #qrPanel h3 .btn { margin-left:auto; float:none !important; }
+    #logPanel .log, #retryLogPanel .log, #liveLogPanel .log, #totpLogPanel .log, #emailChangeLogPanel .log, #passwordSetupLogPanel .log { max-height: calc(min(760px, calc(100vh - 48px)) - 74px); margin-top:0; }
     #qrPanel img { display:block; max-width:min(360px, calc(100vw - 96px)); max-height:420px; margin:12px auto; border:1px solid var(--line); border-radius:10px; background:#fff; }
     #qrPanel .qr-link { display:block; word-break:break-all; white-space:normal; font-size:12px; color:var(--muted); margin-top:8px; }
     .hidden { display: none !important; }
@@ -1584,7 +1584,7 @@
     .outlook-panel-v2 .jobs-v2-pager { border-top: 1px solid #ebeef5; }
 
     /* ---- 邮箱池导入弹窗 ---- */
-    #outlookImportModal:not(.hidden), #emailChangeModalV2:not(.hidden) {
+    #outlookImportModal:not(.hidden), #emailChangeModalV2:not(.hidden), #passwordSetupModalV2:not(.hidden) {
       position: fixed; inset: 0; z-index: 1200;
       display: flex; align-items: center; justify-content: center;
       padding: 24px; box-sizing: border-box;
@@ -2303,6 +2303,7 @@
 <button type="button" class="jobs-tb-btn" id="btnCheckAllLive" onclick="startAccountInspection('live')" title="无需勾选，查活当前归档范围内全部账号并刷新 AT">一键查活刷新 AT</button>
 <button type="button" class="jobs-tb-btn" id="btnChangeAllEmails" onclick="startAccountInspection('email_change')" title="批量换绑邮箱，查看进度并重试失败账号">一键换绑邮箱</button>
 <button type="button" class="jobs-tb-btn" id="btnResumeAllRegistration" onclick="startAccountInspection('registration_resume')" title="仅针对无 Token 的待完成账号一键继续注册，可查看进度并重试失败项">一键继续注册</button>
+<button type="button" class="jobs-tb-btn" id="btnSetupAllPasswords" onclick="startAccountInspection('password_setup')" title="仅针对无密码账号一键纯协议设置密码，可查看进度、停止排队并重试失败项">一键设密码</button>
 <button type="button" class="jobs-tb-btn" onclick="openInspectionHistory()">任务进度 / 历史</button>
           <button type="button" class="jobs-tb-btn jobs-tb-btn--primary" id="btnCheckSelectedLiveV2" onclick="checkSelectedLive()" title="重新登录选中账号；成功且未封号则标记正常，并刷新最新 AT/accessToken">查活</button>
           <button type="button" class="jobs-tb-btn jobs-tb-btn--primary" id="btnCheckSelectedPlansV2" disabled title="查询选中账号当前套餐；free 账号会检查 Plus 试用资格">查套餐</button>
@@ -2321,6 +2322,7 @@
           <button type="button" class="jobs-tb-btn jobs-tb-btn--primary" id="btnResumeSelectedRegistrationV2" disabled title="使用原邮箱和已保存密码批量继续注册，非待注册账号自动跳过">批量继续注册</button>
           <label title="批量继续注册的并发线程数（1-16）">续注册线程 <input id="registrationResumeWorkersV2" type="number" min="1" max="16" step="1" value="1" style="width:60px;"></label>
           <button type="button" class="jobs-tb-btn jobs-tb-btn--primary" id="btnSetupSelectedTotpV2" disabled title="给选中的账号批量开启 2FA，并在完成后写回 TOTP 密钥">批量开2FA</button>
+          <button type="button" class="jobs-tb-btn jobs-tb-btn--primary" id="btnSetupSelectedPasswordsV2" disabled title="为选中的无密码账号批量纯协议设置密码，已有密码账号自动跳过">批量设密码</button>
           <button type="button" class="jobs-tb-btn jobs-tb-btn--primary" id="btnChangeSelectedEmailsV2" disabled title="为选中的账号从指定邮箱来源领取新邮箱并换绑">批量换邮箱</button>
           <button type="button" class="jobs-tb-btn jobs-tb-btn--good" id="btnNoteSelectedAccountsV2" disabled title="给选中的账号统一设置备注，留空可清空备注">备注</button>
           <button type="button" class="jobs-tb-btn jobs-tb-btn--good" id="btnCopySelectedLinesV2" disabled title="复制选中账号的完整整行，每个账号一行">复制行</button>
@@ -2391,6 +2393,12 @@
         <button class="btn" id="btnCloseEmailChangeLog" style="float:right;min-height:28px;">关闭</button>
       </h3>
       <div class="log" id="emailChangeLogContent">加载中…</div>
+    </div>
+    <div class="body hidden" id="passwordSetupLogPanel">
+      <h3>设密日志：<span id="passwordSetupLogAccount" style="font-size:13px;font-weight:400;color:var(--muted);"></span>
+        <button class="btn" id="btnClosePasswordSetupLog" style="float:right;min-height:28px;">关闭</button>
+      </h3>
+      <div class="log" id="passwordSetupLogContent">加载中…</div>
     </div>
   </div>
 
@@ -2637,6 +2645,18 @@
       <div class="banner warn">换绑成功后当前 access_token 会失效并被清空，系统会立即使用新邮箱自动查活并刷新 AT。原邮箱会保留在账号记录中。</div>
     </div>
     <div class="outlook-import-foot"><button type="button" class="jobs-tb-btn" id="btnCancelEmailChangeV2">取消</button><button type="button" class="jobs-tb-btn jobs-tb-btn--primary" id="btnSubmitEmailChangeV2">开始换绑</button></div>
+  </div>
+</div>
+<div id="passwordSetupModalV2" class="hidden" role="dialog" aria-modal="true" aria-labelledby="passwordSetupTitleV2">
+  <div class="outlook-import-dialog" role="document" style="max-width:480px;">
+    <div class="outlook-import-head"><div class="outlook-import-head-main"><h3 id="passwordSetupTitleV2">设置密码</h3><p id="passwordSetupHintV2">仅针对库里无密码记录的账号，自动收取邮箱验证码并按默认强密码规则写回账号信息。</p></div><button type="button" class="outlook-import-close" id="btnClosePasswordSetupV2" aria-label="关闭设置密码弹窗">×</button></div>
+    <div class="outlook-import-body">
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:#303133;cursor:pointer;">
+        <input id="passwordSetupResetIfExistsV2" type="checkbox" style="width:auto;margin:0;">若存在密码则重设密码
+      </label>
+      <div class="outlook-import-hint">仍保持仅针对库里无密码记录的账号；勾选后，若 OpenAI 服务端已存在密码，不再跳过，改为自动重设新密码并写入账号库。</div>
+    </div>
+    <div class="outlook-import-foot"><button type="button" class="jobs-tb-btn" id="btnCancelPasswordSetupV2">取消</button><button type="button" class="jobs-tb-btn jobs-tb-btn--primary" id="btnSubmitPasswordSetupV2">开始设置密码</button></div>
   </div>
 </div>
 <div class="body hidden" id="logPanel">
@@ -3125,9 +3145,11 @@ function updateModalScrollLock() {
     || !$('#liveLogPanel').classList.contains('hidden')
     || !$('#totpLogPanel').classList.contains('hidden')
     || !$('#emailChangeLogPanel').classList.contains('hidden')
+    || !$('#passwordSetupLogPanel').classList.contains('hidden')
     || !$('#qrPanel').classList.contains('hidden')
     || !$('#outlookImportModal').classList.contains('hidden')
-    || !$('#emailChangeModalV2').classList.contains('hidden');
+    || !$('#emailChangeModalV2').classList.contains('hidden')
+    || !$('#passwordSetupModalV2').classList.contains('hidden');
   const locked = document.body.classList.contains('modal-open');
   if (opened && !locked) {
     modalScrollY = window.scrollY || document.documentElement.scrollTop || 0;
@@ -3399,7 +3421,10 @@ async function loadAccounts() {
 }
 let quotaFastPollTimer = null;
 function scheduleQuotaFastPollIfNeeded(list = ACCOUNTS) {
-  const hasActive = (list || []).some(item => ['queued', 'running'].includes(item?.quota_check_status));
+  const hasActive = (list || []).some(item =>
+    ['queued', 'running'].includes(item?.quota_check_status)
+    || ['queued', 'running'].includes(item?.password_setup_status)
+  );
   if (hasActive && !quotaFastPollTimer) {
     quotaFastPollTimer = setTimeout(() => {
       quotaFastPollTimer = null;
@@ -3445,10 +3470,14 @@ async function pollAccountPlanStatuses() {
         const isAgenting = ['queued', 'running'].includes(item.codex_agent_status);
         const wasQuotaChecking = ['queued', 'running'].includes(account?.quota_check_status);
         const isQuotaChecking = ['queued', 'running'].includes(item.quota_check_status);
+        const wasPasswordSetting = ['queued', 'running'].includes(account?.password_setup_status);
+        const isPasswordSetting = ['queued', 'running'].includes(item.password_setup_status);
         if (wasChecking && !isChecking) needsFullReload = true;
         if (wasExtracting && !isExtracting) needsFullReload = true;
         if (wasAgenting && !isAgenting) needsFullReload = true;
         if (wasQuotaChecking && !isQuotaChecking) needsFullReload = true;
+        if (wasPasswordSetting && !isPasswordSetting) needsFullReload = true;
+        if (!account?.password && item.has_password) needsFullReload = true;
         Object.assign(account, item);
       });
       planStatusRevision = snapshot.revision || '';
@@ -3482,6 +3511,30 @@ function _codexCellV2(r) {
   if (s === 'skipped') return `<span class="acc-v2-codex is-skip"${titleAttr}>已跳过</span>`;
   if (s === 'deactivated') return `<span class="acc-v2-codex is-fail" title="授权记录显示账号异常，建议通过查活确认账号状态">失败</span>`;
   return `<span class="acc-v2-muted">-</span>`;
+}
+function _passwordCellV2(r) {
+  if (r.password) {
+    return `<span class="mono" title="${esc(r.password)}">${esc(short(r.password, 18))}</span>`;
+  }
+  const status = r.password_setup_status || '';
+  const titleText = r.password_setup_error || r.password_setup_message || '';
+  const titleAttr = titleText ? ` title="${esc(titleText)}"` : '';
+  if (['queued', 'running'].includes(status)) {
+    const label = status === 'queued' ? '排队中' : '设密中';
+    return `<div class="agent-token-cell"><span class="pill status-running"${titleAttr}>${label}</span></div>`;
+  }
+  if (String(r.live_check_status || '').toLowerCase() === 'deactivated') {
+    return '<span class="acc-v2-muted">-</span>';
+  }
+  const btnTitle = titleText
+    ? ` title="${esc(titleText)}"`
+    : ' title="纯协议为该无密码账号设置强密码并写回账号信息"';
+  const failHint = status === 'failed'
+    ? `<span class="acc-v2-sub" style="color:#f56c6c" title="${esc(titleText || '设置密码失败')}">失败</span>`
+    : (status === 'skipped' && titleText
+      ? `<span class="acc-v2-sub" style="color:#909399" title="${esc(titleText)}">已跳过</span>`
+      : '');
+  return `<div class="agent-token-cell"><button type="button" class="acc-v2-twofa-btn" data-account-password-setup="${esc(r.id)}"${btnTitle}>设密码</button>${failHint}</div>`;
 }
 function _totpCellV2(r) {
   const enabled = !!r.totp_enabled;
@@ -3794,6 +3847,7 @@ function _accountsV2MoreMenu(r) {
     `<button type="button" onclick="checkSelectedLive([Number('${esc(r.id)}')], this); return false;" title="重新登录该账号，成功则刷新最新 AT/accessToken">查活刷新AT</button>`,
     `<button type="button" data-account-live-log="${esc(r.email)}" title="查看该账号最近一次查活日志">查活日志</button>`,
     `<button type="button" data-account-totp-log="${esc(r.email)}" title="查看该账号最近一次 2FA 设置日志">2FA日志</button>`,
+    `<button type="button" data-account-password-setup-log="${esc(r.id)}" title="查看该账号最近一次设置密码日志">设密日志</button>`,
     _planAction(r),
     _quotaAction(r),
     _extractLinkAction(r),
@@ -3841,7 +3895,7 @@ function renderAccounts() {
       </td>
       <td class="col-source">${esc(r.email_source || '-')}</td>
       <td class="col-token">${_tokenCellV2(r)}</td>
-      <td class="col-password">${r.password ? `<span class="mono" title="${esc(r.password)}">${esc(short(r.password, 18))}</span>` : '<span class="acc-v2-muted">-</span>'}</td>
+      <td class="col-password">${_passwordCellV2(r)}</td>
       <td class="col-plan">${_planCell(r)}${_quotaCell(r)}<div class="acc-v2-sub">${_extractLinkCell(r)}</div></td>
       <td class="col-note" title="${esc(r.note || '')}">${r.note ? esc(short(r.note, 80)) : '<span class="acc-v2-muted">-</span>'}</td>
       <td class="col-small">${_totpCellV2(r)}</td>
@@ -3876,7 +3930,7 @@ function updateAccountSelectionUi(pageRows = null) {
   const v2Ids = [
     'btnCheckSelectedPlansV2', 'btnCheckSelectedQuotasV2', 'btnExtractSelectedLinksV2',
     'btnRetrySelectedCodexV2', 'btnDownloadSelectedCpaV2', 'btnStopSelectedCodexV2',
-    'btnResumeSelectedRegistrationV2', 'btnSetupSelectedTotpV2', 'btnChangeSelectedEmailsV2', 'btnNoteSelectedAccountsV2', 'btnCopySelectedLinesV2', 'btnCopySelectedTokensV2', 'btnCopySelectedEmailsV2',
+    'btnResumeSelectedRegistrationV2', 'btnSetupSelectedTotpV2', 'btnSetupSelectedPasswordsV2', 'btnChangeSelectedEmailsV2', 'btnNoteSelectedAccountsV2', 'btnCopySelectedLinesV2', 'btnCopySelectedTokensV2', 'btnCopySelectedEmailsV2',
     'btnDownloadSelectedTxtV2', 'btnDownloadSelectedFullExportV2', 'btnCopySelectedFullExportV2', 'btnCopySelectedLoginCredentialsV2', 'btnArchiveSelectedAccountsV2', 'btnDeleteSelectedAccountsV2',
   ];
   v2Ids.forEach(id => {
@@ -4026,6 +4080,40 @@ function closeEmailChangeLog() {
 }
 $('#btnCloseEmailChangeLog').addEventListener('click', closeEmailChangeLog);
 
+let passwordSetupLogAccountId = null, passwordSetupLogTimer = null;
+function openPasswordSetupLog(accountId) {
+  passwordSetupLogAccountId = Number(accountId);
+  $('#passwordSetupLogAccount').textContent = `账号 #${passwordSetupLogAccountId}`;
+  $('#passwordSetupLogPanel').classList.remove('hidden');
+  $('#passwordSetupLogContent').textContent = '加载中…';
+  updateModalScrollLock();
+  pollPasswordSetupLog();
+  clearInterval(passwordSetupLogTimer);
+  passwordSetupLogTimer = setInterval(pollPasswordSetupLog, 3000);
+}
+async function pollPasswordSetupLog() {
+  const targetId = passwordSetupLogAccountId;
+  if (!targetId) return;
+  try {
+    const r = await api(`/api/accounts/${encodeURIComponent(targetId)}/password-setup-log`);
+    if (targetId !== passwordSetupLogAccountId) return;
+    const content = $('#passwordSetupLogContent');
+    const atBottom = content.scrollTop + content.clientHeight >= content.scrollHeight - 30;
+    content.textContent = r.log || '(暂无设密日志)';
+    $('#passwordSetupLogAccount').textContent = `账号 #${targetId}${r.email ? ' · ' + r.email : ''}`;
+    if (atBottom) content.scrollTop = content.scrollHeight;
+    if (!r.running) clearInterval(passwordSetupLogTimer);
+  } catch(e) {}
+}
+function closePasswordSetupLog() {
+  $('#passwordSetupLogPanel').classList.add('hidden');
+  updateModalScrollLock();
+  clearInterval(passwordSetupLogTimer);
+  passwordSetupLogTimer = null;
+  passwordSetupLogAccountId = null;
+}
+$('#btnClosePasswordSetupLog').addEventListener('click', closePasswordSetupLog);
+
 // 账号操作按钮（事件委托）
 async function onAccountsBodyClick(e) {
   const moreToggle = e.target.closest('[data-acc-more-toggle]');
@@ -4158,6 +4246,18 @@ async function onAccountsBodyClick(e) {
   const totpBtn = e.target.closest('[data-account-totp-setup]');
   if (totpBtn) {
     await setupAccountTotp(Number(totpBtn.dataset.accountTotpSetup), totpBtn);
+    return;
+  }
+
+  const pwdBtn = e.target.closest('[data-account-password-setup]');
+  if (pwdBtn) {
+    await setupAccountPassword(Number(pwdBtn.dataset.accountPasswordSetup), pwdBtn);
+    return;
+  }
+
+  const pwdLogBtn = e.target.closest('[data-account-password-setup-log]');
+  if (pwdLogBtn) {
+    openPasswordSetupLog(Number(pwdLogBtn.dataset.accountPasswordSetupLog));
     return;
   }
 
@@ -4550,6 +4650,109 @@ async function setupSelectedTotp() {
     btn.textContent = oldText;
     updateAccountSelectionUi();
   }
+}
+
+let PASSWORD_SETUP_MODAL_STATE = { mode: 'single', ids: [], triggerBtn: null };
+let PASSWORD_SETUP_MODAL_SUBMITTING = false;
+
+function openPasswordSetupModal(ids, { mode = 'single', triggerBtn = null } = {}) {
+  if (PASSWORD_SETUP_MODAL_SUBMITTING) return;
+  const normalized = (ids || []).map(Number).filter(n => Number.isSafeInteger(n) && n > 0);
+  if (!normalized.length) { showToast('请先选择账号'); return; }
+  PASSWORD_SETUP_MODAL_STATE = { mode, ids: normalized, triggerBtn };
+  const isSingle = mode === 'single' && normalized.length === 1;
+  const acc = isSingle ? ACCOUNTS.find(a => Number(a.id) === normalized[0]) : null;
+  const email = acc?.email || `#${normalized[0]}`;
+  $('#passwordSetupTitleV2').textContent = isSingle ? '设置密码' : '批量设置密码';
+  $('#passwordSetupHintV2').textContent = isSingle
+    ? `将为无密码账号 ${email} 纯协议设置密码，自动收取邮箱验证码并按默认强密码规则写回账号信息。`
+    : `已勾选 ${normalized.length} 个账号。仅针对库里无密码记录的账号执行；库里已有密码、已废或进行中的账号会自动跳过。`;
+  $('#btnSubmitPasswordSetupV2').textContent = isSingle ? '开始设置密码' : '开始批量设密';
+  $('#passwordSetupResetIfExistsV2').checked = false;
+  $('#passwordSetupModalV2').classList.remove('hidden');
+  updateModalScrollLock();
+}
+
+function closePasswordSetupModal({ force = false } = {}) {
+  if (PASSWORD_SETUP_MODAL_SUBMITTING && !force) return;
+  const modal = $('#passwordSetupModalV2');
+  if (!modal) return;
+  modal.classList.add('hidden');
+  PASSWORD_SETUP_MODAL_STATE = { mode: 'single', ids: [], triggerBtn: null };
+  updateModalScrollLock();
+}
+
+async function submitPasswordSetupModal() {
+  if (PASSWORD_SETUP_MODAL_SUBMITTING) return;
+  const { mode, ids, triggerBtn } = PASSWORD_SETUP_MODAL_STATE;
+  if (!ids.length) return;
+  PASSWORD_SETUP_MODAL_SUBMITTING = true;
+  const resetIfExists = !!$('#passwordSetupResetIfExistsV2')?.checked;
+  const submitBtn = $('#btnSubmitPasswordSetupV2');
+  const bulkBtn = mode === 'bulk' ? document.getElementById('btnSetupSelectedPasswordsV2') : null;
+  const oldSubmitText = submitBtn ? submitBtn.textContent : '';
+  const oldBulkText = bulkBtn ? bulkBtn.textContent : '';
+  if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = '入队中…'; }
+  if (triggerBtn) triggerBtn.disabled = true;
+  if (bulkBtn) { bulkBtn.disabled = true; bulkBtn.textContent = '入队中…'; }
+  try {
+    if (mode === 'single' && ids.length === 1) {
+      const r = await api(`/api/accounts/${encodeURIComponent(ids[0])}/password-setup`, {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({reset_if_exists: resetIfExists}),
+      });
+      closePasswordSetupModal({ force: true });
+      showToast(r.message || '设置密码任务已入队');
+    } else {
+      const r = await api('/api/accounts/password-setup-bulk', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({account_ids: ids, reset_if_exists: resetIfExists}),
+      });
+      closePasswordSetupModal({ force: true });
+      (r.started || []).forEach(item => ACCOUNT_SELECTED.delete(Number(item.id)));
+      const skippedCount = Number(r.skipped_count ?? (r.skipped || []).length) || 0;
+      const busyCount = Number(r.busy_count ?? (r.busy || []).length) || 0;
+      const failedCount = Number(r.failed_count ?? (r.failed || []).length) || 0;
+      const details = [];
+      if (skippedCount) details.push(`跳过 ${skippedCount} 个`);
+      if (busyCount) details.push(`进行中 ${busyCount} 个`);
+      if (failedCount) details.push(`失败 ${failedCount} 个`);
+      showToast(`设置密码已入队 ${r.started_count || 0} 个${details.length ? '，' + details.join('，') : ''}`);
+    }
+    planStatusRevision = '';
+    await loadAccounts();
+    await pollAccountPlanStatuses();
+    scheduleQuotaFastPollIfNeeded();
+  } catch (err) {
+    showToast((mode === 'single' ? '设置密码失败: ' : '批量设置密码失败: ') + err.message);
+  } finally {
+    PASSWORD_SETUP_MODAL_SUBMITTING = false;
+    if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = oldSubmitText; }
+    if (triggerBtn) triggerBtn.disabled = false;
+    if (bulkBtn) { bulkBtn.textContent = oldBulkText; updateAccountSelectionUi(); }
+  }
+}
+
+$('#btnClosePasswordSetupV2').addEventListener('click', () => closePasswordSetupModal());
+$('#btnCancelPasswordSetupV2').addEventListener('click', () => closePasswordSetupModal());
+$('#btnSubmitPasswordSetupV2').addEventListener('click', submitPasswordSetupModal);
+$('#passwordSetupModalV2').addEventListener('click', e => { if (e.target.id === 'passwordSetupModalV2') closePasswordSetupModal(); });
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (!$('#passwordSetupModalV2').classList.contains('hidden')) closePasswordSetupModal();
+  else if (!$('#passwordSetupLogPanel').classList.contains('hidden')) closePasswordSetupLog();
+});
+
+async function setupAccountPassword(id, btn) {
+  openPasswordSetupModal([Number(id)], { mode: 'single', triggerBtn: btn || null });
+}
+
+async function setupSelectedPasswords() {
+  const ids = Array.from(ACCOUNT_SELECTED).map(Number);
+  if (!ids.length) { showToast('请先选择账号'); return; }
+  openPasswordSetupModal(ids, { mode: 'bulk' });
 }
 
 async function copySelectedAccountLines() {
@@ -5541,6 +5744,7 @@ $('#emailChangeModalV2').addEventListener('click', e => { if (e.target.id === 'e
   bind('btnDownloadSelectedCpaV2', downloadSelectedCpa);
   bind('btnStopSelectedCodexV2', stopSelectedCodex);
   bind('btnSetupSelectedTotpV2', setupSelectedTotp);
+  bind('btnSetupSelectedPasswordsV2', setupSelectedPasswords);
   bind('btnChangeSelectedEmailsV2', () => openEmailChangeModal(Array.from(ACCOUNT_SELECTED)));
   bind('btnNoteSelectedAccountsV2', noteSelectedAccounts);
   bind('btnCopySelectedLinesV2', copySelectedAccountLines);
