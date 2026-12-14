@@ -434,6 +434,21 @@ function createHarness() {
   await flush();
   assert.ok(h.requests.some(r => r.url === '/api/accounts/extract-link-batch/21/check-quota'));
 
+  // 限额任务始终为 running，查活状态变化也要刷新表格。
+  const originalApi = h.context.api;
+  const snapshot = { quota_check_status: 'running' };
+  h.context.api = async () => ({ items: { 7: snapshot } });
+  await h.context.pollBatchExtractQuotaStatuses();
+  assert.match(h.makeEl('ebSucceededContent').innerHTML, /查询中…/);
+  snapshot.live_check_status = 'running';
+  await h.context.pollBatchExtractQuotaStatuses();
+  assert.match(h.makeEl('ebSucceededContent').innerHTML, /查活中…/);
+  snapshot.quota_check_status = 'failed';
+  snapshot.live_check_status = 'deactivated';
+  await h.context.pollBatchExtractQuotaStatuses();
+  assert.match(h.makeEl('ebSucceededContent').innerHTML, />已废</);
+  h.context.api = originalApi;
+
   // 6. 停止排队调用 /stop
   await h.context.stopBatchExtractRun(false);
   await flush();

@@ -294,7 +294,7 @@
           <button class="eb-btn eb-btn--sm" type="button" id="ebBtnCopyAllCredentials" onclick="copyAllBatchExtractLinks('login_credentials')" disabled title="按“邮箱---密码---2FA密钥”格式复制全部成功账号的登录凭据">复制全部登录凭据</button>
           <button class="eb-btn eb-btn--sm" type="button" id="ebBtnExportLinks" onclick="downloadBatchExtractLinks('links')" disabled>导出链接 TXT</button>
           <button class="eb-btn eb-btn--sm" type="button" id="ebBtnExportEmailLinks" onclick="downloadBatchExtractLinks('email_link')" disabled>导出 邮箱----链接</button>
-          <button class="eb-btn eb-btn--sm eb-btn--primary" type="button" id="ebBtnCheckAllQuota" onclick="checkBatchExtractQuotaBulk()" disabled title="通过代理池批量查询当前提链成功账号的套餐与限额类型（不走套餐/Agent专用代理）">批量查限额</button>
+          <button class="eb-btn eb-btn--sm eb-btn--primary" type="button" id="ebBtnCheckAllQuota" onclick="checkBatchExtractQuotaBulk()" disabled title="通过通用代理池批量查询提链成功账号的套餐与限额。AT 失效时自动查活，刷新后重查一次">批量查限额</button>
         </div>
         <input id="ebSucceededFilter" class="eb-input" style="width:240px;min-height:30px;padding:4px 10px" type="text" placeholder="筛选邮箱 / 链接 / 套餐 / 限额…" oninput="renderBatchExtractSucceededTable()">
       </div>
@@ -807,6 +807,7 @@
   };
 
   const EB_QUOTA_FIELDS = [
+    'live_check_status',
     'quota_check_status', 'quota_check_ok', 'quota_check_error', 'quota_check_trigger',
     'quota_check_queued_at', 'quota_check_started_at', 'quota_check_completed_at',
     'quota_checked_at', 'quota_last_success_at', 'quota_check_network_route',
@@ -846,12 +847,16 @@
     const baseTip = tipParts.join('；');
 
     if (st === 'queued') return '<span class="eb-pill eb-pill--queued" title="限额查询排队中">排队中</span>';
+    if (st === 'running' && ['queued', 'running'].includes(it.live_check_status)) {
+      return '<span class="eb-pill eb-pill--running" title="查活刷新 AT 后会自动重查限额">查活中…</span>';
+    }
     if (st === 'running') return '<span class="eb-pill eb-pill--running" title="正在通过代理池查询限额">查询中…</span>';
     if (st === 'failed' || err) {
       const reason = err || '查限额失败';
       const lastTip = label ? `上次成功: ${label}` : '';
       const tip = [reason, lastTip, baseTip].filter(Boolean).join('；');
-      return `<div><span class="eb-pill eb-pill--failed" title="${ebEsc(tip)}">失败</span><div class="eb-quota-err" title="${ebEsc(reason)}">${ebEsc(reason)}</div></div>`;
+      const status = it.live_check_status === 'deactivated' ? '已废' : '失败';
+      return `<div><span class="eb-pill eb-pill--failed" title="${ebEsc(tip)}">${status}</span><div class="eb-quota-err" title="${ebEsc(reason)}">${ebEsc(reason)}</div></div>`;
     }
     if (label) {
       const cls = qtype === '5h_weekly' ? 'eb-pill--quota-5h-weekly'
@@ -992,7 +997,7 @@
     }
 
     const sig = `${ebCurrentRunId}:${total}:${q}:` + filtered.map(it =>
-      `${it.id}:${it.completed_at || ''}:${it.quota_check_status || ''}:${it.quota_type || ''}:${it.quota_type_label || ''}:${it.quota_plan_type || ''}:${it.account_plan_type || ''}:${it.quota_check_error || ''}:${it.quota_checked_at || ''}`
+      `${it.id}:${it.completed_at || ''}:${it.live_check_status || ''}:${it.quota_check_status || ''}:${it.quota_type || ''}:${it.quota_type_label || ''}:${it.quota_plan_type || ''}:${it.account_plan_type || ''}:${it.quota_check_error || ''}:${it.quota_checked_at || ''}`
     ).join(',');
     if (ebLastMarkup.get('succeeded_sig') === sig) return;
     ebLastMarkup.delete('succeeded');
@@ -1015,7 +1020,7 @@
       const copyToken = `<button type="button" class="eb-btn eb-btn--sm" data-eb-copy-token="${ebEsc(it.account_id)}" title="按需读取并复制该账号完整 Token">复制 Token</button>`;
       const copyCred = `<button type="button" class="eb-btn eb-btn--sm" data-eb-copy-secret="login_credentials" data-eb-account-id="${ebEsc(it.account_id)}" title="按“邮箱---密码---2FA密钥”格式复制登录凭据">复制登录凭据</button>`;
       const quotaBusy = ['queued', 'running'].includes(it.quota_check_status);
-      const quotaBtn = `<button type="button" class="eb-btn eb-btn--sm" data-eb-check-quota="${ebEsc(it.account_id)}" ${quotaBusy ? 'disabled' : ''} title="通过代理池查询该账号限额类型（5小时+周限 / 周限 / 5周限）">${quotaBusy ? '查限额中…' : '查限额'}</button>`;
+      const quotaBtn = `<button type="button" class="eb-btn eb-btn--sm" data-eb-check-quota="${ebEsc(it.account_id)}" ${quotaBusy ? 'disabled' : ''} title="通过代理池查询限额类型。AT 失效时自动查活，刷新后重查一次">${quotaBusy ? '查限额中…' : '查限额'}</button>`;
       const copyExtra = copyPasteExtra ? ebCopyBtn('复制码', copyPasteExtra) : '';
       const qrBtn = qr ? `<button type="button" class="eb-btn eb-btn--sm" data-eb-qr="${ebEsc(qr)}" data-eb-qr-email="${ebEsc(it.email || '')}">二维码</button>` : '';
       return `<tr class="${isNew ? 'eb-row--new' : ''}">

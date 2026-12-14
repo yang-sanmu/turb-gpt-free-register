@@ -4,12 +4,13 @@ import json
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from config import proxy as proxy_cfg
 from core import batch_extract_link_service as batch_svc
-from core import chatgpt_quota, db, quota_check_service as quota_svc
+from core import chatgpt_quota, db, live_check_service, plan_check_service, quota_check_service as quota_svc
 from webui.app import _compact_account_for_list, create_app
 
 
@@ -199,6 +200,110 @@ class QuotaCheckServiceAndRoutesTests(unittest.TestCase):
             time.sleep(0.03)
         raise AssertionError(f"quota checks did not finish within {timeout}s")
 
+    def _query_one(self, trigger="manual"):
+        account = db.get_account(1)
+        with patch.object(quota_svc, "_wait_for_rate_slot"):
+            queued = quota_svc.enqueue_account_quota_check(
+                account_id=1, email=account["email"], access_token=account["access_token"],
+                trigger=trigger, proxy="", return_future=True,
+            )
+            self.assertTrue(queued["accepted"])
+            return queued["future"].result(timeout=5)
+
+    @contextmanager
+    def _mock_login(self, result):
+        # 保留真实查活队列、账号占用和 AT 落库，只替换外部调用。
+        def login(email, **kwargs):
+            if result.get("ok"):
+                return kwargs["on_authenticated"](dict(result), object())
+            return dict(result)
+
+        with patch.object(live_check_service, "_append_log"), \
+             patch.object(live_check_service, "_configured_live_check_proxies", return_value=[]), \
+             patch.object(live_check_service, "resolve_plan_check_route", return_value={}), \
+             patch.object(live_check_service, "open_plan_check_proxy", return_value=(None, None)), \
+             patch.object(live_check_service, "check_account_liveness", side_effect=login) as auth, \
+             patch.object(plan_check_service, "check_account_plan_in_session", return_value={"ok": False}) as plan:
+            yield auth, plan
+
+    def test_server_401_refreshes_unexpired_token_then_rechecks_quota_even_if_plan_fails(self):
+        old = db.get_account(1)["access_token"]
+        fresh = _make_jwt("plus", "acc-1", exp=4102444801)
+        response = Mock(status_code=200, text="{}")
+        response.json.return_value = {"plan_type": "plus", "rate_limit": {"primary_window": {"limit_window_seconds": 604800}}}
+        with self._mock_login({"ok": True, "access_token": fresh, "session": {"private": "secret"}}) as (auth, plan), \
+             patch.object(chatgpt_quota, "BrowserSession") as browser, \
+             patch.object(chatgpt_quota, "_warm_plan_session"), patch.object(chatgpt_quota, "close_browser_session"):
+            session = browser.return_value
+            session.get_chatgpt_headers.side_effect = lambda **kwargs: {}
+            session.get.side_effect = [Mock(status_code=401, text="unauthorized"), response]
+            result = self._query_one(trigger="batch_extract_bulk")
+        self.assertTrue(result["ok"])
+        auth.assert_called_once()
+        plan.assert_called_once()
+        self.assertEqual([c.kwargs["headers"]["authorization"] for c in session.get.call_args_list],
+                         [f"Bearer {old}", f"Bearer {fresh}"])
+        saved = db.get_account(1)
+        self.assertEqual(saved["access_token"], fresh)
+        self.assertEqual(saved["live_check_status"], "live")
+        self.assertEqual(saved["quota_check_status"], "success")
+        self.assertEqual(saved["quota_check_trigger"], "batch_extract_bulk")
+        self.assertEqual(saved["quota_type"], "weekly")
+        self.assertNotIn(fresh, saved["quota_check_result_json"])
+        self.assertNotIn("secret", saved["quota_check_result_json"])
+
+    def test_local_expiry_and_deactivation_stop_without_retrying_or_rechecking_dead_account(self):
+        with db._LOCK, db._account_for_update(1) as row:
+            row["access_token"] = _make_jwt(exp=1)
+        with self._mock_login({"ok": False, "status": "deactivated", "error": "account_deactivated"}) as (auth, plan), \
+             patch.object(chatgpt_quota, "BrowserSession") as browser:
+            self.assertIn("已废", self._query_one()["error"])
+            self.assertIn("已废", self._query_one()["error"])
+        auth.assert_called_once()
+        browser.assert_not_called()
+        plan.assert_not_called()
+        snap = quota_svc.get_accounts_quota_snapshot([1])[1]
+        self.assertEqual(snap["quota_check_status"], "failed")
+        self.assertEqual(snap["live_check_status"], "deactivated")
+        self.assertNotIn("access_token", snap)
+        items = db.list_account_plan_check_statuses()["items"]
+        self.assertEqual(next(it for it in items if it["id"] == 1)["live_check_status"], "deactivated")
+
+    def test_second_401_does_not_loop(self):
+        with self._mock_login({"ok": True, "access_token": "fresh"}) as (auth, _), \
+             patch.object(quota_svc, "check_account_quota", return_value={"ok": False, "http_status": 401}) as check:
+            result = self._query_one()
+        self.assertIn("仍提示 AT 失效", result["error"])
+        self.assertEqual(check.call_count, 2)
+        auth.assert_called_once()
+        self.assertEqual(db.get_account(1)["live_check_status"], "live")
+        self.assertEqual(db.get_account(1)["quota_check_status"], "failed")
+
+    def test_failed_login_does_not_mark_account_dead_or_retry_quota(self):
+        with self._mock_login({"ok": False, "status": "failed", "error": "login rejected"}) as (auth, _), \
+             patch.object(quota_svc, "check_account_quota", return_value={"ok": False, "needs_live_check": True}) as check:
+            result = self._query_one()
+        self.assertIn("自动查活失败", result["error"])
+        auth.assert_called_once()
+        check.assert_called_once()
+        self.assertEqual(db.get_account(1)["live_check_status"], "failed")
+
+    def test_later_token_change_cancels_retry(self):
+        def concurrent_change(**kwargs):
+            db.update_account_liveness(1, {"ok": True, "access_token": "newer"})
+            return {"ok": False}
+
+        with self._mock_login({"ok": True, "access_token": "fresh"}) as (_, plan), \
+             patch.object(quota_svc, "check_account_quota", return_value={"ok": False, "http_status": 401}) as check:
+            plan.side_effect = concurrent_change
+            result = self._query_one()
+        self.assertFalse(result["ok"])
+        check.assert_called_once()
+        saved = db.get_account(1)
+        self.assertEqual(saved["access_token"], "newer")
+        self.assertEqual(saved["quota_check_status"], "failed")
+        self.assertIn("已变更", saved["quota_check_error"])
+
     def test_quota_update_isolated_from_plan_and_preserves_last_success(self):
         fake_ok = {
             "ok": True,
@@ -248,8 +353,9 @@ class QuotaCheckServiceAndRoutesTests(unittest.TestCase):
         self.assertEqual(acc1_snap["quota_type_label"], "周限")
 
         # 再次查询失败时，保留上一次成功的限额类型
-        fake_fail = {"ok": False, "checked_at": "2026-12-08T15:05:00", "http_status": 401, "error": "AT已过期/失效，请先查活刷新 AT"}
+        fake_fail = {"ok": False, "checked_at": "2026-12-08T15:05:00", "http_status": 503, "error": "HTTP 503"}
         with patch.object(quota_svc, "check_account_quota", return_value=fake_fail), \
+             patch.object(live_check_service, "enqueue_account_live_check") as live, \
              patch.object(quota_svc, "_wait_for_rate_slot", return_value=None):
             q2 = quota_svc.enqueue_account_quota_check(
                 account_id=1,
@@ -260,9 +366,10 @@ class QuotaCheckServiceAndRoutesTests(unittest.TestCase):
             )
             q2["future"].result(timeout=5)
 
+        live.assert_not_called()
         acc_after = db.get_account(1)
         self.assertEqual(acc_after["quota_check_status"], "failed")
-        self.assertEqual(acc_after["quota_check_error"], "AT已过期/失效，请先查活刷新 AT")
+        self.assertEqual(acc_after["quota_check_error"], "HTTP 503")
         self.assertEqual(acc_after["quota_type_label"], "周限")
         self.assertEqual(acc_after["quota_plan_type"], "plus")
         snap_after = db.list_account_plan_check_statuses()

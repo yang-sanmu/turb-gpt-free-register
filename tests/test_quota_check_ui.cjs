@@ -51,6 +51,8 @@ assert.match(c5w, /限额: 5周限/);
 const qRun = ctx._quotaAction({ id: 4, quota_check_status: 'running' });
 assert.match(qRun, /disabled/);
 assert.match(qRun, /查限额中…/);
+assert.match(ctx._quotaCell({ quota_check_status: 'running', live_check_status: 'queued' }), /查活中…/);
+assert.match(ctx._quotaCell({ quota_check_status: 'running', live_check_status: 'live' }), /查询中…/);
 
 const qIdle = ctx._quotaAction({ id: 4, quota_check_status: 'success' });
 assert.match(qIdle, /data-quota-check="4"/);

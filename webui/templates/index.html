@@ -2294,7 +2294,7 @@
 <button type="button" class="jobs-tb-btn" onclick="openInspectionHistory()">任务进度 / 历史</button>
           <button type="button" class="jobs-tb-btn jobs-tb-btn--primary" id="btnCheckSelectedLiveV2" onclick="checkSelectedLive()" title="重新登录选中账号；成功且未封号则标记正常，并刷新最新 AT/accessToken">查活</button>
           <button type="button" class="jobs-tb-btn jobs-tb-btn--primary" id="btnCheckSelectedPlansV2" disabled title="查询选中账号当前套餐；free 账号会检查 Plus 试用资格">查套餐</button>
-          <button type="button" class="jobs-tb-btn jobs-tb-btn--primary" id="btnCheckSelectedQuotasV2" disabled title="走代理池查询选中账号的限额类型（5小时+周限 / 周限 / 5周限），不走套餐/Agent专用代理">查限额</button>
+          <button type="button" class="jobs-tb-btn jobs-tb-btn--primary" id="btnCheckSelectedQuotasV2" disabled title="通过通用代理池查询选中账号的限额类型。AT 失效时自动查活，刷新后重查一次">查限额</button>
           <button type="button" class="jobs-tb-btn jobs-tb-btn--good" id="btnBatchExtractLinks" onclick="openBatchExtractDialog()" title="一键批量提链，支持选择所有/可Plus试用并实时查看成功链接">一键提链</button>
           <button type="button" class="jobs-tb-btn jobs-tb-btn--good" id="btnExtractSelectedLinksV2" disabled title="给选中的账号批量提链（有 AT 且未废即可提链）">提链</button>
         </div>
@@ -3651,7 +3651,8 @@ function _quotaCell(r) {
   const baseTip = tipParts.join('；');
 
   if (st === 'queued' || st === 'running') {
-    const text = st === 'queued' ? '限额: 排队中' : '限额: 查询中…';
+    const text = st === 'queued' ? '限额: 排队中'
+      : ['queued', 'running'].includes(r.live_check_status) ? '限额: 查活中…' : '限额: 查询中…';
     const stamp = st === 'queued' ? r.quota_check_queued_at : r.quota_check_started_at;
     return `<div class="acc-v2-sub"><span class="pill status-running" title="${esc(stamp ? `时间: ${stamp}` : text)}">${text}</span></div>`;
   }
@@ -3674,7 +3675,7 @@ function _quotaAction(r) {
     const label = r.quota_check_status === 'queued' ? '查限额排队中…' : '查限额中…';
     return `<button data-quota-check="${esc(r.id)}" disabled title="限额查询正在执行">${label}</button>`;
   }
-  return `<button data-quota-check="${esc(r.id)}" title="走代理池查询该账号的限额类型（5小时+周限 / 周限 / 5周限）">查限额</button>`;
+  return `<button data-quota-check="${esc(r.id)}" title="通过代理池查询限额类型。AT 失效时自动查活，刷新后重查一次">查限额</button>`;
 }
 function _fmtExtractExpire(v) {
   if (!v) return '';

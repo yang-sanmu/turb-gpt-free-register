@@ -14,12 +14,13 @@ from contextlib import closing
 from datetime import datetime
 from typing import Any
 
-from core import db
+from core import db, live_check_service
 from core.chatgpt_quota import check_account_quota
 
 logger = logging.getLogger(__name__)
 
 QUOTA_LIGHTWEIGHT_FIELDS = (
+    "live_check_status",
     "quota_check_status",
     "quota_check_ok",
     "quota_check_error",
@@ -299,6 +300,33 @@ def get_accounts_quota_snapshot(account_ids: list[int]) -> dict[int, dict[str, A
     return snapshots
 
 
+def _refresh_quota_token(account_id: int, expected_account: dict, run_id: str) -> tuple[str, str]:
+    """仅为仍在执行的原账号查活。只取新 AT，不把登录会话写进限额结果。"""
+    account = db.get_account(account_id)
+    if (not account or account.get("quota_check_run_id") != run_id
+            or account.get("quota_check_status") != "running"
+            or not db._matches_check_snapshot(account, expected_account)):
+        return "", "账号或限额任务已变更，取消自动查活"
+    if account.get("live_check_status") == "deactivated":
+        return "", "账号已废，跳过自动查活"
+
+    # 查活使用自己的队列和网络配置，完成后新 AT 已落库。附带的查套餐失败不影响查限额。
+    queued = live_check_service.enqueue_account_live_check(
+        account_id=account_id, email=expected_account["email"], trigger="quota_refresh", return_future=True,
+    )
+    if not queued.get("accepted"):
+        return "", "AT 已失效，" + (queued.get("error") or "自动查活未能入队")
+    live = queued["future"].result()
+    if live.get("status") == "deactivated":
+        return "", "自动查活确认账号已废，停止查限额"
+    if not live.get("ok"):
+        return "", "AT 已失效，自动查活失败，请查看查活日志"
+    token = str(live.get("access_token") or "").strip()
+    if not token or token == expected_account["access_token"]:
+        return "", "自动查活未获取新 AT，停止查限额"
+    return token, ""
+
+
 def _run_quota_check(
     *,
     account_id: int,
@@ -310,16 +338,28 @@ def _run_quota_check(
 ) -> dict:
     expected_account = {"email": email, "access_token": access_token}
     try:
-        _wait_for_rate_slot()
-        if not mark_account_quota_check_running(account_id, run_id=run_id, expected_account=expected_account):
-            return {"ok": False, "error": "账号已删除、邮箱/AT 已变更或查限额任务已被重置"}
-        result = check_account_quota(
-            access_token,
-            proxy=proxy,
-            timeout=_env_float("QUOTA_CHECK_TIMEOUT", 15.0, 1.0, 60.0),
-            max_attempts=_env_int("QUOTA_CHECK_MAX_ATTEMPTS", 3, 1, 4),
-            retry_delay=_env_float("QUOTA_CHECK_RETRY_DELAY", 1.5, 0.0, 30.0),
-        )
+        for attempt in range(2):
+            _wait_for_rate_slot()
+            # 重查前再次核对任务、邮箱和已落库的新 AT，不能沿用旧快照或覆盖并发修改。
+            if not mark_account_quota_check_running(account_id, run_id=run_id, expected_account=expected_account):
+                return {"ok": False, "error": "账号已删除、邮箱/AT 已变更或查限额任务已被重置"}
+            result = check_account_quota(
+                expected_account["access_token"],
+                proxy=proxy,
+                timeout=_env_float("QUOTA_CHECK_TIMEOUT", 15.0, 1.0, 60.0),
+                max_attempts=_env_int("QUOTA_CHECK_MAX_ATTEMPTS", 3, 1, 4),
+                retry_delay=_env_float("QUOTA_CHECK_RETRY_DELAY", 1.5, 0.0, 30.0),
+            )
+            if result.get("ok") or not (result.get("needs_live_check") or result.get("http_status") == 401):
+                break
+            if attempt:
+                result = {**result, "error": "自动查活已刷新 AT，但查限额仍提示 AT 失效"}
+                break
+            new_token, error = _refresh_quota_token(account_id, expected_account, run_id)
+            if error:
+                result = {**result, "error": error}
+                break
+            expected_account = {"email": email, "access_token": new_token}
         if not update_account_quota_check(
             acc_id=account_id,
             result=result,
