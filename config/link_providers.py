@@ -2,8 +2,15 @@
 """独立提链服务配置；cdk 表示使用上游 extract_link 的 CDK 提链服务。"""
 from config.env_loader import apply_env_overrides
 
-# 提链服务：cdk=上游 CDK 提链服务；nerver_upi=cha.nerver.cc UPI（免鉴权，传入代理）；lumen_flow=Lumen Flow Checkout API
+# 提链服务可选 cdk / pix / nerver_upi / lumen_flow
 LINK_PROVIDER = "cdk"
+
+# Colorarr PIX 仅提链模式。一键提链由官网调度，单账号和勾选批量沿用本地队列。
+PIX_API_BASE = "https://pix.colorarr.ggff.net"
+PIX_CDK = ""
+PIX_RETRY_COUNT = 2
+PIX_POLL_INTERVAL = 3
+PIX_TIMEOUT = 300
 
 # Nerver UPI 接口地址；请求本身直连，不走注册代理池。
 NERVER_UPI_API_BASE = "https://cha.nerver.cc"
@@ -44,6 +51,11 @@ LUMEN_FLOW_TIMEOUT = 1800
 
 apply_env_overrides(globals(), {
     "LINK_PROVIDER": "str",
+    "PIX_API_BASE": "str",
+    "PIX_CDK": "str",
+    "PIX_RETRY_COUNT": "int",
+    "PIX_POLL_INTERVAL": "int",
+    "PIX_TIMEOUT": "int",
     "NERVER_UPI_API_BASE": "str",
     "NERVER_UPI_MODE": "str",
     "NERVER_UPI_PROXY_POOL": "list_str_multiline",

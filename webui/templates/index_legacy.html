@@ -3451,6 +3451,7 @@ let CONFIG_SMS_ACTIVE_SECTION = '通用接码';
 let CONFIG_CODEX_ACTIVE_SECTION = '基础配置';
 const CONFIG_PENDING_UPDATES = {};
 {% include "sms_tiger_catalog.js" %}
+{% include "link_provider_tabs.js" %}
 
 function configGroups() {
   const groups = {};
@@ -3616,6 +3617,7 @@ function renderSectionedConfigFields(fields, activeSectionName, setActiveSection
 }
 
 function renderConfigFields(fields) {
+  if (CONFIG_ACTIVE_GROUP === '提链') return renderLinkConfigFields(fields, renderConfigField);
   if (CONFIG_ACTIVE_GROUP === '邮箱 / OTP') {
     return renderSectionedConfigFields(
       fields,

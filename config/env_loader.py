@@ -42,6 +42,7 @@ SECRET_ENV_KEYS: dict[str, str] = {
     "REMAIL_API_KEY": "Remail 开放 API Key",
     "CPA_MANAGEMENT_KEY": "CPA 管理接口密钥",
     "EXTRACT_LINK_CDK": "提链服务 CDK",
+    "PIX_CDK": "Colorarr PIX 仅提链 CDK",
     "LUMEN_FLOW_CDK": "Lumen Flow 提链 CDK",
     "LUMEN_FLOW_PROXY_POOL": "Lumen Flow 自定义代理池",
     "SUB2API_API_KEY": "sub2api 管理接口 API Key",

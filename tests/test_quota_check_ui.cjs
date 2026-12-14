@@ -11,11 +11,11 @@ assert.match(html, /_quotaCell\(r\)/);
 assert.match(html, /bind\('btnCheckSelectedQuotasV2',\s*checkSelectedQuotas\)/);
 
 // 2. 提取主脚本校验 JS 语法无误（避免模板编辑引入语法错误）
-const smsCatalogJs = fs.readFileSync('webui/templates/sms_tiger_catalog.js', 'utf8');
 const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
 assert.ok(scriptMatches.length >= 1, 'index.html should have inline script');
 for (const m of scriptMatches) {
-  const expanded = m[1].replace(/\{%\s*include\s*"sms_tiger_catalog\.js"\s*%\}/g, smsCatalogJs);
+  const expanded = m[1].replace(/\{%\s*include\s*["']([\w-]+\.js)["']\s*%\}/g,
+    (_, filename) => fs.readFileSync('webui/templates/' + filename, 'utf8'));
   new vm.Script(expanded, { filename: 'index.html' });
 }
 

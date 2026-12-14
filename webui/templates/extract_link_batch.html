@@ -503,7 +503,7 @@
         lumen.checkout_country = document.getElementById('ebLumenCheckoutCountry').value.trim().toUpperCase();
       }
       payload.lumen_options = lumen;
-    } else {
+    } else if (ebProviderSummary?.provider !== 'pix') {
       payload.workers = Number(document.getElementById('ebGenericWorkers').value || 3);
     }
     return payload;
@@ -511,6 +511,29 @@
 
   function ebRenderServiceStatusBox() {
     const box = document.getElementById('ebServiceStatusBox');
+    if (ebProviderSummary?.provider === 'pix') {
+      box.hidden = false;
+      box.className = 'eb-notice';
+      box.innerHTML = `每批最多 ${Number(ebProviderSummary.batch_size || 500)} 个账号，按 CDK 和通道上限自动设置并发。<br>
+        每个账号出链成功扣 1 次，不自动支付。
+        <button type="button" class="eb-btn eb-btn--sm">查询 PIX 余量</button>
+        <span role="status"></span>`;
+      const button = box.querySelector('button');
+      const status = box.querySelector('span');
+      button.onclick = async () => {
+        button.disabled = true;
+        status.textContent = '查询中…';
+        try {
+          const data = await api('/api/extract-link/cdk');
+          status.textContent = data.provider === 'pix' ? `剩余 ${data.remaining} 次` : '提链服务已更改，请重新打开弹窗';
+        } catch (err) {
+          status.textContent = err.message;
+        } finally {
+          button.disabled = false;
+        }
+      };
+      return;
+    }
     if (!ebProviderSummary || ebProviderSummary.provider !== 'lumen_flow') {
       box.hidden = true;
       return;
@@ -588,10 +611,14 @@
       if (openVer !== null && openVer !== ebStartOpenVersion) return;
       ebProviderSummary = data;
       ebLumenStatus = data;
-      document.getElementById('ebProviderBadge').textContent = `${data.provider_label || data.provider} (${String(data.link_type || '').toUpperCase()})`;
+      document.getElementById('ebProviderBadge').textContent = data.provider === 'pix'
+        ? data.provider_label : `${data.provider_label || data.provider} (${String(data.link_type || '').toUpperCase()})`;
       const isLumen = data.provider === 'lumen_flow';
       document.getElementById('ebLumenOptionsBox').hidden = !isLumen;
-      document.getElementById('ebGenericWorkersBox').hidden = isLumen;
+      document.getElementById('ebGenericWorkersBox').hidden = isLumen || data.provider === 'pix';
+      document.querySelectorAll('#ebLumenOptionsBox input, #ebGenericWorkers').forEach(input => {
+        input.disabled = data.provider === 'pix';
+      });
       if (populateDefaults) {
         if (isLumen && data.lumen_options) {
           const o = data.lumen_options;
@@ -715,7 +742,7 @@
         document.getElementById('ebLumenPromoCode').value = o.promo_code || '';
         document.getElementById('ebLumenMaxAmountCents').value = o.max_amount_cents ?? 0;
         ebRenderServiceStatusBox();
-      } else if (ebProviderSummary?.provider !== 'lumen_flow' && retry.workers) {
+      } else if (!document.getElementById('ebGenericWorkersBox').hidden && retry.workers) {
         document.getElementById('ebGenericWorkers').value = retry.workers;
       }
     }
@@ -1115,7 +1142,9 @@
     stPill.className = `eb-pill eb-pill--${run.status || 'queued'}`;
 
     const pPill = document.getElementById('ebProgressProviderPill');
-    pPill.textContent = `${run.provider_label || run.provider} · ${String(run.link_type || '').toUpperCase()}`;
+    pPill.textContent = run.provider === 'pix'
+      ? `${run.provider_label} · ${run.workers ? run.workers + ' 并发' : '自动并发'}`
+      : `${run.provider_label || run.provider} · ${String(run.link_type || '').toUpperCase()}`;
     pPill.hidden = false;
 
     const skippedSubRun = Number(run.skipped_subscribed_excluded_count || 0);
@@ -1300,6 +1329,8 @@
     if (!ebCurrentRunId) return;
     const msg = force
       ? '确定强制取消所有进行中的 Lumen Flow 远端任务吗？已发出的支付不会被撤销，额度以额度明细为准。'
+      : ebCurrentDetail?.run?.provider === 'pix'
+      ? '确定停止后续 PIX 批次吗？已经提交的批次会继续获取结果。'
       : '确定停止继续排队剩余账号吗？Lumen Flow 排队中任务也会一并取消，已在执行中的任务会继续收尾以保留结果。';
     if (!confirm(msg)) return;
     try {
@@ -1341,7 +1372,7 @@
       eligibility: cached?.eligibility || eligibility,
       lumen_options: cached?.lumen_options || null,
       resolved_processing_mode: cached?.service_status?.resolvedProcessingMode || null,
-      workers: cached?.workers || null,
+      workers: cached?.provider === 'pix' ? null : (cached?.workers || null),
     });
   };
 

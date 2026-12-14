@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from core import db, extract_link_service, link_providers, lumen_flow_client
+from core import db, extract_link_service, link_providers, lumen_flow_client, pix_client
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +34,7 @@ _SCHEMA_LOCK = threading.Lock()
 _SCHEMA_READY_DBS: set[str] = set()
 
 PROVIDER_LABELS = {
+    "pix": "Colorarr PIX",
     "lumen_flow": "Lumen Flow",
     "nerver_upi": "Nerver UPI",
     "cdk": "CDK 提链服务",
@@ -321,6 +322,11 @@ def current_provider_summary() -> dict[str, Any]:
             "supported_payment_methods": list(lumen_flow_client.SUPPORTED_PAYMENT_METHODS),
             "supported_plan_names": list(lumen_flow_client.SUPPORTED_PLAN_NAMES),
         }
+    if provider.name == "pix":
+        return {
+            "provider": "pix", "provider_label": PROVIDER_LABELS["pix"],
+            "link_type": "pix", "batch_size": pix_client.BATCH_SIZE,
+        }
     return {
         "provider": provider.name,
         "provider_label": PROVIDER_LABELS.get(provider.name, provider.name),
@@ -352,7 +358,11 @@ def _validate_request(
     if not isinstance(skip_succeeded, bool):
         raise ValueError("skip_succeeded 必须为布尔值")
 
-    if workers is None:
+    provider = link_providers.active()
+    provider_name = provider.name if provider else "cdk"
+    if provider_name == "pix":
+        workers_val = None  # 启动后取官网并发上限，不使用本地线程数。
+    elif workers is None:
         workers_val = DEFAULT_WORKERS
     else:
         if type(workers) is not int or not 1 <= workers <= MAX_WORKERS:
@@ -391,8 +401,6 @@ def _validate_request(
     elif source_run_id is not None:
         raise ValueError("只有历史失败重试可以指定 source_run_id")
 
-    provider = link_providers.active()
-    provider_name = provider.name if provider else "cdk"
     resolved_lumen: dict[str, Any] | None = None
     if provider_name == "lumen_flow":
         ov = dict(lumen_options) if isinstance(lumen_options, dict) else {}
@@ -421,6 +429,8 @@ def _validate_request(
         "filters": clean_filters,
         "source_run_id": clean_source_run_id,
         "provider": provider_name,
+        "_provider_impl": provider,  # 仅用于本次执行，不写入任务记录或预览结果。
+        "_pix_options": pix_client.settings() if provider_name == "pix" else None,
         "link_type": link_type,
         "lumen_options": resolved_lumen,
     }
@@ -857,8 +867,8 @@ def _claim_account_for_batch(
         return "claimed", acc, ""
 
 
-def _mark_items_submitting(run_id: int, account_ids: list[int]) -> None:
-    """在发出 /submit-batch HTTP 请求前标记为 queued（提交中），防止提交期间重启被误收为可重试的 canceled。"""
+def _mark_items_submitting(run_id: int, account_ids: list[int], *, pix: bool = False) -> None:
+    """整批标记为提交中，重启时按服务的在途状态恢复为待确认。"""
     if not account_ids:
         return
     now = _now_iso()
@@ -867,9 +877,10 @@ def _mark_items_submitting(run_id: int, account_ids: list[int]) -> None:
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(
             f"""UPDATE batch_extract_link_items
-                SET status='queued', message='正在向 Lumen Flow 提交…', updated_at=?
+                SET status=?, message=?, updated_at=?
                 WHERE run_id=? AND status='pending' AND account_id IN ({placeholders})""",
-            [now, run_id, *account_ids],
+            ["running" if pix else "queued", "PIX 批量提链中…" if pix else "正在向 Lumen Flow 提交…",
+             now, run_id, *account_ids],
         )
         row = conn.execute("SELECT status, payload FROM batch_extract_link_runs WHERE id=?", (run_id,)).fetchone()
         if row is not None and row["status"] in ("queued", "running"):
@@ -1380,6 +1391,61 @@ def _run_lumen_flow_batch(run_id: int, items: list[tuple[int, str]], spec: dict[
     return "stopped" if stopped_by_user else "completed"
 
 
+def _run_pix_batch(run_id: int, items: list[tuple[int, str]], spec: dict, control: _RunControl) -> str:
+    opts = spec["_pix_options"]
+    cap = pix_client.batch_concurrency(opts)
+    skip = spec["skip_succeeded"] or spec["scope"] == "history_failed"
+    for start in range(0, len(items), pix_client.BATCH_SIZE):
+        accounts = {}
+        for aid, email in items[start:start + pix_client.BATCH_SIZE]:
+            if control.stop_requested:
+                break
+            state, acc, reason = _claim_account_for_batch(aid, link_type="pix", skip_succeeded=skip)
+            if state == "missing_token":
+                _record_item_failure(run_id, aid, reason, update_account=False)
+            elif state == "skipped" or not db.mark_account_extract_running(aid):
+                _update_item(run_id, aid, status="skipped", message=reason or "账号已删除或状态被重置", completed=True)
+            else:
+                accounts[aid] = (acc.get("email") or email, acc["access_token"].strip())
+
+        if control.stop_requested:
+            for aid in accounts:
+                db.update_account_extract(aid, {"status": "stopped", "message": "用户已停止排队"})
+            break
+        if not accounts:
+            continue
+        concurrency = min(cap, len(accounts))
+        _update_run_payload(run_id, workers=concurrency)
+        _mark_items_submitting(run_id, list(accounts), pix=True)
+        pending = set(accounts)
+        batch_unconfirmed = False
+        try:
+            for aid, final in pix_client.iter_batch(accounts, opts, concurrency):
+                if final["status"] == "success":
+                    _record_item_success(run_id, aid, final)
+                elif final["status"] == "failed":
+                    _record_item_failure(run_id, aid, final["error"], remote_task_id=final["job_id"])
+                else:
+                    batch_unconfirmed |= final.get("batch_unconfirmed", False)
+                    _record_item_unknown(run_id, aid, final["message"], remote_task_id=final["job_id"])
+                pending.remove(aid)
+        except pix_client.PixRequestError as exc:
+            # 只有提交被明确拒绝才记为失败。提交丢包和轮询超时由客户端返回待确认。
+            for aid in pending:
+                _record_item_failure(run_id, aid, str(exc))
+            raise
+        except Exception:
+            for aid in pending:
+                _record_item_unknown(run_id, aid, "PIX 结果未确认，请先核对查卡历史")
+            raise
+        if batch_unconfirmed and start + pix_client.BATCH_SIZE < len(items):
+            raise RuntimeError("PIX 当前批次是否结束尚未确认，已停止提交后续批次")
+    if control.stop_requested:
+        _cancel_remaining_pending_items(run_id)
+        return "stopped"
+    return "completed"
+
+
 def _run_generic_one(acc_id: int, email: str, token: str, provider, link_type: str, cdk: str) -> dict[str, Any]:
     if provider is not None:
         return provider.run(account_id=acc_id, access_token=token)
@@ -1422,7 +1488,7 @@ def _run_generic_one(acc_id: int, email: str, token: str, provider, link_type: s
 
 
 def _run_generic_provider_batch(run_id: int, items: list[tuple[int, str]], spec: dict[str, Any], control: _RunControl) -> str:
-    provider = link_providers.active()
+    provider = spec["_provider_impl"]
     link_type = spec["link_type"]
     workers = int(spec["workers"])
     cdk = "" if provider is not None else extract_link_service._cdk()
@@ -1462,7 +1528,10 @@ def _run_generic_provider_batch(run_id: int, items: list[tuple[int, str]], spec:
             except Exception as exc:
                 _record_item_failure(run_id, acc_id, f"{type(exc).__name__}: {exc}")
             else:
-                _record_item_success(run_id, acc_id, final)
+                if final.get("status") == "result_unknown":
+                    _record_item_unknown(run_id, acc_id, final.get("message"), remote_task_id=final.get("job_id"))
+                else:
+                    _record_item_success(run_id, acc_id, final)
 
     with ThreadPoolExecutor(max_workers=min(workers, max(1, len(items))), thread_name_prefix="batch-extract-worker") as pool:
         futs = [pool.submit(worker) for _ in range(min(workers, max(1, len(items))))]
@@ -1482,6 +1551,8 @@ def _execute_run(run_id: int, items: list[tuple[int, str]], spec: dict[str, Any]
         _update_run_payload(run_id, status="running")
         if spec["provider"] == "lumen_flow":
             final_status = _run_lumen_flow_batch(run_id, items, spec, control)
+        elif spec["provider"] == "pix":
+            final_status = _run_pix_batch(run_id, items, spec, control)
         else:
             final_status = _run_generic_provider_batch(run_id, items, spec, control)
     except Exception as exc:
@@ -1887,22 +1958,23 @@ def recover_interrupted_runs(reason: str = "WebUI 重启导致一键提链中断
                      AND (status IN ('queued', 'running') OR (status='result_unknown' AND COALESCE(completed_at, '') = ''))""",
                 (unknown_reason, unknown_reason, now_ms, now_ms, run_id),
             )
-            # 1b) Lumen Flow 提交中（status='queued' 但尚无 remote_task_id）的项：远端可能已受理，收为 result_unknown
-            if is_lumen:
+            # Lumen Flow 提交中、PIX 轮询中都可能已被远端受理，但明细还没有远端 ID。
+            if is_lumen or row["provider"] == "pix":
+                in_flight = "queued" if is_lumen else "running"
                 sub_rows = conn.execute(
                     """SELECT account_id FROM batch_extract_link_items
-                       WHERE run_id=? AND status='queued' AND COALESCE(remote_task_id, '') = ''""",
-                    (run_id,),
+                       WHERE run_id=? AND status=? AND COALESCE(remote_task_id, '') = ''""",
+                    (run_id, in_flight),
                 ).fetchall()
                 for sr in sub_rows:
                     unknown_accounts.append((int(sr["account_id"]), "", submitting_reason))
                 conn.execute(
                     """UPDATE batch_extract_link_items
                        SET status='result_unknown', message=?, error=?, updated_at=?, completed_at=?
-                       WHERE run_id=? AND status='queued' AND COALESCE(remote_task_id, '') = ''""",
-                    (submitting_reason, submitting_reason, now_ms, now_ms, run_id),
+                       WHERE run_id=? AND status=? AND COALESCE(remote_task_id, '') = ''""",
+                    (submitting_reason, submitting_reason, now_ms, now_ms, run_id, in_flight),
                 )
-            # 2) 确实尚未发出（pending）或非 Lumen Flow 无 taskId 的遗留项：标为 canceled
+            # 2) 其余未完成项标为 canceled
             conn.execute(
                 """UPDATE batch_extract_link_items
                    SET status='canceled', message=?, updated_at=?, completed_at=?

@@ -765,6 +765,114 @@ class BatchExtractLinkTests(unittest.TestCase):
         self.assertEqual(final_f19["run"]["active_count"], 0)
         self.assertEqual(db.get_account(3)["extract_link_status"], "result_unknown")
 
+    def test_pix_records_links_and_excludes_unconfirmed_from_retry(self):
+        with patch.multiple(cfg, LINK_PROVIDER="pix", PIX_CDK="EXT-TEST", PIX_API_BASE="https://pix.example"), \
+                patch("core.pix_client.curl_requests.Session") as factory:
+            session = factory.return_value.__enter__.return_value
+            session.post.return_value.status_code = session.get.return_value.status_code = 200
+            session.post.return_value.json.side_effect = [
+                {"available_uses": 28, "max_concurrency": 20},
+                {"batch_id": "a", "jobs": [{"index": 1, "job_id": "j1"}, {"index": 2, "job_id": "j2"}]},
+            ]
+            session.get.return_value.json.side_effect = [
+                {"channels": [{"id": "pix", "max_concurrency": 500}]},
+                {"running": False, "jobs": [{"id": "j2", "status": "done", "result": {"pix_link": "https://pay.test/pix"}}]},
+            ]
+            summary = svc.current_provider_summary()
+            self.assertEqual(summary["provider_label"], "Colorarr PIX")
+            self.assertEqual(summary["link_type"], "pix")
+            run, _ = svc.start_batch_extract(workers=1)
+            detail = self._wait_finished(run["id"])
+            self.assertEqual(detail["run"]["workers"], 2)
+            self.assertEqual(detail["run"]["succeeded_count"], 1)
+            self.assertEqual(detail["run"]["unknown_count"], 1)
+            self.assertEqual(svc.preview_batch_extract(scope="history_failed", source_run_id=run["id"])["total_count"], 0)
+            self.assertNotIn("EXT-TEST", str((summary, detail)))
+            self.assertEqual(session.post.call_count, 2)
+            body = session.post.call_args.kwargs["json"]
+            self.assertEqual(body["concurrency"], 2)
+            self.assertCountEqual(body["tokens"], ["tok-1", "tok-3"])
+            unknown, success = [int(t.split("-")[1]) for t in body["tokens"]]
+            self.assertEqual(db.get_account(success)["extract_link_long_url"], "https://pay.test/pix")
+            self.assertEqual(db.get_account(unknown)["extract_link_status"], "result_unknown")
+
+    def test_pix_large_run_splits_at_500_and_respects_channel_limit(self):
+        def claim(aid, **kwargs):
+            return "claimed", {"access_token": f"tok-{aid}"}, ""
+
+        with patch.multiple(cfg, LINK_PROVIDER="pix", PIX_CDK="EXT-TEST", PIX_API_BASE="https://pix.example"), \
+                patch("core.pix_client.curl_requests.Session") as factory, \
+                patch.object(svc, "_claim_account_for_batch", side_effect=claim), \
+                patch.object(db, "mark_account_extract_running", return_value=True), \
+                patch.object(svc, "_mark_items_submitting"), patch.object(svc, "_update_run_payload"), \
+                patch.object(svc, "_record_item_success") as success:
+            session = factory.return_value.__enter__.return_value
+            session.post.return_value.status_code = session.get.return_value.status_code = 200
+            session.post.return_value.json.side_effect = [
+                {"available_uses": 700, "max_concurrency": 500}, {"batch_id": "a"}, {"batch_id": "b"},
+            ]
+            session.get.return_value.json.side_effect = [
+                {"global_max_concurrency": 1000, "channels": [{"id": "pix", "max_concurrency": 350}]},
+                {"running": False, "jobs": [
+                    {"batch_index": i, "status": "done", "result": {"pix_link": f"https://pay.test/{i}"}}
+                    for i in range(500, 0, -1)
+                ]},
+                {"running": False, "jobs": [{"status": "done", "result": {"pix_link": "https://pay.test/501"}}]},
+            ]
+            items = [(i, f"{i}@example.test") for i in range(1, 502)]
+            svc._run_pix_batch(1, items, svc._validate_request(), svc._RunControl())
+            batches = [c.kwargs["json"] for c in session.post.call_args_list if c.args[0].endswith("/api/pix/batch")]
+            self.assertEqual([(len(b["tokens"]), b["concurrency"]) for b in batches], [(500, 350), (1, 1)])
+            self.assertEqual(success.call_count, 501)
+            for call in success.call_args_list:
+                self.assertEqual(call.args[2]["result"]["long_url"], f"https://pay.test/{call.args[1]}")
+
+    def test_pix_stop_finishes_current_batch_without_starting_next(self):
+        def finish(accounts, opts, concurrency):
+            self.assertTrue(svc.stop_batch_extract(next(iter(svc._ACTIVE_CONTROLS))))
+            yield next(iter(accounts)), {"status": "success", "ok": True, "link_type": "pix",
+                                         "result": {"long_url": "https://pay.test/current"}}
+
+        with patch.multiple(cfg, LINK_PROVIDER="pix", PIX_CDK="EXT-TEST"), \
+                patch.object(svc.pix_client, "BATCH_SIZE", 1), \
+                patch.object(svc.pix_client, "batch_concurrency", return_value=1), \
+                patch.object(svc.pix_client, "iter_batch", side_effect=finish) as submit:
+            run, _ = svc.start_batch_extract()
+            result = self._wait_finished(run["id"])["run"]
+            self.assertEqual(result["status"], "stopped")
+            self.assertEqual(result["succeeded_count"], 1)
+            self.assertEqual(result["canceled_count"], 1)
+            submit.assert_called_once()
+
+    def test_pix_no_overlapping_batch_when_poll_lost(self):
+        with patch.multiple(cfg, LINK_PROVIDER="pix", PIX_CDK="EXT-TEST"), \
+                patch.object(svc.pix_client, "BATCH_SIZE", 1), \
+                patch.object(svc.pix_client, "batch_concurrency", return_value=1), \
+                patch("core.pix_client.curl_requests.Session") as factory:
+            session = factory.return_value.__enter__.return_value
+            session.post.return_value.status_code = 200
+            session.post.return_value.json.return_value = {"batch_id": "a"}
+            session.get.return_value.status_code = 404
+            with self.assertLogs(svc.logger, level="ERROR"):
+                run, _ = svc.start_batch_extract()
+                result = self._wait_finished(run["id"])["run"]
+            self.assertEqual(result["unknown_count"], 1)
+            self.assertEqual(result["canceled_count"], 1)
+            session.post.assert_called_once()
+
+    def test_pix_restart_keeps_running_items_out_of_next_batch(self):
+        with patch.multiple(cfg, LINK_PROVIDER="pix", PIX_CDK="EXT-TEST"), patch.object(svc._EXECUTOR, "submit"):
+            run, _ = svc.start_batch_extract(workers=1)
+            self.addCleanup(svc._ACTIVE_CONTROLS.pop, run["id"], None)
+            # PIX 轮询期间，任务明细尚未写入远端 ID。另一个账号仍未开始。
+            svc._update_item(run["id"], 1, status="running")
+            svc.recover_interrupted_runs()
+            detail = svc.get_run_detail(run["id"])["run"]
+            self.assertEqual(detail["unknown_count"], 1)
+            self.assertEqual(detail["canceled_count"], 1)
+            self.assertEqual(db.get_account(1)["extract_link_status"], "result_unknown")
+            self.assertEqual(svc.preview_batch_extract()["total_count"], 1)
+
     def test_webui_routes_export_config_and_relaxed_single_extract(self):
         app = create_app(auth_code="test-auth-code")
         client = app.test_client()

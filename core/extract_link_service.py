@@ -90,6 +90,9 @@ def _session():
 def query_cdk(*, cdk: str | None = None) -> dict:
     from core import link_providers
     provider = link_providers.active()
+    if provider is not None and provider.name == "pix":
+        from core import pix_client
+        return pix_client.query_cdk(cdk)
     if provider is not None and provider.name == "lumen_flow":
         from core import lumen_flow_client
         info = lumen_flow_client.validate_cdk(cdk=cdk)
@@ -285,7 +288,7 @@ def _run_extract(*, account_id: int, email: str, access_token: str, link_type: s
         if provider is not None:
             final = provider.run(account_id=account_id, access_token=access_token)
             db.update_account_extract(account_id, final)
-            logger.info("[提链] 成功: %s provider=%s", email, provider.name)
+            logger.info("[提链] %s: %s provider=%s", final.get("status"), email, provider.name)
             return final
         job = _create_extract_job(token=access_token, link_type=link_type, cdk=cdk)
         job_id = str(job.get("job_id") or "")
@@ -348,7 +351,7 @@ def enqueue_account_extract(*, account_id: int, email: str, access_token: str, t
         return {"accepted": False, "busy": False, "error": "提链队列已满"}
     try:
         from core import link_providers
-        provider = link_providers.active()
+        provider = link_providers.for_submission()
         lt = provider.link_type if provider else _link_type(link_type)
         code = "" if provider else _cdk(cdk)
         if not db.claim_account_extract(account_id, trigger=trigger, link_type=lt):

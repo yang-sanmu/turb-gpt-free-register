@@ -6262,6 +6262,7 @@ let CONFIG_SMS_ACTIVE_SECTION_V2 = '通用接码';
 let CONFIG_CODEX_ACTIVE_SECTION_V2 = '基础配置';
 const CONFIG_PENDING_UPDATES = {};
 {% include "sms_tiger_catalog.js" %}
+{% include "link_provider_tabs.js" %}
 
 function configGroups() {
   const groups = {};
@@ -6653,7 +6654,8 @@ function renderMixedConfigSectionV2(name, fields, intro) {
       ${renderConfigSectionHead(name, intro || '')}
       ${extra}
       ${switches.length ? `<div class="config-switches-v2">${switches.map(f => renderFeatureSwitchField(f, { withIcon: false })).join('')}</div>` : ''}
-      ${inputs.length ? `<div class="config-section-v2-body">${inputs.map(renderConfigPlainFieldV2).join('')}</div>` : ''}
+      ${name === '提链' ? renderLinkConfigFields(inputs, renderConfigPlainFieldV2, true) :
+        inputs.length ? `<div class="config-section-v2-body">${inputs.map(renderConfigPlainFieldV2).join('')}</div>` : ''}
       <div class="config-section-v2-actions">
         <button type="button" class="btn primary" data-save-config-v2>保存</button>
       </div>

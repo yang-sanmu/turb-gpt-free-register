@@ -112,7 +112,21 @@ EMAIL_SOURCE = "outlook,generic_api,imap"
 - 配置页支持热加载，保存后无需重启。
 - Roxy 团队/项目可在配置页获取并保存。
 
-### Nerver UPI 提链
+### 提链服务配置
+
+新旧 WebUI 的「配置 → 提链」都可以分别编辑 CDK 提链服务、Colorarr PIX、Nerver UPI 和 Lumen Flow。上方「提链服务」决定保存后使用的平台。切换下方标签不会改变服务，跨标签的修改可以一起保存。
+
+#### Colorarr PIX 仅提链
+
+选择 [Colorarr PIX](https://pix.colorarr.ggff.net/)，确认服务地址可信，填写 `EXT-` 开头的提链卡密并保存。也可以在 `.env` 设置 `LINK_PROVIDER="pix"` 和 `PIX_CDK`。原 CDK 服务的 `EXTRACT_LINK_TYPE="pix"` 仍使用原接口。
+
+各入口都会将账号访问令牌和卡密提交到 `PIX_API_BASE`。单账号和勾选批量仍按账号单独提交。默认请求试用优惠，只提取支付链接，不发起支付。成功出链扣 1 次。链接、二维码和到期时间按平台返回值显示。
+
+「一键提链」调用官网原生批量接口，每批最多 500 个账号，超出后依次提交。启动时读取卡密、PIX 通道和全站并发上限，取三者与本批账号数的最小值。进度弹窗显示本批并发数。「停止排队」会停止后续批次，已提交的批次继续收取结果。
+
+在「一键提链」弹窗中点击「查询 PIX 余量」可查看已保存卡密的可用次数。平台内重试次数 `PIX_RETRY_COUNT` 默认 2 次，轮询间隔 `PIX_POLL_INTERVAL` 默认 3 秒，总超时 `PIX_TIMEOUT` 默认 300 秒。若显示「结果待确认」，请先到平台的「查卡历史」核对再决定是否重提，避免重复扣次。
+
+#### Nerver UPI 提链
 
 在 WebUI「提链」中选择 `Nerver UPI`，填写代理池，并通过「Nerver UPI 接口模式」切换：
 

@@ -11,13 +11,14 @@ import json
 import random
 import time
 from dataclasses import dataclass
+from functools import partial
 from typing import Callable
 
 from curl_cffi import requests as curl_requests
 
 from config import link_providers as cfg
 from config.proxy import normalize_proxy_url
-from core import db
+from core import db, pix_client
 
 
 @dataclass(frozen=True)
@@ -132,6 +133,7 @@ def run_lumen_flow(*, account_id: int, access_token: str) -> dict:
 
 
 PROVIDERS = {
+    "pix": LinkProvider("pix", "pix", pix_client.run_single),
     "nerver_upi": LinkProvider("nerver_upi", "upi", run_nerver_upi),
     "lumen_flow": LinkProvider("lumen_flow", "ideal", run_lumen_flow),
 }
@@ -148,3 +150,11 @@ def active() -> LinkProvider | None:
         pm = str(getattr(cfg, "LUMEN_FLOW_PAYMENT_METHOD", "IDEAL") or "IDEAL").strip().lower() or "ideal"
         return LinkProvider("lumen_flow", pm, run_lumen_flow)
     return PROVIDERS[name]
+
+
+def for_submission() -> LinkProvider | None:
+    """入队前校验 PIX 配置，确保同一批次内的地址和卡密不受热加载影响。"""
+    provider = active()
+    if provider and provider.name == "pix":
+        return LinkProvider(provider.name, provider.link_type, partial(provider.run, options=pix_client.settings()))
+    return provider
