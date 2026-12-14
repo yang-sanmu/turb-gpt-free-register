@@ -398,6 +398,10 @@
     .codex-filter-v2 .acc-v2-date-select.open .acc-v2-date-select-btn {
       border-color: #377DFF;
     }
+    .accounts-filter-v2 .acc-v2-date-select-btn.is-active,
+    .codex-filter-v2 .acc-v2-date-select-btn.is-active {
+      border-color: #377DFF; background: #EBF2FF; color: #377DFF; font-weight: 500;
+    }
     .accounts-filter-v2 .acc-v2-date-select-btn::after,
     .codex-filter-v2 .acc-v2-date-select-btn::after {
       content: ""; position: absolute; right: 10px; top: 50%;
@@ -2242,6 +2246,14 @@
           </label>
           <button type="button" class="acc-v2-toggle" id="showArchivedAccountsV2" aria-pressed="false" title="默认只显示未归档账号；开启后单独查看归档账号">查看归档</button>
           <button type="button" class="acc-v2-toggle" id="showPlusAccountsOnlyV2" aria-pressed="false" title="只查询/显示已开通套餐的账号">已开通套餐</button>
+          <div class="acc-v2-date-select" id="paidDateSelectAccountsV2">
+            <button type="button" class="acc-v2-date-select-btn" id="btnPaidDateFilterAccountsV2" title="按推算支付日期范围筛选已开通套餐账号（优先按续费/到期周期反推，缺失时回退最后一次提链成功时间）">💳 支付日期</button>
+            <div class="acc-v2-date-select-menu" id="paidDateFilterPanelAccountsV2"></div>
+          </div>
+          <div class="hidden">
+            <input type="date" id="paidFromAccountsV2">
+            <input type="date" id="paidToAccountsV2">
+          </div>
           <button type="button" class="acc-v2-toggle" id="showPlusTrialAccountsOnlyV2" aria-pressed="false" title="只查询/显示当前为 free 且存在 eligible_promo_campaigns 套餐优惠的账号，不限 Plus">有套餐优惠</button>
           <label class="acc-v2-inline" title="指定 eligible_promo_campaigns 中的套餐类型；留空表示全部优惠类型">优惠类型
             <select id="promoTypeFilterV2"><option value="">全部</option><option value="plus">Plus</option><option value="pro">Pro</option><option value="go">Go</option><option value="team">Team</option><option value="business">Business</option></select>
@@ -3333,6 +3345,12 @@ function getCodexBulkWorkers() {
   const el = document.getElementById('codexBulkWorkersV2');
   return Math.max(1, Math.min(16, Number((el && el.value) || 3)));
 }
+function getAccountsPaidDateFilter() {
+  return {
+    paid_from: (document.getElementById('paidFromAccountsV2')?.value || '').trim(),
+    paid_to: (document.getElementById('paidToAccountsV2')?.value || '').trim(),
+  };
+}
 function getAccountsPlanFilter() {
   if (SHOW_PLUS_ACCOUNTS_ONLY) return 'plus';
   if (SHOW_PLUS_TRIAL_ACCOUNTS_ONLY) {
@@ -3356,8 +3374,10 @@ async function loadAccounts() {
     const q = getAccountsQuery();
     const dateFrom = document.getElementById('dateFromAccountsV2')?.value || '';
     const dateTo = document.getElementById('dateToAccountsV2')?.value || '';
+    const paidFrom = document.getElementById('paidFromAccountsV2')?.value || '';
+    const paidTo = document.getElementById('paidToAccountsV2')?.value || '';
     const p = PAGERS.accounts;
-    const res = await api(`/api/accounts?paged=1&page=${encodeURIComponent(p.page)}&page_size=${encodeURIComponent(p.size)}&archived=${encodeURIComponent(archived)}&plan=${encodeURIComponent(plan)}&codex_status=${encodeURIComponent(codex)}&totp_status=${encodeURIComponent(totp)}&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}`, {signal: controller.signal});
+    const res = await api(`/api/accounts?paged=1&page=${encodeURIComponent(p.page)}&page_size=${encodeURIComponent(p.size)}&archived=${encodeURIComponent(archived)}&plan=${encodeURIComponent(plan)}&codex_status=${encodeURIComponent(codex)}&totp_status=${encodeURIComponent(totp)}&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}&paid_from=${encodeURIComponent(paidFrom)}&paid_to=${encodeURIComponent(paidTo)}`, {signal: controller.signal});
     // 有更新请求时丢弃旧快照，finally 合并读取最新列表。
     if (accountsReloadPending) return;
     ACCOUNTS = res.items || [];
@@ -3401,8 +3421,10 @@ async function pollAccountPlanStatuses() {
     const q = getAccountsQuery();
     const dateFrom = document.getElementById('dateFromAccountsV2')?.value || '';
     const dateTo = document.getElementById('dateToAccountsV2')?.value || '';
+    const paidFrom = document.getElementById('paidFromAccountsV2')?.value || '';
+    const paidTo = document.getElementById('paidToAccountsV2')?.value || '';
     const p = PAGERS.accounts;
-    const snapshot = await api(`/api/accounts/plan-check-status?page=${encodeURIComponent(p.page)}&page_size=${encodeURIComponent(p.size)}&archived=${encodeURIComponent(archived)}&plan=${encodeURIComponent(plan)}&codex_status=${encodeURIComponent(codex)}&totp_status=${encodeURIComponent(totp)}&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}`);
+    const snapshot = await api(`/api/accounts/plan-check-status?page=${encodeURIComponent(p.page)}&page_size=${encodeURIComponent(p.size)}&archived=${encodeURIComponent(archived)}&plan=${encodeURIComponent(plan)}&codex_status=${encodeURIComponent(codex)}&totp_status=${encodeURIComponent(totp)}&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}&paid_from=${encodeURIComponent(paidFrom)}&paid_to=${encodeURIComponent(paidTo)}`);
     const items = snapshot.items || [];
     const accountById = new Map(ACCOUNTS.map(r => [Number(r.id), r]));
     const hasUnknown = items.some(item => !accountById.has(Number(item.id)));
@@ -3622,11 +3644,20 @@ function _planCell(r) {
   if (discount) parts.push(discount);
   const text = parts.length ? `${plan}（${parts.join('/')}）` : plan;
   const detail = [title];
+  let paidSubHtml = '';
+  if (r.plan_paid_at) {
+    const paidSrc = r.plan_paid_at_source === 'billing_cycle' ? '周期反推'
+      : (r.plan_paid_at_source === 'extract_link' ? '提链时间' : '');
+    const paidText = _fmtPlanTime(r.plan_paid_at, false) || String(r.plan_paid_at).replace('T', ' ').slice(0, 16);
+    const paidTip = `推算支付: ${paidText}${paidSrc ? `（${paidSrc}）` : ''}`;
+    detail.push(paidTip);
+    paidSubHtml = `<div class="acc-v2-sub" title="${esc(paidTip)}">支付 ${esc(paidText)}</div>`;
+  }
   if (expireRaw) detail.push(`到期时间: ${expireRaw}`);
   if (r.plan_renews_at) detail.push(`续费时间: ${r.plan_renews_at}`);
   if (r.discount_expires_at) detail.push(`折扣结束: ${r.discount_expires_at}`);
   if (r.discount_promo_campaign_id) detail.push(`优惠: ${r.discount_promo_campaign_id}`);
-  return _promoStackHtml(text, cls, promoSummaries, detail.join('；'));
+  return `${_promoStackHtml(text, cls, promoSummaries, detail.join('；'))}${paidSubHtml}`;
 }
 function _planAction(r) {
   if (['queued','running'].includes(r.plan_check_status)) {
@@ -4278,11 +4309,22 @@ async function applyAccountsArchivedFilter(on) {
   await loadAccounts();
   await pollAccountPlanStatuses();
 }
+let paidDateFilterCtrlV2 = null;
+function clearAccountsPaidDateFilter() {
+  if (paidDateFilterCtrlV2) {
+    paidDateFilterCtrlV2.clear(true);
+    return;
+  }
+  const f = document.getElementById('paidFromAccountsV2'); if (f) f.value = '';
+  const t = document.getElementById('paidToAccountsV2'); if (t) t.value = '';
+}
 async function applyAccountsPlusFilter(on) {
   SHOW_PLUS_ACCOUNTS_ONLY = !!on;
   if (SHOW_PLUS_ACCOUNTS_ONLY) {
     SHOW_PLUS_TRIAL_ACCOUNTS_ONLY = false;
     SHOW_FREE_ACCOUNTS_ONLY = false;
+  } else {
+    clearAccountsPaidDateFilter();
   }
   setAccountsFilterToggle($('#showPlusAccountsOnlyV2'), SHOW_PLUS_ACCOUNTS_ONLY);
   setAccountsFilterToggle($('#showPlusTrialAccountsOnlyV2'), SHOW_PLUS_TRIAL_ACCOUNTS_ONLY);
@@ -4297,6 +4339,7 @@ async function applyAccountsPlusTrialFilter(on) {
   if (SHOW_PLUS_TRIAL_ACCOUNTS_ONLY) {
     SHOW_PLUS_ACCOUNTS_ONLY = false;
     SHOW_FREE_ACCOUNTS_ONLY = false;
+    clearAccountsPaidDateFilter();
   }
   setAccountsFilterToggle($('#showPlusAccountsOnlyV2'), SHOW_PLUS_ACCOUNTS_ONLY);
   setAccountsFilterToggle($('#showPlusTrialAccountsOnlyV2'), SHOW_PLUS_TRIAL_ACCOUNTS_ONLY);
@@ -4311,6 +4354,7 @@ async function applyAccountsFreeFilter(on) {
   if (SHOW_FREE_ACCOUNTS_ONLY) {
     SHOW_PLUS_ACCOUNTS_ONLY = false;
     SHOW_PLUS_TRIAL_ACCOUNTS_ONLY = false;
+    clearAccountsPaidDateFilter();
   }
   setAccountsFilterToggle($('#showPlusAccountsOnlyV2'), SHOW_PLUS_ACCOUNTS_ONLY);
   setAccountsFilterToggle($('#showPlusTrialAccountsOnlyV2'), SHOW_PLUS_TRIAL_ACCOUNTS_ONLY);
@@ -4391,6 +4435,27 @@ async function refreshAccountsList(btn) {
     fromId: 'dateFromAccountsV2',
     toId: 'dateToAccountsV2',
     onApply: () => { ACCOUNT_SELECTED.clear(); PAGERS.accounts.page = 1; loadAccounts(); },
+  });
+  paidDateFilterCtrlV2 = bindDateFilterPanel({
+    btnId: 'btnPaidDateFilterAccountsV2',
+    panelId: 'paidDateFilterPanelAccountsV2',
+    fromId: 'paidFromAccountsV2',
+    toId: 'paidToAccountsV2',
+    defaultLabel: '💳 支付日期',
+    icon: '💳',
+    allowOpenStart: true,
+    beforeDays: [3, 5],
+    onApply: async () => {
+      const { paid_from, paid_to } = getAccountsPaidDateFilter();
+      if (paid_from || paid_to) {
+        await applyAccountsPlusFilter(true);
+      } else {
+        ACCOUNT_SELECTED.clear();
+        PAGERS.accounts.page = 1;
+        await loadAccounts();
+        await pollAccountPlanStatuses();
+      }
+    },
   });
 })();
 
@@ -4509,10 +4574,20 @@ async function copySelectedAccountTokens() {
   } catch(err) { showToast('复制失败: ' + err.message); }
 }
 
-function bindDateFilterPanel({ btnId, panelId, fromId, toId, onApply }) {
+function bindDateFilterPanel({
+  btnId,
+  panelId,
+  fromId,
+  toId,
+  onApply,
+  defaultLabel = '📅 日期筛选',
+  icon = '📅',
+  allowOpenStart = false,
+  beforeDays = [],
+}) {
   const btn = document.getElementById(btnId);
   const panel = document.getElementById(panelId);
-  if (!btn || !panel) return;
+  if (!btn || !panel) return null;
   const wrap = panel.closest('.acc-v2-date-select');
   const now = new Date();
   let viewY = now.getFullYear();
@@ -4528,12 +4603,16 @@ function bindDateFilterPanel({ btnId, panelId, fromId, toId, onApply }) {
     const t = document.getElementById(toId); if (t) t.value = end;
   };
   const syncBtnText = () => {
-    btn.textContent = (start || end) ? `📅 ${start || '…'} ~ ${end || '…'}` : '📅 日期筛选';
+    if (start && end) btn.textContent = `${icon} ${start} ~ ${end}`;
+    else if (start) btn.textContent = `${icon} ${start} 起`;
+    else if (end) btn.textContent = `${icon} 截至 ${end}`;
+    else btn.textContent = defaultLabel;
+    btn.classList.toggle('is-active', !!(start || end));
   };
   const close = () => {
     if (wrap) wrap.classList.remove('open');
     else panel.classList.remove('open');
-    // 只选了开始/结束其中一端就关闭 → 还原到打开前的完整状态，避免留下残缺筛选
+    // 只选了开始/结束其中一端且未确认应用就关闭 → 还原到打开前的完整状态，避免留下残缺筛选
     if (dirty && !(start && end)) {
       start = openSnapshot.start;
       end = openSnapshot.end;
@@ -4542,6 +4621,7 @@ function bindDateFilterPanel({ btnId, panelId, fromId, toId, onApply }) {
     }
     dirty = false;
   };
+  if (wrap) wrap._closeDatePanel = close;
 
   const render = () => {
     const y = viewY, m = viewM;
@@ -4553,6 +4633,15 @@ function bindDateFilterPanel({ btnId, panelId, fromId, toId, onApply }) {
     for (let day = 1; day <= dim; day++) cells.push({ d: new Date(y, m, day), other: false });
     let tail = 1;
     while (cells.length % 7 !== 0) cells.push({ d: new Date(y, m + 1, tail++), other: true });
+    const beforeBtns = (beforeDays || []).map(days =>
+      `<button type="button" class="jobs-tb-btn" data-quick-date="before-${days}" title="筛选 ${days} 天前及更早的日期">${days}天前</button>`
+    ).join('');
+    const openStartBtn = (allowOpenStart && start && !end)
+      ? `<button type="button" class="jobs-tb-btn jobs-tb-btn--primary" data-quick-date="from-start">仅起始日起</button>`
+      : '';
+    const tipText = allowOpenStart
+      ? '点选起止日期；双击单日；单选后可点「仅起始日起」'
+      : '双击某个日期，只看当天';
     panel.innerHTML = `
       <div class="cal">
         <div class="cal-head">
@@ -4566,7 +4655,7 @@ function bindDateFilterPanel({ btnId, panelId, fromId, toId, onApply }) {
             const ds = fmt(d);
             const cls = ['cal-cell'];
             if (other) cls.push('other');
-            if (start && end && ds > start && ds < end) cls.push('in-range');
+            if ((start && end && ds > start && ds < end) || (!start && end && ds < end)) cls.push('in-range');
             if (ds === start || ds === end) cls.push(ds === start && ds === end ? 'start end' : (ds === start ? 'start' : 'end'));
             return `<button type="button" class="${cls.join(' ')}" data-date="${ds}" data-other="${other ? 1 : 0}">${d.getDate()}</button>`;
           }).join('')}
@@ -4577,8 +4666,11 @@ function bindDateFilterPanel({ btnId, panelId, fromId, toId, onApply }) {
             <button type="button" class="jobs-tb-btn" data-quick-date="yesterday">昨天</button>
             <button type="button" class="jobs-tb-btn" data-quick-date="3d">近3天</button>
             <button type="button" class="jobs-tb-btn" data-quick-date="7d">近7天</button>
+            ${beforeBtns}
+            ${openStartBtn}
+            <button type="button" class="jobs-tb-btn" data-quick-date="clear">清空</button>
           </div>
-          <div class="cal-foot-tip">双击某个日期，只看当天</div>
+          <div class="cal-foot-tip">${tipText}</div>
         </div>
       </div>`;
     panel.querySelectorAll('[data-cal-nav]').forEach(b => b.addEventListener('click', (e) => {
@@ -4598,10 +4690,15 @@ function bindDateFilterPanel({ btnId, panelId, fromId, toId, onApply }) {
       dirty = true;
       if (!start || (start && end)) { start = ds; end = ''; }
       else { end = ds; if (end < start) [start, end] = [end, start]; }
-      setHidden();
-      syncBtnText();
-      if (start && end) { close(); if (onApply) onApply(); }
-      else render();
+      if (start && end) {
+        dirty = false;
+        setHidden();
+        syncBtnText();
+        close();
+        if (onApply) onApply();
+      } else {
+        render();
+      }
     }));
     panel.querySelectorAll('[data-date]').forEach(b => b.addEventListener('dblclick', (e) => {
       e.stopPropagation();
@@ -4615,13 +4712,25 @@ function bindDateFilterPanel({ btnId, panelId, fromId, toId, onApply }) {
     }));
     panel.querySelectorAll('[data-quick-date]').forEach(b => b.addEventListener('click', (e) => {
       e.stopPropagation();
-      const en = new Date();
-      const st = new Date();
       const k = b.dataset.quickDate;
-      if (k === 'yesterday') { st.setDate(st.getDate() - 1); en.setDate(en.getDate() - 1); }
-      else if (k === '3d') st.setDate(st.getDate() - 2);
-      else if (k === '7d') st.setDate(st.getDate() - 6);
-      start = fmt(st); end = fmt(en);
+      if (k === 'clear') {
+        start = ''; end = '';
+      } else if (k === 'from-start') {
+        end = '';
+      } else if (k.startsWith('before-')) {
+        const days = Number(k.slice(7));
+        const en = new Date();
+        en.setDate(en.getDate() - days);
+        start = '';
+        end = fmt(en);
+      } else {
+        const en = new Date();
+        const st = new Date();
+        if (k === 'yesterday') { st.setDate(st.getDate() - 1); en.setDate(en.getDate() - 1); }
+        else if (k === '3d') st.setDate(st.getDate() - 2);
+        else if (k === '7d') st.setDate(st.getDate() - 6);
+        start = fmt(st); end = fmt(en);
+      }
       dirty = false;
       setHidden(); syncBtnText(); close(); if (onApply) onApply();
     }));
@@ -4630,6 +4739,9 @@ function bindDateFilterPanel({ btnId, panelId, fromId, toId, onApply }) {
   btn.addEventListener('click', (e) => {
     e.stopPropagation();
     const willOpen = wrap ? !wrap.classList.contains('open') : !panel.classList.contains('open');
+    document.querySelectorAll('.acc-v2-date-select.open').forEach(el => {
+      if (el !== wrap && typeof el._closeDatePanel === 'function') el._closeDatePanel();
+    });
     close();
     if (willOpen) {
       openSnapshot = { start, end };
@@ -4643,6 +4755,19 @@ function bindDateFilterPanel({ btnId, panelId, fromId, toId, onApply }) {
     close();
   });
   syncBtnText();
+  return {
+    clear(silent = false) {
+      start = '';
+      end = '';
+      openSnapshot = { start: '', end: '' };
+      dirty = false;
+      if (wrap) wrap.classList.remove('open');
+      else panel.classList.remove('open');
+      setHidden();
+      syncBtnText();
+      if (!silent && onApply) onApply();
+    },
+  };
 }
 
 function copySelectedAccountEmails() {

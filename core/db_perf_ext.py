@@ -584,7 +584,10 @@ def install_db(db_module) -> None:
                 row["extract_link_ok"] = ok
                 row["extract_link_checked_at"] = result.get("checked_at") or db._now()
                 if status in {"success", "failed", "stopped"}:
-                    row["extract_link_completed_at"] = db._now()
+                    completed_at = db._now()
+                    row["extract_link_completed_at"] = completed_at
+                    if ok:
+                        row["extract_link_last_success_at"] = completed_at
                 row["extract_link_error"] = None if ok or status == "running" else result.get("error")
                 if result.get("message") is not None:
                     row["extract_link_message"] = result.get("message")
@@ -1018,6 +1021,7 @@ def install_db(db_module) -> None:
         db.mark_account_totp_setup_running = mark_account_totp_setup_running_opt
         db.update_account_totp_secret = update_account_totp_secret_opt
 
+        update_account_extract_opt._persists_last_success_at = True
         db.claim_account_extract = claim_account_extract_opt
         db.mark_account_extract_running = mark_account_extract_running_opt
         db.update_account_extract = update_account_extract_opt
@@ -1040,6 +1044,9 @@ def install_db(db_module) -> None:
         db.recover_interrupted_email_changes = recover_interrupted_email_changes_opt
         db.recover_interrupted_totp_setups = recover_interrupted_totp_setups_opt
         db.recover_interrupted_live_checks = recover_interrupted_live_checks_opt
+
+        from core import paid_date_filter_ext
+        paid_date_filter_ext.install_db(db)
 
         _INSTALLED_DB = True
 
@@ -1127,3 +1134,5 @@ def install_webui(app) -> None:
         return jsonify({"ok": True, "field": field, "values": values, "count": len(values), "skipped": skipped})
 
     app.view_functions["api_accounts_secret_bulk"] = api_accounts_secret_bulk_opt
+    from core import paid_date_filter_ext
+    paid_date_filter_ext.install_webui(app)

@@ -356,6 +356,11 @@ function startAccountInspection(mode = 'inspection', retry = null) {
     totp_status: typeof getAccountsTotpFilter === 'function' ? getAccountsTotpFilter() : '',
     date_from: value('dateFromAccountsV2'), date_to: value('dateToAccountsV2'),
   };
+  if (typeof getAccountsPaidDateFilter === 'function') {
+    const paid = getAccountsPaidDateFilter() || {};
+    if (paid.paid_from) inspectionFilters.paid_from = paid.paid_from;
+    if (paid.paid_to) inspectionFilters.paid_to = paid.paid_to;
+  }
   document.getElementById('inspectionFailedOption').hidden = mode === 'inspection';
   document.getElementById('inspectionFailedOption').textContent = `最近一次${inspectionStageName(mode)}失败`;
   document.getElementById('inspectionHistoryFailedOption').hidden = !retry;
