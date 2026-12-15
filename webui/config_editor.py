@@ -773,7 +773,7 @@ EDITABLE_FIELDS = [
     {"key": "PIX_POLL_INTERVAL", "file": "link_providers.py", "type": "int", "group": "提链",
      "label": "轮询间隔（秒）", "help": "查询远端进度的间隔，默认 3 秒。"},
     {"key": "PIX_TIMEOUT", "file": "link_providers.py", "type": "int", "group": "提链",
-     "label": "等待超时（秒）", "help": "一键提链按批计时，其他入口按账号计时，默认 300 秒。"},
+     "label": "等待超时（秒）", "help": "一键提链按单批无新进度超时计时（有进展自动续期），其他入口按账号计时，默认 300 秒。"},
     {"key": "LUMEN_FLOW_API_BASE", "file": "link_providers.py", "type": "str", "group": "提链",
      "label": "Lumen Flow 地址", "help": "默认 https://api.int31.space"},
     {"key": "LUMEN_FLOW_CDK", "file": "link_providers.py", "type": "str", "group": "提链",

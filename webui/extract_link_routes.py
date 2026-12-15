@@ -145,6 +145,8 @@ def register_routes(app) -> None:
             succ_size = max(1, min(500, int(request.args.get("succeeded_size", 200))))
             fail_page = max(1, int(request.args.get("failed_page", 1)))
             fail_size = max(1, min(200, int(request.args.get("failed_size", 100))))
+            skip_page = max(1, int(request.args.get("skipped_canceled_page", 1)))
+            skip_size = max(1, min(200, int(request.args.get("skipped_canceled_size", 100))))
         except (ValueError, TypeError):
             return jsonify({"ok": False, "error": "分页参数无效"}), 400
         detail = batch_extract_link_service.get_run_detail(
@@ -153,6 +155,8 @@ def register_routes(app) -> None:
             succeeded_offset=(succ_page - 1) * succ_size,
             failed_limit=fail_size,
             failed_offset=(fail_page - 1) * fail_size,
+            skipped_canceled_limit=skip_size,
+            skipped_canceled_offset=(skip_page - 1) * skip_size,
         )
         if detail is None:
             return jsonify({"ok": False, "error": "一键提链任务不存在"}), 404

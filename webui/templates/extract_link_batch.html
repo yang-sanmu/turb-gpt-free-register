@@ -98,6 +98,7 @@
   .eb-link-url { display: inline-block; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #1d4ed8; text-decoration: none; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
   .eb-link-url:hover { text-decoration: underline; }
   .eb-reason { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 460px; color: #9f1239; }
+  .eb-reason--muted { color: #475569; }
   .eb-empty { padding: 34px 16px; text-align: center; color: #94a3b8; font-size: 13px; }
   .eb-empty strong { display: block; color: #475569; font-size: 14px; margin-bottom: 4px; }
   .eb-mini-progress { width: 88px; height: 5px; border-radius: 999px; background: #e8eef5; overflow: hidden; display: inline-block; vertical-align: middle; margin-right: 6px; }
@@ -142,6 +143,7 @@
         <option value="filtered">当前筛选结果（所有分页）</option>
         <option value="selected">已勾选账号</option>
         <option value="history_failed" id="ebHistoryFailedOption" hidden>重试历史任务的失败项</option>
+        <option value="history_skipped_canceled" id="ebHistorySkippedCanceledOption" hidden>重试历史任务的跳过/取消项</option>
       </select>
 
       <label style="display:flex;align-items:center;gap:8px;margin-top:12px;font-size:13px;cursor:pointer">
@@ -286,7 +288,8 @@
     <div class="eb-tabs" role="tablist">
       <button type="button" class="eb-tab eb-tab--good is-active" data-eb-tab="succeeded" onclick="switchBatchExtractTab('succeeded')">实时成功 (<span id="ebTabCountSucceeded">0</span>)</button>
       <button type="button" class="eb-tab" data-eb-tab="active" onclick="switchBatchExtractTab('active')">进行中 / 排队 (<span id="ebTabCountActive">0</span>)</button>
-      <button type="button" class="eb-tab" data-eb-tab="failed" onclick="switchBatchExtractTab('failed')">失败 / 跳过 (<span id="ebTabCountFailed">0</span>)</button>
+      <button type="button" class="eb-tab" data-eb-tab="failed" onclick="switchBatchExtractTab('failed')">失败 (<span id="ebTabCountFailed">0</span>)</button>
+      <button type="button" class="eb-tab" data-eb-tab="skipped_canceled" onclick="switchBatchExtractTab('skipped_canceled')">跳过 / 取消 (<span id="ebTabCountSkippedCanceled">0</span>)</button>
       <button type="button" class="eb-tab" data-eb-tab="history" onclick="switchBatchExtractTab('history')">历史任务</button>
     </div>
 
@@ -313,12 +316,17 @@
       <div id="ebActiveContent"></div>
     </div>
 
-    <!-- Tab 3: 失败 / 跳过 -->
+    <!-- Tab 3: 失败 -->
     <div id="ebPanelFailed" hidden>
       <div id="ebFailedContent"></div>
     </div>
 
-    <!-- Tab 4: 历史记录 -->
+    <!-- Tab 4: 跳过 / 取消 -->
+    <div id="ebPanelSkippedCanceled" hidden>
+      <div id="ebSkippedCanceledContent"></div>
+    </div>
+
+    <!-- Tab 5: 历史记录 -->
     <div id="ebPanelHistory" hidden>
       <div id="ebHistoryContent"></div>
     </div>
@@ -329,6 +337,7 @@
       <button class="eb-btn eb-btn--danger" id="ebBtnStopQueue" type="button" onclick="stopBatchExtractRun(false)" hidden>停止排队</button>
       <button class="eb-btn eb-btn--danger" id="ebBtnForceCancel" type="button" onclick="stopBatchExtractRun(true)" hidden>强制取消进行中</button>
       <button class="eb-btn" id="ebBtnRefreshUnknown" type="button" onclick="refreshBatchExtractUnknown()" hidden>核对待确认</button>
+      <button class="eb-btn" id="ebBtnRetrySkippedCanceled" type="button" onclick="retryBatchExtractSkippedCanceled()" hidden>重试跳过/取消项</button>
       <button class="eb-btn eb-btn--primary" id="ebBtnRetryFailed" type="button" onclick="retryBatchExtractFailed()" hidden>重试失败项</button>
     </div>
   </div>
@@ -396,7 +405,13 @@
     succeeded: '提链成功', skipped: '已跳过', canceled: '已取消', result_unknown: '待确认',
   };
   const EB_ELIGIBILITY_LABELS = { all: '所有账号', plus_trial: '仅可 Plus 试用' };
-  const EB_SCOPE_LABELS = { all: '全部', filtered: '当前筛选', selected: '已勾选', history_failed: '重试失败项' };
+  const EB_SCOPE_LABELS = {
+    all: '全部',
+    filtered: '当前筛选',
+    selected: '已勾选',
+    history_failed: '重试失败项',
+    history_skipped_canceled: '重试跳过/取消项',
+  };
 
   function ebEsc(s) {
     return typeof esc === 'function' ? esc(s) : String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -491,7 +506,7 @@
     };
     if (scope === 'filtered') payload.filters = { ...ebFilters };
     if (scope === 'selected') payload.account_ids = [...ebSelectedIds];
-    if (scope === 'history_failed') payload.source_run_id = ebSourceRunId;
+    if (scope === 'history_failed' || scope === 'history_skipped_canceled') payload.source_run_id = ebSourceRunId;
 
     if (ebProviderSummary?.provider === 'lumen_flow') {
       const pm = document.getElementById('ebLumenPaymentMethod').value;
@@ -728,10 +743,12 @@
       if (emailSuffix) ebFilters.email_suffix = emailSuffix;
     }
 
+    const retryScope = retry?.scope === 'history_skipped_canceled' ? 'history_skipped_canceled' : 'history_failed';
     document.getElementById('ebArchivedLabel').textContent = ebArchivedName(ebArchived);
     document.getElementById('ebHistoryFailedOption').hidden = !retry;
+    document.getElementById('ebHistorySkippedCanceledOption').hidden = !retry;
     const scopeSel = document.getElementById('ebScopeSelect');
-    scopeSel.value = retry ? 'history_failed' : 'all';
+    scopeSel.value = retry ? retryScope : 'all';
     const eligVal = retry?.eligibility || 'all';
     document.querySelectorAll('input[name="ebEligibility"]').forEach(el => { el.checked = (el.value === eligVal); });
     document.getElementById('ebSkipSucceeded').checked = true;
@@ -818,7 +835,7 @@
         }
         const payBtnReset = document.getElementById('ebBtnCheckAllPaymentStatus');
         if (payBtnReset) payBtnReset.textContent = '检查支付状态';
-        for (const btnId of ['ebBtnStopQueue', 'ebBtnForceCancel', 'ebBtnRefreshUnknown', 'ebBtnRetryFailed']) {
+        for (const btnId of ['ebBtnStopQueue', 'ebBtnForceCancel', 'ebBtnRefreshUnknown', 'ebBtnRetryFailed', 'ebBtnRetrySkippedCanceled']) {
           const el = document.getElementById(btnId);
           if (el) el.hidden = true;
         }
@@ -839,6 +856,7 @@
     document.getElementById('ebPanelSucceeded').hidden = ebActiveTab !== 'succeeded';
     document.getElementById('ebPanelActive').hidden = ebActiveTab !== 'active';
     document.getElementById('ebPanelFailed').hidden = ebActiveTab !== 'failed';
+    document.getElementById('ebPanelSkippedCanceled').hidden = ebActiveTab !== 'skipped_canceled';
     document.getElementById('ebPanelHistory').hidden = ebActiveTab !== 'history';
   }
 
@@ -1223,7 +1241,7 @@
     if (!items.length) {
       ebLastMarkup.delete('succeeded_sig');
       const running = ['queued', 'running'].includes(ebCurrentDetail?.run?.status);
-      ebSetHtmlIfChanged(wrap, 'succeeded', `<div class="eb-empty"><strong>${running ? '等待首批提链成功结果…' : '本任务暂无提链成功项'}</strong><p>${running ? '任意账号提链成功后，支付链接与二维码会第一时间出现在这里。' : '可在「失败 / 跳过」页查看原因或发起失败项重试。'}</p></div>`);
+      ebSetHtmlIfChanged(wrap, 'succeeded', `<div class="eb-empty"><strong>${running ? '等待首批提链成功结果…' : '本任务暂无提链成功项'}</strong><p>${running ? '任意账号提链成功后，支付链接与二维码会第一时间出现在这里。' : '可在「失败」或「跳过 / 取消」页查看原因，或点击下方重试按钮。'}</p></div>`);
       return;
     }
 
@@ -1331,7 +1349,7 @@
     const items = ebCurrentDetail?.failed || [];
     const total = Number(ebCurrentDetail?.failed_total || 0);
     if (!items.length) {
-      ebSetHtmlIfChanged(wrap, 'failed', '<div class="eb-empty"><strong>暂无失败、跳过或取消记录</strong></div>');
+      ebSetHtmlIfChanged(wrap, 'failed', '<div class="eb-empty"><strong>暂无失败记录</strong></div>');
       return;
     }
     const rows = items.map(it => {
@@ -1349,6 +1367,37 @@
     const more = total > items.length ? `<p class="eb-hint" style="margin-bottom:8px">展示最新 ${items.length} 条（共 ${total} 条）。</p>` : '';
     ebSetHtmlIfChanged(wrap, 'failed', `${more}<div class="eb-table-wrap"><table class="eb-table">
       <thead><tr><th>账号 ID</th><th>邮箱</th><th>状态</th><th>错误码</th><th>原因详情</th><th>远端任务 ID</th><th>时间</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>`);
+  }
+
+  function ebRenderSkippedCanceledTable() {
+    const wrap = document.getElementById('ebSkippedCanceledContent');
+    const items = ebCurrentDetail?.skipped_canceled || [];
+    const total = Number(ebCurrentDetail?.skipped_canceled_total || 0);
+    if (!items.length) {
+      ebSetHtmlIfChanged(wrap, 'skipped_canceled', '<div class="eb-empty"><strong>暂无跳过、取消或待确认记录</strong></div>');
+      return;
+    }
+    const rows = items.map(it => {
+      const st = it.status || 'skipped';
+      const reasonCls = st === 'result_unknown' ? 'eb-reason' : 'eb-reason eb-reason--muted';
+      return `<tr>
+        <td>#${ebEsc(it.account_id)}</td>
+        <td>${ebEsc(it.email)}</td>
+        <td><span class="eb-pill eb-pill--${ebEsc(st)}">${ebEsc(EB_STATUS_LABELS[st] || st)}</span></td>
+        <td class="${reasonCls}">${ebEsc(it.error || it.message || '—')}</td>
+        <td style="font-family:monospace;font-size:11px;color:#64748b">${ebEsc(it.remote_task_id || '—')}</td>
+        <td>${ebEsc(ebFormatTime(it.completed_at || it.updated_at))}</td>
+      </tr>`;
+    }).join('');
+    const unknownCnt = Number(ebCurrentDetail?.run?.unknown_count || 0);
+    const unknownHint = unknownCnt > 0
+      ? '<p class="eb-hint" style="margin-bottom:8px;color:#9a3412">其中「待确认」项需先核对远端结果，不会随「重试跳过/取消项」重提，避免重复扣次。</p>'
+      : '';
+    const more = total > items.length ? `<p class="eb-hint" style="margin-bottom:8px">展示最新 ${items.length} 条（共 ${total} 条）。</p>` : '';
+    ebSetHtmlIfChanged(wrap, 'skipped_canceled', `${unknownHint}${more}<div class="eb-table-wrap"><table class="eb-table">
+      <thead><tr><th>账号 ID</th><th>邮箱</th><th>状态</th><th>原因说明</th><th>远端任务 ID</th><th>时间</th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div>`);
   }
@@ -1410,7 +1459,8 @@
 
     document.getElementById('ebTabCountSucceeded').textContent = String(detail.succeeded_total ?? succ);
     document.getElementById('ebTabCountActive').textContent = String(active);
-    document.getElementById('ebTabCountFailed').textContent = String(detail.failed_total ?? (failed + other));
+    document.getElementById('ebTabCountFailed').textContent = String(detail.failed_total ?? failed);
+    document.getElementById('ebTabCountSkippedCanceled').textContent = String(detail.skipped_canceled_total ?? other);
 
     const isTerminal = !['queued', 'running'].includes(run.status);
     document.getElementById('ebBtnNewRun').hidden = !!ebActiveRun;
@@ -1418,8 +1468,11 @@
     document.getElementById('ebBtnForceCancel').hidden = !run.can_force_cancel;
     const canRefreshUnknown = isTerminal && run.provider === 'lumen_flow' && Number(run.unknown_count || 0) > 0;
     document.getElementById('ebBtnRefreshUnknown').hidden = !canRefreshUnknown;
-    const retryable = !ebActiveRun && isTerminal && (failed + Number(run.canceled_count || 0) + Number(run.skipped_count || 0)) > 0;
-    document.getElementById('ebBtnRetryFailed').hidden = !retryable;
+    const canRetryFailed = !ebActiveRun && isTerminal && failed > 0;
+    document.getElementById('ebBtnRetryFailed').hidden = !canRetryFailed;
+    const skippedCanceledRetryable = Number(run.skipped_count || 0) + Number(run.canceled_count || 0);
+    const canRetrySkippedCanceled = !ebActiveRun && isTerminal && skippedCanceledRetryable > 0;
+    document.getElementById('ebBtnRetrySkippedCanceled').hidden = !canRetrySkippedCanceled;
   }
 
   window.changeBatchExtractHistoryPage = function (delta) {
@@ -1447,18 +1500,23 @@
         const total = Number(r.total_count || 0);
         const proc = Number(r.processed_count || 0);
         const pct = total ? Math.min(100, Math.floor(proc / total * 100)) : 0;
-        const canRetry = !ebActiveRun && !['queued', 'running'].includes(r.status) && (Number(r.failed_count || 0) + Number(r.canceled_count || 0) + Number(r.skipped_count || 0) > 0);
+        const failedCnt = Number(r.failed_count || 0);
+        const skipCancelCnt = Number(r.skipped_count || 0) + Number(r.canceled_count || 0);
+        const isDone = !['queued', 'running'].includes(r.status);
+        const canRetryFailed = !ebActiveRun && isDone && failedCnt > 0;
+        const canRetrySkippedCanceled = !ebActiveRun && isDone && skipCancelCnt > 0;
         return `<tr>
           <td><strong>#${ebEsc(r.id)}</strong></td>
           <td>${ebEsc(r.provider_label || r.provider)} · ${ebEsc(String(r.link_type || '').toUpperCase())}</td>
           <td>${ebEsc(EB_ELIGIBILITY_LABELS[r.eligibility] || r.eligibility)} / ${ebEsc(EB_SCOPE_LABELS[r.scope] || r.scope)}</td>
           <td><span class="eb-pill eb-pill--${ebEsc(r.status)}">${ebEsc(EB_STATUS_LABELS[r.status] || r.status)}</span></td>
           <td>${proc} / ${total} (${pct}%)</td>
-          <td><strong style="color:#15803d">${Number(r.succeeded_count || 0)}</strong> / <span style="color:#be123c">${Number(r.failed_count || 0)}</span></td>
+          <td><strong style="color:#15803d">${Number(r.succeeded_count || 0)}</strong> / <span style="color:#be123c">${failedCnt}</span> / <span style="color:#b45309">${skipCancelCnt}</span></td>
           <td>${ebEsc(ebFormatTime(r.created_at))}</td>
           <td>
             <button type="button" class="eb-btn eb-btn--sm eb-btn--primary" onclick="openBatchExtractProgress(${Number(r.id)}, 'succeeded')">查看结果</button>
-            ${canRetry ? `<button type="button" class="eb-btn eb-btn--sm" onclick="retryBatchExtractRun(${Number(r.id)}, '${ebEsc(r.archived || '0')}', '${ebEsc(r.eligibility || 'all')}')">重试失败</button>` : ''}
+            ${canRetryFailed ? `<button type="button" class="eb-btn eb-btn--sm" onclick="retryBatchExtractRun(${Number(r.id)}, '${ebEsc(r.archived || '0')}', '${ebEsc(r.eligibility || 'all')}', 'history_failed')">重试失败</button>` : ''}
+            ${canRetrySkippedCanceled ? `<button type="button" class="eb-btn eb-btn--sm" onclick="retryBatchExtractRun(${Number(r.id)}, '${ebEsc(r.archived || '0')}', '${ebEsc(r.eligibility || 'all')}', 'history_skipped_canceled')">重试跳过/取消</button>` : ''}
           </td>
         </tr>`;
       }).join('');
@@ -1471,7 +1529,7 @@
         </div>
       </div>`;
       wrap.innerHTML = `<div class="eb-table-wrap"><table class="eb-table">
-        <thead><tr><th>任务</th><th>服务 / 方式</th><th>范围</th><th>状态</th><th>进度</th><th>成功 / 失败</th><th>开始时间</th><th>操作</th></tr></thead>
+        <thead><tr><th>任务</th><th>服务 / 方式</th><th>范围</th><th>状态</th><th>进度</th><th>成功 / 失败 / 跳过取消</th><th>开始时间</th><th>操作</th></tr></thead>
         <tbody>${rows}</tbody>
       </table></div>${pager}`;
     } catch (err) {
@@ -1530,6 +1588,7 @@
       renderBatchExtractSucceededTable();
       ebRenderActiveTable();
       ebRenderFailedTable();
+      ebRenderSkippedCanceledTable();
 
       const succNow = Number(detail.succeeded_total || 0);
       const nowMs = Date.now();
@@ -1591,11 +1650,12 @@
     }
   };
 
-  window.retryBatchExtractRun = function (runId, archived = '0', eligibility = 'all') {
+  window.retryBatchExtractRun = function (runId, archived = '0', eligibility = 'all', scope = 'history_failed') {
     const cached = ebRunsById.get(Number(runId)) || (ebCurrentDetail?.run && Number(ebCurrentDetail.run.id) === Number(runId) ? ebCurrentDetail.run : null);
     document.getElementById('extractBatchProgressDialog').close();
     void openBatchExtractDialog({
       runId: Number(runId),
+      scope: scope === 'history_skipped_canceled' ? 'history_skipped_canceled' : 'history_failed',
       archived: cached?.archived || archived,
       eligibility: cached?.eligibility || eligibility,
       lumen_options: cached?.lumen_options || null,
@@ -1607,7 +1667,13 @@
   window.retryBatchExtractFailed = function () {
     const run = ebCurrentDetail?.run;
     if (!run) return;
-    retryBatchExtractRun(Number(run.id), run.archived || '0', run.eligibility || 'all');
+    retryBatchExtractRun(Number(run.id), run.archived || '0', run.eligibility || 'all', 'history_failed');
+  };
+
+  window.retryBatchExtractSkippedCanceled = function () {
+    const run = ebCurrentDetail?.run;
+    if (!run) return;
+    retryBatchExtractRun(Number(run.id), run.archived || '0', run.eligibility || 'all', 'history_skipped_canceled');
   };
 
   window.copyAllBatchExtractLinks = async function (fmt = 'links') {

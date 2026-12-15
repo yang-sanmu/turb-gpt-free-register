@@ -205,6 +205,100 @@ class PixTests(unittest.TestCase):
         self.assertEqual(result["status"], "result_unknown")
         session.post.assert_called_once()
 
+    def test_multi_batch_extends_idle_timeout_while_making_progress(self):
+        session = self.mock_session()
+        accounts = {7: ("a@example.test", "token-a"), 8: ("b@example.test", "token-b")}
+        session.post.return_value = response({"batch_id": "ab", "jobs": [
+            {"index": 1, "job_id": "a"}, {"index": 2, "job_id": "b"},
+        ]})
+        session.get.side_effect = [
+            response({"running": True, "jobs": [
+                {"id": "a", "status": "done", "result": {"pix_link": "https://pay.example/a"}},
+                {"id": "b", "status": "running", "percent": 30},
+            ]}),
+            response({"running": False, "jobs": [
+                {"id": "a", "status": "done", "result": {"pix_link": "https://pay.example/a"}},
+                {"id": "b", "status": "done", "result": {"pix_link": "https://pay.example/b"}},
+            ]}),
+        ]
+        # PIX_TIMEOUT=60: 第 1 次查询在 t=50 完成账号 7 并续期到 t=110，第 2 次查询在 t=90（超过初始 60s）仍顺利完成。
+        clock = iter([0, 50, 50, 51, 90])
+        with patch.object(pix_client.time, "monotonic", side_effect=lambda: next(clock)):
+            results = dict(pix_client.iter_batch(accounts, pix_client.settings(), 2))
+        self.assertEqual(results[7]["status"], "success")
+        self.assertEqual(results[8]["status"], "success")
+        session.post.assert_called_once()
+
+    def test_multi_batch_stalled_timeout_cancels_and_confirms_end(self):
+        session = self.mock_session()
+        accounts = {7: ("a@example.test", "token-a"), 8: ("b@example.test", "token-b")}
+        session.post.side_effect = [
+            response({"batch_id": "ab", "jobs": [{"index": 1, "job_id": "a"}, {"index": 2, "job_id": "b"}]}),
+            response({"ok": True, "cancelled": 1}),
+        ]
+        session.get.side_effect = [
+            response({"running": True, "jobs": [
+                {"id": "a", "status": "done", "result": {"pix_link": "https://pay.example/a"}},
+                {"id": "b", "status": "running", "percent": 40},
+            ]}),
+            # 触发超时后，/cancel 后的确认轮询返回已停止
+            response({"running": False, "jobs": [
+                {"id": "a", "status": "done", "result": {"pix_link": "https://pay.example/a"}},
+                {"id": "b", "status": "cancelled"},
+            ]}),
+        ]
+        # t=0 启动；t=1 首次查询完成账号 7 并把无进度截止续期到 61；t=1 sleep；t=62 无新进度触发超时并自动 /cancel
+        clock = iter([0, 1, 1, 2, 62])
+        with patch.object(pix_client.time, "monotonic", side_effect=lambda: next(clock)):
+            results = dict(pix_client.iter_batch(accounts, pix_client.settings(), 2))
+        self.assertEqual(results[7]["status"], "success")
+        self.assertEqual(results[8]["status"], "failed")
+        self.assertIn("已自动停止该批次", results[8]["error"])
+        self.assertEqual(session.post.call_count, 2)
+        self.assertTrue(session.post.call_args_list[1].args[0].endswith("/api/pix/batch/ab/cancel"))
+
+    def test_multi_batch_stalled_timeout_running_false_without_item_marks_confirmed(self):
+        session = self.mock_session()
+        accounts = {7: ("a@example.test", "token-a"), 8: ("b@example.test", "token-b")}
+        session.post.side_effect = [
+            response({"batch_id": "ab"}),
+            response({"ok": True, "cancelled": 1}),
+        ]
+        session.get.side_effect = [
+            response({"running": True, "jobs": [{"batch_index": 1, "status": "done", "result": {"pix_link": "https://pay.example/a"}}]}),
+            response({"running": False, "jobs": [{"batch_index": 1, "status": "done", "result": {"pix_link": "https://pay.example/a"}}]}),
+        ]
+        clock = iter([0, 1, 1, 2, 62])
+        with patch.object(pix_client.time, "monotonic", side_effect=lambda: next(clock)):
+            results = dict(pix_client.iter_batch(accounts, pix_client.settings(), 2))
+        self.assertEqual(results[8]["status"], "result_unknown")
+        self.assertFalse(results[8]["batch_unconfirmed"])
+
+    def test_multi_batch_stalled_timeout_keeps_unconfirmed_if_cancel_unconfirmed(self):
+        session = self.mock_session()
+        accounts = {7: ("a@example.test", "token-a"), 8: ("b@example.test", "token-b")}
+        session.post.side_effect = [
+            response({"batch_id": "ab"}),
+            response({}, 500),
+        ]
+        session.get.return_value = response({"running": True, "jobs": []})
+        clock = iter([0, 1, 59, 60])
+        with patch.object(pix_client.time, "monotonic", side_effect=lambda: next(clock)):
+            results = dict(pix_client.iter_batch(accounts, pix_client.settings(), 2))
+        self.assertTrue(results[7]["batch_unconfirmed"])
+        self.assertTrue(results[8]["batch_unconfirmed"])
+
+    def test_poll_tolerates_brief_transient_outage(self):
+        session = self.mock_session()
+        session.get.side_effect = [response({}, 503)] * 7 + [response({
+            "running": False, "jobs": [{"status": "done", "result": {"pix_link": "https://pay.example/recovered"}}],
+        })]
+        final = pix_client.run_single(account_id=1, access_token="token")
+        self.assertTrue(final["ok"])
+        self.assertEqual(final["result"]["long_url"], "https://pay.example/recovered")
+        session.post.assert_called_once()
+        self.assertEqual(session.get.call_count, 8)
+
     def test_config_fields(self):
         fields = {f["key"]: f for f in EDITABLE_FIELDS if f["group"] == "提链"}
         self.assertIn("pix", [c["value"] for c in fields["LINK_PROVIDER"]["choices"]])

@@ -55,7 +55,7 @@ function createHarness() {
 
   const radioAll = { value: 'all', checked: true };
   const radioTrial = { value: 'plus_trial', checked: false };
-  const tabs = ['succeeded', 'active', 'failed', 'history'].map(name => ({
+  const tabs = ['succeeded', 'active', 'failed', 'skipped_canceled', 'history'].map(name => ({
     dataset: { ebTab: name },
     classList: {
       _active: name === 'succeeded',
@@ -168,12 +168,38 @@ function createHarness() {
         return Promise.resolve({
           ok: true,
           active: page === 1 ? { id: 42, status: 'running', total_count: 5, succeeded_count: 1 } : null,
-          items: [{ id: page === 2 ? 21 : 42, status: 'completed', total_count: 5, succeeded_count: 1, failed_count: 1, processed_count: 2, provider: 'lumen_flow', provider_label: 'Lumen Flow', link_type: 'paypal', eligibility: 'plus_trial', scope: 'all', archived: '0', lumen_options: { payment_method: 'PAYPAL', plan_name: 'chatgptgoplan', processing_mode: 'STANDARD', checkout_country: 'US', apply_promotion: 'false', promotion_campaign_id: '', promo_code: 'GO1', max_amount_cents: -1, max_concurrent: 2 }, service_status: { resolvedProcessingMode: 'STRICT' } }],
+          items: [{ id: page === 2 ? 21 : 42, status: 'completed', total_count: 5, succeeded_count: 1, failed_count: 1, skipped_count: 1, canceled_count: 2, processed_count: 5, provider: 'lumen_flow', provider_label: 'Lumen Flow', link_type: 'paypal', eligibility: 'plus_trial', scope: 'all', archived: '0', lumen_options: { payment_method: 'PAYPAL', plan_name: 'chatgptgoplan', processing_mode: 'STANDARD', checkout_country: 'US', apply_promotion: 'false', promotion_campaign_id: '', promo_code: 'GO1', max_amount_cents: -1, max_concurrent: 2 }, service_status: { resolvedProcessingMode: 'STRICT' } }],
           total: 25,
         });
       }
-      if (url === '/api/accounts/extract-link-batch/42' || url === '/api/accounts/extract-link-batch/21' || url === '/api/accounts/extract-link-batch/77') {
-        const rid = url.endsWith('/21') ? 21 : (url.endsWith('/77') ? 77 : 42);
+      if (url === '/api/accounts/extract-link-batch/42' || url === '/api/accounts/extract-link-batch/21' || url === '/api/accounts/extract-link-batch/77' || url === '/api/accounts/extract-link-batch/88') {
+        const rid = url.endsWith('/21') ? 21 : (url.endsWith('/77') ? 77 : (url.endsWith('/88') ? 88 : 42));
+        if (rid === 88) {
+          return Promise.resolve({
+            ok: true,
+            run: {
+              id: 88, status: 'stopped', provider: 'pix', provider_label: 'Colorarr PIX', link_type: 'pix',
+              eligibility: 'all', scope: 'all', archived: '0', created_at: '2026-12-15T21:47:43',
+              finished_at: '2026-12-15T22:03:19',
+              total_count: 5, processed_count: 5, succeeded_count: 1, active_count: 0, pending_count: 0,
+              failed_count: 1, skipped_count: 1, canceled_count: 1, unknown_count: 1,
+              can_stop: false, can_force_cancel: false,
+            },
+            succeeded_total: 1,
+            succeeded: [],
+            active_items: [],
+            failed_total: 1,
+            failed: [
+              { id: 801, account_id: 81, email: 'fail81@example.test', status: 'failed', failure_code: 'INELIGIBLE', error: 'PIX ineligible 今日应付非 0', remote_task_id: 'b88', completed_at: '2026-12-15T22:00:00' },
+            ],
+            skipped_canceled_total: 3,
+            skipped_canceled: [
+              { id: 804, account_id: 84, email: 'unk84@example.test', status: 'result_unknown', message: '等待超时待确认', remote_task_id: 'b88', completed_at: '2026-12-15T22:03:19' },
+              { id: 803, account_id: 83, email: 'cancel83@example.test', status: 'canceled', message: '用户已停止排队', remote_task_id: '', completed_at: '2026-12-15T22:03:19' },
+              { id: 802, account_id: 82, email: 'skip82@example.test', status: 'skipped', message: '账号已开通套餐，自动跳过', remote_task_id: '', completed_at: '2026-12-15T22:01:00' },
+            ],
+          });
+        }
         const isPixRun = rid === 77;
         const payload = {
           ok: true,
@@ -233,6 +259,8 @@ function createHarness() {
           ],
           failed_total: 0,
           failed: [],
+          skipped_canceled_total: 0,
+          skipped_canceled: [],
         };
         if (deferredDetailResolvers.get(rid) === 'pending') {
           return new Promise(resolve => { deferredDetailResolvers.set(rid, () => resolve(payload)); });
@@ -569,6 +597,68 @@ function createHarness() {
   assert.ok(h.requests.some(r => r.url === '/api/accounts/71/check-payment-status'));
   assert.equal(fakeAccPayBtn.disabled, false);
   assert.equal(fakeAccPayBtn.textContent, '查支付');
+
+  // 9. 失败与跳过/取消拆分为两个独立标签页，且支持独立的“重试失败项”和“重试跳过/取消项”
+  h.setStartedRun(false); // 确保无活跃任务，展示历史重试按钮
+  h.context.openBatchExtractProgress(88, 'failed');
+  await flush();
+  assert.equal(h.makeEl('ebTabCountFailed').textContent, '1');
+  assert.equal(h.makeEl('ebTabCountSkippedCanceled').textContent, '3');
+  assert.equal(h.makeEl('ebPanelFailed').hidden, false);
+  assert.equal(h.makeEl('ebPanelSkippedCanceled').hidden, true);
+  assert.match(h.makeEl('ebFailedContent').innerHTML, /fail81@example\.test/);
+  assert.doesNotMatch(h.makeEl('ebFailedContent').innerHTML, /cancel83@example\.test/);
+  assert.equal(h.makeEl('ebBtnRetryFailed').hidden, false);
+  assert.equal(h.makeEl('ebBtnRetrySkippedCanceled').hidden, false);
+
+  h.context.switchBatchExtractTab('skipped_canceled');
+  await flush();
+  assert.equal(h.makeEl('ebPanelFailed').hidden, true);
+  assert.equal(h.makeEl('ebPanelSkippedCanceled').hidden, false);
+  const skipHtml = h.makeEl('ebSkippedCanceledContent').innerHTML;
+  assert.match(skipHtml, /unk84@example\.test/);
+  assert.match(skipHtml, /cancel83@example\.test/);
+  assert.match(skipHtml, /skip82@example\.test/);
+  assert.match(skipHtml, /不会随「重试跳过\/取消项」重提/);
+  assert.doesNotMatch(skipHtml, /fail81@example\.test/);
+
+  // 点击“重试跳过/取消项”打开启动弹窗并选中 history_skipped_canceled
+  h.context.retryBatchExtractSkippedCanceled();
+  await flush();
+  assert.equal(h.makeEl('extractBatchStartDialog').open, true);
+  assert.equal(h.makeEl('ebHistorySkippedCanceledOption').hidden, false);
+  assert.equal(h.makeEl('ebScopeSelect').value, 'history_skipped_canceled');
+  const skipPreviewReq = [...h.requests].reverse().find(r => r.url === '/api/accounts/extract-link-batch/preview');
+  const skipPreviewBody = JSON.parse(skipPreviewReq.opts.body);
+  assert.equal(skipPreviewBody.scope, 'history_skipped_canceled');
+  assert.equal(skipPreviewBody.source_run_id, 88);
+
+  // 历史任务列表在无活跃任务时同时展示“重试失败”和“重试跳过/取消”
+  h.setStartedRun(true);
+  const origApiHist = h.context.api;
+  h.context.api = (url, opts) => {
+    if (url.startsWith('/api/accounts/extract-link-batch?page=')) {
+      return Promise.resolve({
+        ok: true,
+        active: null,
+        total: 1,
+        items: [{
+          id: 88, status: 'stopped', total_count: 5, succeeded_count: 1, failed_count: 1,
+          skipped_count: 1, canceled_count: 1, processed_count: 5,
+          provider: 'pix', provider_label: 'Colorarr PIX', link_type: 'pix',
+          eligibility: 'all', scope: 'all', archived: '0', created_at: '2026-12-15T21:47:43',
+        }],
+      });
+    }
+    return origApiHist(url, opts);
+  };
+  h.context.switchBatchExtractTab('history');
+  await flush();
+  const histHtml = h.makeEl('ebHistoryContent').innerHTML;
+  assert.match(histHtml, /重试失败/);
+  assert.match(histHtml, /重试跳过\/取消/);
+  assert.match(histHtml, /history_skipped_canceled/);
+  h.context.api = origApiHist;
 
   console.log('test_extract_link_batch_ui.cjs OK');
 })().catch(err => {

@@ -40,6 +40,8 @@ PROVIDER_LABELS = {
     "cdk": "CDK 提链服务",
 }
 
+_HISTORY_RETRY_SCOPES = frozenset({"history_failed", "history_skipped_canceled"})
+
 _NON_PAID_PLAN_NORMALIZED = frozenset({
     "",
     "free",
@@ -363,8 +365,8 @@ def _validate_request(
         raise ValueError("归档范围必须为 0（未归档）、only（已归档）或 all（全部）")
     if not isinstance(eligibility, str) or eligibility not in ("all", "plus_trial"):
         raise ValueError("提链资格范围必须为 all（所有）或 plus_trial（可Plus试用）")
-    if not isinstance(scope, str) or scope not in ("all", "filtered", "selected", "history_failed"):
-        raise ValueError("来源范围必须为 all / filtered / selected / history_failed")
+    if not isinstance(scope, str) or scope not in ("all", "filtered", "selected", "history_failed", "history_skipped_canceled"):
+        raise ValueError("来源范围必须为 all / filtered / selected / history_failed / history_skipped_canceled")
     if not isinstance(skip_succeeded, bool):
         raise ValueError("skip_succeeded 必须为布尔值")
 
@@ -404,12 +406,12 @@ def _validate_request(
         raise ValueError("只有当前筛选范围可以指定 filters")
 
     clean_source_run_id: int | None = None
-    if scope == "history_failed":
+    if scope in _HISTORY_RETRY_SCOPES:
         if type(source_run_id) is not int or not 0 < source_run_id <= 2**63 - 1:
             raise ValueError("来源一键提链任务 ID 无效")
         clean_source_run_id = source_run_id
     elif source_run_id is not None:
-        raise ValueError("只有历史失败重试可以指定 source_run_id")
+        raise ValueError("只有历史重试范围可以指定 source_run_id")
 
     resolved_lumen: dict[str, Any] | None = None
     if provider_name == "lumen_flow":
@@ -500,18 +502,27 @@ def _selection_where(
             if value:
                 where.append(f"created_at {op} ?")
                 params.append(value + (suffix if len(value) == 10 else ""))
-    elif scope == "history_failed":
+    elif scope in _HISTORY_RETRY_SCOPES:
         src = conn.execute("SELECT status FROM batch_extract_link_runs WHERE id=?", (source_run_id,)).fetchone()
         if src is None:
             raise ValueError("来源一键提链任务不存在")
         if src["status"] in ("queued", "running"):
-            raise ValueError("来源任务尚未结束，请等待完成后再重试失败项")
+            raise ValueError(
+                "来源任务尚未结束，请等待完成后再重试跳过/取消项"
+                if scope == "history_skipped_canceled"
+                else "来源任务尚未结束，请等待完成后再重试失败项"
+            )
+        status_cond = (
+            "bi.status IN ('skipped', 'canceled')"
+            if scope == "history_skipped_canceled"
+            else "bi.status = 'failed'"
+        )
         where.append(
-            """EXISTS (
+            f"""EXISTS (
                 SELECT 1 FROM batch_extract_link_items bi
                 WHERE bi.run_id=?
                   AND bi.account_id=accounts.id
-                  AND bi.status IN ('failed', 'canceled', 'skipped')
+                  AND {status_cond}
             )"""
         )
         params.append(source_run_id)
@@ -519,7 +530,7 @@ def _selection_where(
 
 
 def _select_accounts(conn, spec: dict[str, Any]) -> tuple[list[tuple[int, str]], int, int, int]:
-    skip_succ = bool(spec["skip_succeeded"]) or spec["scope"] == "history_failed"
+    skip_succ = bool(spec["skip_succeeded"]) or spec["scope"] in _HISTORY_RETRY_SCOPES
     where_base, params_base = _selection_where(
         conn,
         archived=spec["archived"],
@@ -983,7 +994,7 @@ def _run_lumen_flow_batch(run_id: int, items: list[tuple[int, str]], spec: dict[
     pending_queue: deque[tuple[int, str]] = deque(items)
     # remote_task_id -> dict(account_ids, status, submitted_at, running_started_at, missing_count, next_poll_at, last_msg)
     active_remote: dict[str, dict[str, Any]] = {}
-    skip_succeeded = bool(spec.get("skip_succeeded", True)) or spec.get("scope") == "history_failed"
+    skip_succeeded = bool(spec.get("skip_succeeded", True)) or spec.get("scope") in _HISTORY_RETRY_SCOPES
     queue_timeout = max(task_timeout, 10800)  # 文档第 3 节：排队最长 3 小时，与执行时限分开计算
     submit_halted = False
     submit_halt_reason = ""
@@ -1409,7 +1420,7 @@ def _run_lumen_flow_batch(run_id: int, items: list[tuple[int, str]], spec: dict[
 def _run_pix_batch(run_id: int, items: list[tuple[int, str]], spec: dict, control: _RunControl) -> str:
     opts = spec["_pix_options"]
     cap = pix_client.batch_concurrency(opts)
-    skip = spec["skip_succeeded"] or spec["scope"] == "history_failed"
+    skip = spec["skip_succeeded"] or spec["scope"] in _HISTORY_RETRY_SCOPES
     for start in range(0, len(items), pix_client.BATCH_SIZE):
         accounts = {}
         for aid, email in items[start:start + pix_client.BATCH_SIZE]:
@@ -1507,7 +1518,7 @@ def _run_generic_provider_batch(run_id: int, items: list[tuple[int, str]], spec:
     link_type = spec["link_type"]
     workers = int(spec["workers"])
     cdk = "" if provider is not None else extract_link_service._cdk()
-    skip_succeeded = bool(spec.get("skip_succeeded", True)) or spec.get("scope") == "history_failed"
+    skip_succeeded = bool(spec.get("skip_succeeded", True)) or spec.get("scope") in _HISTORY_RETRY_SCOPES
 
     pending_iter = iter(items)
     iter_lock = threading.Lock()
@@ -1725,9 +1736,11 @@ def get_run_detail(
     succeeded_offset: int = 0,
     failed_limit: int = 100,
     failed_offset: int = 0,
+    skipped_canceled_limit: int = 100,
+    skipped_canceled_offset: int = 0,
     active_limit: int = 100,
 ) -> dict[str, Any] | None:
-    """读取一键提链任务实时详情：汇总 + 实时成功列表（最新在前）+ 进行中列表 + 失败/跳过列表。"""
+    """读取一键提链任务实时详情：汇总 + 实时成功列表（最新在前）+ 进行中列表 + 失败列表 + 跳过/取消/待确认列表。"""
     with closing(_conn()) as conn:
         conn.execute("BEGIN")
         row = conn.execute("SELECT payload FROM batch_extract_link_runs WHERE id=?", (int(run_id),)).fetchone()
@@ -1767,19 +1780,38 @@ def get_run_detail(
             """SELECT id, account_id, email, status, remote_task_id, link_type,
                       message, error, failure_code, failure_type, completed_at, updated_at
                FROM batch_extract_link_items
-               WHERE run_id=? AND (
-                   status IN ('failed', 'skipped', 'canceled')
-                   OR (status = 'result_unknown' AND COALESCE(completed_at, '') != '')
-               )
+               WHERE run_id=? AND status='failed'
                ORDER BY completed_at DESC, id DESC
                LIMIT ? OFFSET ?""",
             (int(run_id), max(1, min(500, int(failed_limit))), max(0, int(failed_offset))),
         ).fetchall()
         failed_total = int(
             conn.execute(
+                "SELECT COUNT(*) FROM batch_extract_link_items WHERE run_id=? AND status='failed'",
+                (int(run_id),),
+            ).fetchone()[0]
+        )
+        skipped_canceled_rows = conn.execute(
+            """SELECT id, account_id, email, status, remote_task_id, link_type,
+                      message, error, failure_code, failure_type, completed_at, updated_at
+               FROM batch_extract_link_items
+               WHERE run_id=? AND (
+                   status IN ('skipped', 'canceled')
+                   OR (status = 'result_unknown' AND COALESCE(completed_at, '') != '')
+               )
+               ORDER BY CASE WHEN status='result_unknown' THEN 0 ELSE 1 END, completed_at DESC, id DESC
+               LIMIT ? OFFSET ?""",
+            (
+                int(run_id),
+                max(1, min(500, int(skipped_canceled_limit))),
+                max(0, int(skipped_canceled_offset)),
+            ),
+        ).fetchall()
+        skipped_canceled_total = int(
+            conn.execute(
                 """SELECT COUNT(*) FROM batch_extract_link_items
                    WHERE run_id=? AND (
-                       status IN ('failed', 'skipped', 'canceled')
+                       status IN ('skipped', 'canceled')
                        OR (status = 'result_unknown' AND COALESCE(completed_at, '') != '')
                    )""",
                 (int(run_id),),
@@ -1792,6 +1824,8 @@ def get_run_detail(
         "active_items": [dict(r) for r in active_rows],
         "failed": [dict(r) for r in failed_rows],
         "failed_total": failed_total,
+        "skipped_canceled": [dict(r) for r in skipped_canceled_rows],
+        "skipped_canceled_total": skipped_canceled_total,
     }
 
 

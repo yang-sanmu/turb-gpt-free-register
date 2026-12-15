@@ -228,8 +228,11 @@ class BatchExtractLinkTests(unittest.TestCase):
         self.assertEqual(submitted_tokens, ["tok-3"])
         self.assertEqual(final["run"]["succeeded_count"], 1)
         self.assertEqual(final["run"]["skipped_count"], 1)
-        self.assertEqual(final["failed"][0]["status"], "skipped")
-        self.assertIn("已开通套餐", final["failed"][0]["message"])
+        self.assertEqual(final["failed"], [])
+        self.assertEqual(final["failed_total"], 0)
+        self.assertEqual(final["skipped_canceled_total"], 1)
+        self.assertEqual(final["skipped_canceled"][0]["status"], "skipped")
+        self.assertIn("已开通套餐", final["skipped_canceled"][0]["message"])
 
         # 7) 通用服务商（非 Lumen Flow）在排队期间账号升级为已开通套餐时同样跳过，不调用远端
         called_generic = []
@@ -254,7 +257,8 @@ class BatchExtractLinkTests(unittest.TestCase):
         self.assertEqual(called_generic, [108])
         self.assertEqual(final_g["run"]["succeeded_count"], 1)
         self.assertEqual(final_g["run"]["skipped_count"], 1)
-        self.assertIn("已开通套餐（go）", final_g["failed"][0]["message"])
+        self.assertEqual(final_g["failed"], [])
+        self.assertIn("已开通套餐（go）", final_g["skipped_canceled"][0]["message"])
 
     def test_subscribed_sql_and_python_parity_across_all_json_types(self):
         cases = [
@@ -859,6 +863,152 @@ class BatchExtractLinkTests(unittest.TestCase):
             self.assertEqual(result["unknown_count"], 1)
             self.assertEqual(result["canceled_count"], 1)
             session.post.assert_called_once()
+
+    def test_pix_timeout_auto_cancels_and_continues_to_next_batch(self):
+        # 第一批含 2 个账号，1 个成功、1 个超时卡死；客户端自动调用 /cancel 确认批次结束后，
+        # 不得抛出“当前批次是否结束尚未确认”，应继续提交第二批并完成整轮任务。
+        extra = {"id": 7, "email": "extra7@example.test", "access_token": "tok-7", "current_plan_type": "free"}
+        with svc.closing(svc._conn()) as conn, conn:
+            conn.execute(
+                """INSERT INTO accounts(id, email, status, archived, created_at, updated_at, payload)
+                   VALUES (?, ?, 'ok', 0, '2026-12-10T10:00:00', '2026-12-10T10:00:00', ?)""",
+                (extra["id"], extra["email"], json.dumps(extra, ensure_ascii=False)),
+            )
+
+        from types import SimpleNamespace
+        # Batch 1: start=0, poll1=1(progress->idle=61), sleep=2, poll2=62(timeout->cancel)
+        # Batch 2: start=100, poll1=101(done)
+        clock = iter([0, 1, 1, 2, 62, 100, 101])
+        fake_time = SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda *_: None)
+        with patch.multiple(cfg, LINK_PROVIDER="pix", PIX_CDK="EXT-TEST", PIX_API_BASE="https://pix.example", PIX_TIMEOUT=60, PIX_POLL_INTERVAL=3), \
+                patch.object(svc.pix_client, "BATCH_SIZE", 2), \
+                patch.object(svc.pix_client, "batch_concurrency", return_value=2), \
+                patch.object(svc.pix_client, "time", fake_time), \
+                patch("core.pix_client.curl_requests.Session") as factory:
+            session = factory.return_value.__enter__.return_value
+            session.post.return_value.status_code = session.get.return_value.status_code = 200
+            session.post.return_value.json.side_effect = [
+                {"batch_id": "b1", "jobs": [{"index": 1, "job_id": "j1"}, {"index": 2, "job_id": "j2"}]},
+                {"ok": True, "cancelled": 1},  # b1 超时自动 /cancel
+                {"batch_id": "b2", "jobs": [{"index": 1, "job_id": "j3"}]},
+            ]
+            session.get.return_value.json.side_effect = [
+                {"running": True, "jobs": [
+                    {"id": "j1", "status": "done", "result": {"pix_link": "https://pay.test/b1-1"}},
+                    {"id": "j2", "status": "running", "percent": 40},
+                ]},
+                {"running": False, "jobs": [
+                    {"id": "j1", "status": "done", "result": {"pix_link": "https://pay.test/b1-1"}},
+                    {"id": "j2", "status": "cancelled"},
+                ]},
+                {"running": False, "jobs": [
+                    {"id": "j3", "status": "done", "result": {"pix_link": "https://pay.test/b2-1"}},
+                ]},
+            ]
+            run, _ = svc.start_batch_extract(archived="0", eligibility="all", scope="selected", account_ids=[7, 3, 1], skip_succeeded=True)
+            detail = self._wait_finished(run["id"])
+        self.assertEqual(detail["run"]["status"], "completed")
+        self.assertEqual(detail["run"]["error"], "")
+        self.assertEqual(detail["run"]["succeeded_count"], 2)
+        self.assertEqual(detail["run"]["failed_count"], 1)
+        self.assertEqual(detail["run"]["canceled_count"], 0)
+        self.assertEqual(detail["run"]["unknown_count"], 0)
+
+    def test_split_failed_vs_skipped_canceled_detail_and_separate_retries(self):
+        # 构造一个已结束任务：同时包含 succeeded(1)、failed(201)、skipped(202)、canceled(203)、result_unknown(204)
+        extra_accounts = [
+            {"id": 201, "email": "fail201@example.test", "access_token": "tok-201", "current_plan_type": "free"},
+            {"id": 202, "email": "skip202@example.test", "access_token": "tok-202", "current_plan_type": "free"},
+            {"id": 203, "email": "cancel203@example.test", "access_token": "tok-203", "current_plan_type": "free"},
+            {"id": 204, "email": "unk204@example.test", "access_token": "tok-204", "current_plan_type": "free", "extract_link_status": "result_unknown"},
+        ]
+        with svc.closing(svc._conn()) as conn, conn:
+            for acc in extra_accounts:
+                conn.execute(
+                    """INSERT INTO accounts(id, email, status, archived, created_at, updated_at, payload)
+                       VALUES (?, ?, 'ok', 0, '2026-12-10T10:00:00', '2026-12-10T10:00:00', ?)""",
+                    (acc["id"], acc["email"], json.dumps(acc, ensure_ascii=False)),
+                )
+            run_payload = {
+                "id": 0, "status": "stopped", "provider": "pix", "provider_label": "Colorarr PIX",
+                "link_type": "pix", "archived": "0", "eligibility": "all", "scope": "all",
+                "total_count": 5, "succeeded_count": 1, "failed_count": 1,
+                "skipped_count": 1, "canceled_count": 1, "unknown_count": 1, "processed_count": 5,
+            }
+            cur = conn.execute(
+                """INSERT INTO batch_extract_link_runs(status, provider, link_type, created_at, finished_at, payload)
+                   VALUES ('stopped', 'pix', 'pix', '2026-12-15T20:00:00', '2026-12-15T20:05:00', ?)""",
+                (json.dumps(run_payload, ensure_ascii=False),),
+            )
+            src_run_id = int(cur.lastrowid)
+            run_payload["id"] = src_run_id
+            conn.execute("UPDATE batch_extract_link_runs SET payload=? WHERE id=?", (json.dumps(run_payload, ensure_ascii=False), src_run_id))
+            conn.executemany(
+                """INSERT INTO batch_extract_link_items
+                   (run_id, account_id, email, status, message, error, completed_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                [
+                    (src_run_id, 1, "plus1@example.test", "succeeded", "提链成功", "", "2026-12-15T20:01:00", "2026-12-15T20:01:00"),
+                    (src_run_id, 201, "fail201@example.test", "failed", "PIX ineligible", "PIX ineligible", "2026-12-15T20:02:00", "2026-12-15T20:02:00"),
+                    (src_run_id, 202, "skip202@example.test", "skipped", "其他任务占用", "", "2026-12-15T20:03:00", "2026-12-15T20:03:00"),
+                    (src_run_id, 203, "cancel203@example.test", "canceled", "用户已停止排队", "", "2026-12-15T20:04:00", "2026-12-15T20:04:00"),
+                    (src_run_id, 204, "unk204@example.test", "result_unknown", "等待超时待确认", "等待超时待确认", "2026-12-15T20:02:30", "2026-12-15T20:02:30"),
+                ],
+            )
+
+        # 1) get_run_detail 拆分 failed 与 skipped_canceled（待确认置顶，失败不混入跳过/取消）
+        detail = svc.get_run_detail(src_run_id)
+        self.assertEqual(detail["failed_total"], 1)
+        self.assertEqual([it["account_id"] for it in detail["failed"]], [201])
+        self.assertEqual(detail["skipped_canceled_total"], 3)
+        self.assertEqual([it["account_id"] for it in detail["skipped_canceled"]], [204, 203, 202])
+
+        # 2) history_failed 只选 failed(201)，不再包含 skipped/canceled/result_unknown
+        p_fail = svc.preview_batch_extract(archived="0", eligibility="all", scope="history_failed", source_run_id=src_run_id)
+        self.assertEqual(p_fail["total_count"], 1)
+
+        # 3) history_skipped_canceled 只选 skipped(202) 与 canceled(203)，排除 failed(201) 和 result_unknown(204)
+        p_skip = svc.preview_batch_extract(archived="0", eligibility="all", scope="history_skipped_canceled", source_run_id=src_run_id)
+        self.assertEqual(p_skip["total_count"], 2)
+
+        # 4) 启动 history_skipped_canceled 实际只执行 202 和 203
+        called_ids = []
+        def fake_generic(account_id, access_token):
+            called_ids.append(account_id)
+            return {"ok": True, "status": "success", "link_type": "upi", "job_id": f"r_{account_id}", "result": {"long_url": f"https://upi.test/{account_id}"}}
+
+        with patch.object(cfg, "LINK_PROVIDER", "nerver_upi"), \
+                patch.object(svc.link_providers, "active", return_value=svc.link_providers.LinkProvider("nerver_upi", "upi", fake_generic)):
+            retry_run, created = svc.start_batch_extract(
+                archived="0", eligibility="all", scope="history_skipped_canceled", source_run_id=src_run_id, workers=1,
+            )
+            self.assertTrue(created)
+            retry_final = self._wait_finished(retry_run["id"])
+        self.assertCountEqual(called_ids, [202, 203])
+        self.assertEqual(retry_final["run"]["succeeded_count"], 2)
+
+        # 5) WebUI 路由支持 skipped_canceled 分页与 history_skipped_canceled 预览
+        app = create_app(auth_code="test-auth-code")
+        client = app.test_client()
+        client.post("/login", data={"auth_code": "test-auth-code", "next": "/"})
+        dr = client.get(
+            f"/api/accounts/extract-link-batch/{src_run_id}?skipped_canceled_page=1&skipped_canceled_size=2",
+            headers={"Accept-Encoding": "identity"},
+        )
+        self.assertEqual(dr.status_code, 200)
+        body = dr.get_json()
+        self.assertEqual(body["failed_total"], 1)
+        self.assertEqual(body["skipped_canceled_total"], 3)
+        self.assertEqual(len(body["skipped_canceled"]), 2)
+        pr = client.post(
+            "/api/accounts/extract-link-batch/preview",
+            json={"archived": "0", "eligibility": "all", "scope": "history_skipped_canceled", "source_run_id": src_run_id},
+            headers={"Accept-Encoding": "identity"},
+        )
+        self.assertEqual(pr.status_code, 200)
+        # 202 和 203 刚刚已提链成功，强制 skip_succeeded=True 自动跳过
+        self.assertEqual(pr.get_json()["total_count"], 0)
+        self.assertEqual(pr.get_json()["skipped_succeeded_count"], 2)
 
     def test_pix_restart_keeps_running_items_out_of_next_batch(self):
         with patch.multiple(cfg, LINK_PROVIDER="pix", PIX_CDK="EXT-TEST"), patch.object(svc._EXECUTOR, "submit"):

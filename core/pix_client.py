@@ -152,7 +152,49 @@ def _success(job: dict, batch_id: str, base: str) -> dict:
             "job_id": batch_id, "message": "提链成功", "result": result}
 
 
-def iter_batch(accounts: dict[int, tuple[str, str]], opts: Settings, concurrency: int):
+def _consume_snapshot_jobs(
+    jobs: list[dict],
+    pending: set[int],
+    resolve,
+    batch_id: str,
+    opts: Settings,
+    secrets: tuple[str, ...],
+    *,
+    is_multi: bool = False,
+    cancel_reason: str = "",
+) -> tuple[list[tuple[int, dict]], dict[int, tuple[str, int | float | None]]]:
+    finals: list[tuple[int, dict]] = []
+    pending_states: dict[int, tuple[str, int | float | None]] = {}
+    for job in jobs:
+        aid = resolve(job)
+        if aid not in pending:
+            continue
+        status = str(job.get("status") or "").lower()
+        if status == "done":
+            final = _success(job, batch_id, opts.base)
+        elif status in ("error", "failed", "cancelled", "ineligible", "token_dead", "blocked", "promo_removed"):
+            detail = _detail(job, *secrets)
+            if not detail and status == "cancelled" and cancel_reason:
+                detail = f"{cancel_reason}，已自动停止该批次"
+            final = {"status": "failed", "job_id": batch_id,
+                     "error": f"PIX {status} {detail}".strip()}
+        else:
+            if is_multi:
+                pct = job.get("percent")
+                pending_states[aid] = (status, pct if isinstance(pct, (int, float)) else None)
+            continue
+        pending.remove(aid)
+        finals.append((aid, final))
+    return finals, pending_states
+
+
+def iter_batch(
+    accounts: dict[int, tuple[str, str]],
+    opts: Settings,
+    concurrency: int,
+    *,
+    cancel_on_timeout: bool = True,
+):
     """提交一批 {账号 ID: (邮箱, AT)}，每个账号只产出一次终态，不依赖轮询返回顺序。"""
     if not 1 <= len(accounts) <= BATCH_SIZE or concurrency <= 0:
         raise ValueError("PIX 单批需 1–500 个账号，并发必须为正数")
@@ -185,11 +227,24 @@ def iter_batch(accounts: dict[int, tuple[str, str]], opts: Settings, concurrency
         return ids[index - 1] if 1 <= index <= len(ids) else None
 
     endpoint = opts.base + "/api/pix/batch"
-    deadline = time.monotonic() + opts.timeout
+    is_multi = len(ids) > 1
+    effective_conc = min(concurrency, len(ids))
+    started_at = time.monotonic()
+    idle_deadline = started_at + opts.timeout
+    if is_multi:
+        # 多账号大批量按无新进度超时计时（每次有任务完成或状态/进度推进自动续期），
+        # 并保留按波次估算的绝对上限，避免 500 账号正常执行中途被固定 300 秒截断。
+        waves = (len(ids) + effective_conc - 1) // effective_conc
+        hard_cap = max(opts.timeout, min(7200, opts.timeout * max(2, waves + 1)))
+        hard_deadline = started_at + hard_cap
+    else:
+        hard_cap = opts.timeout
+        hard_deadline = idle_deadline
+
     with curl_requests.Session(trust_env=False) as session:
         try:
             submitted = _request(session, endpoint, timeout=min(60, opts.timeout), secrets=secrets, body={
-                "platform_cdk": opts.cdk, "tokens": tokens, "concurrency": min(concurrency, len(ids)),
+                "platform_cdk": opts.cdk, "tokens": tokens, "concurrency": effective_conc,
                 "retry_count": opts.retry_count, "use_promo": True, "publisher": {"enabled": False},
             })
         except PixRequestError as exc:
@@ -210,15 +265,28 @@ def iter_batch(accounts: dict[int, tuple[str, str]], opts: Settings, concurrency
                 by_job[remote] = aid
         url = endpoint + "/" + quote(batch_id, safe="")
         last_progress = ""
+        last_states = None
         errors = 0
+        timed_out = False
         reason = f"PIX 等待超过 {opts.timeout} 秒"
-        while (remaining := deadline - time.monotonic()) > 0:
+        while True:
+            deadline = idle_deadline if not is_multi else min(idle_deadline, hard_deadline)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                if is_multi and idle_deadline < hard_deadline:
+                    reason = f"PIX 连续 {opts.timeout} 秒无新进度"
+                elif is_multi:
+                    reason = f"PIX 批次总耗时超过 {hard_cap} 秒"
+                else:
+                    reason = f"PIX 等待超过 {opts.timeout} 秒"
+                break
             try:
                 snapshot = _request(session, url, timeout=min(20, remaining), secrets=secrets)
             except PixRequestError as exc:
-                # 只重试查询，提交无响应时不可自动重发。
+                # 只重试查询，提交无响应时不可自动重发；放宽瞬断/5xx/429 容错避免误判整批失联。
                 errors += 1
-                if errors >= 3 or (400 <= exc.status < 500 and exc.status not in (408, 429)):
+                if errors >= 8 or (400 <= exc.status < 500 and exc.status not in (408, 429)):
                     reason = f"PIX 查询失败，{exc}"
                     break
             else:
@@ -227,19 +295,11 @@ def iter_batch(accounts: dict[int, tuple[str, str]], opts: Settings, concurrency
                 if not isinstance(jobs, list) or len(jobs) > len(ids) or any(not isinstance(j, dict) for j in jobs):
                     reason = "PIX 返回的任务与提交批次不匹配"
                     break
-                for job in jobs:
-                    aid = resolve(job)
-                    if aid not in pending:
-                        continue
-                    status = str(job.get("status") or "").lower()
-                    if status == "done":
-                        final = _success(job, batch_id, opts.base)
-                    elif status in ("error", "failed", "cancelled", "ineligible", "token_dead", "blocked", "promo_removed"):
-                        final = {"status": "failed", "job_id": batch_id,
-                                 "error": f"PIX {status} {_detail(job, *secrets)}".strip()}
-                    else:
-                        continue
-                    pending.remove(aid)
+                before_pending = len(pending)
+                finals, pending_states = _consume_snapshot_jobs(
+                    jobs, pending, resolve, batch_id, opts, secrets, is_multi=is_multi,
+                )
+                for aid, final in finals:
                     yield aid, final
                 if not pending:
                     return
@@ -247,6 +307,13 @@ def iter_batch(accounts: dict[int, tuple[str, str]], opts: Settings, concurrency
                     for aid in pending:
                         yield aid, _unknown("PIX 批次已结束但未返回对应任务结果", batch_id)
                     return
+                if is_multi:
+                    progressed = (len(pending) < before_pending) or (
+                        last_states is not None and pending_states != last_states
+                    )
+                    last_states = pending_states
+                    if progressed:
+                        idle_deadline = time.monotonic() + opts.timeout
                 if len(ids) == 1:
                     job = jobs[0] if jobs else {}
                     progress = "PIX 排队中" if job.get("status") in (None, "queued") else "PIX 提链中"
@@ -258,7 +325,41 @@ def iter_batch(accounts: dict[int, tuple[str, str]], opts: Settings, concurrency
                             "link_type": "pix", "message": progress,
                         })
                         last_progress = progress
-            time.sleep(min(opts.poll_interval, max(0, deadline - time.monotonic())))
+            sleep_base = min(10, opts.poll_interval * min(errors, 3)) if errors else opts.poll_interval
+            deadline = idle_deadline if not is_multi else min(idle_deadline, hard_deadline)
+            time.sleep(min(sleep_base, max(0, deadline - time.monotonic())))
+
+        # 批次超时时主动调用官网 /cancel 收口停滞尾单并确认 running=False，
+        # 避免少数尾单卡死导致整轮后续批次全部异常终止。
+        if timed_out and cancel_on_timeout:
+            try:
+                _request(session, url + "/cancel", timeout=20, secrets=secrets, body={})
+            except PixRequestError:
+                pass
+            for attempt in range(6):
+                if attempt > 0:
+                    time.sleep(min(opts.poll_interval, 2))
+                try:
+                    snapshot = _request(session, url, timeout=20, secrets=secrets)
+                except PixRequestError as exc:
+                    if 400 <= exc.status < 500 and exc.status not in (408, 429):
+                        break
+                    continue
+                jobs = snapshot.get("jobs") or []
+                if not isinstance(jobs, list) or len(jobs) > len(ids) or any(not isinstance(j, dict) for j in jobs):
+                    break
+                finals, _ = _consume_snapshot_jobs(
+                    jobs, pending, resolve, batch_id, opts, secrets, cancel_reason=reason,
+                )
+                for aid, final in finals:
+                    yield aid, final
+                if not pending:
+                    return
+                if snapshot.get("running") is False:
+                    for aid in pending:
+                        yield aid, _unknown(f"{reason}，已自动停止该批次", batch_id, batch_unconfirmed=False)
+                    return
+
         for aid in pending:
             yield aid, _unknown(reason, batch_id, batch_unconfirmed=True)
 
@@ -267,7 +368,7 @@ def run_single(*, account_id: int, access_token: str, options: Settings | None =
     token = access_token.strip()
     if not token:
         raise ValueError("PIX 提链缺少账号访问令牌")
-    final = dict(iter_batch({account_id: ("", token)}, options or settings(), 1))[account_id]
+    final = dict(iter_batch({account_id: ("", token)}, options or settings(), 1, cancel_on_timeout=False))[account_id]
     if final["status"] == "failed":
         raise RuntimeError(final["error"])
     return final
