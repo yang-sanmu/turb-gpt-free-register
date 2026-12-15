@@ -274,6 +274,8 @@ def _ensure_schema(conn) -> None:
                 image_url_svg TEXT DEFAULT '',
                 expires_at TEXT DEFAULT '',
                 payment_status TEXT DEFAULT '',
+                payment_status_checked_at TEXT DEFAULT '',
+                payment_status_detail TEXT DEFAULT '',
                 progress_percent INTEGER DEFAULT 0,
                 current_step TEXT DEFAULT '',
                 message TEXT DEFAULT '',
@@ -289,6 +291,14 @@ def _ensure_schema(conn) -> None:
             """CREATE INDEX IF NOT EXISTS idx_batch_extract_items_run_status
                ON batch_extract_link_items(run_id, status, completed_at DESC, id DESC)"""
         )
+        cols = {
+            str(r["name"] or "")
+            for r in conn.execute("PRAGMA table_info(batch_extract_link_items)").fetchall()
+        }
+        if "payment_status_checked_at" not in cols:
+            conn.execute("ALTER TABLE batch_extract_link_items ADD COLUMN payment_status_checked_at TEXT DEFAULT ''")
+        if "payment_status_detail" not in cols:
+            conn.execute("ALTER TABLE batch_extract_link_items ADD COLUMN payment_status_detail TEXT DEFAULT ''")
 
 
 def _reset_schema_cache() -> None:
@@ -1727,7 +1737,8 @@ def get_run_detail(
         succeeded_rows = conn.execute(
             """SELECT id, account_id, email, status, remote_task_id, link_type,
                       long_url, copy_paste, image_url_png, image_url_svg, expires_at,
-                      payment_status, completed_at, updated_at
+                      payment_status, payment_status_checked_at, payment_status_detail,
+                      completed_at, updated_at
                FROM batch_extract_link_items
                WHERE run_id=? AND status='succeeded'
                ORDER BY completed_at DESC, id DESC

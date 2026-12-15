@@ -6,7 +6,13 @@ import json
 from datetime import datetime
 from flask import Response, jsonify, request
 
-from core import batch_extract_link_service, db, lumen_flow_client, quota_check_service
+from core import (
+    batch_extract_link_service,
+    db,
+    lumen_flow_client,
+    pix_payment_status_service,
+    quota_check_service,
+)
 
 
 def _format_login_credentials(acc: dict) -> str:
@@ -180,6 +186,42 @@ def register_routes(app) -> None:
         except Exception as exc:
             return jsonify({"ok": False, "error": f"{type(exc).__name__}: {exc}"}), 500
         return jsonify({"ok": True, **stats})
+
+    @app.post("/api/accounts/extract-link-batch/<int:run_id>/check-payment-status")
+    def api_check_batch_extract_payment_status(run_id: int):
+        """检查一键提链成功项的 PIX 支付状态（暂仅支持 PIX）。"""
+        data = request.get_json(silent=True) or {}
+        if request.get_data() and not isinstance(data, dict):
+            return jsonify({"ok": False, "error": "请求体必须是有效的 JSON 对象"}), 400
+        unknown = set(data) - {"item_ids", "account_ids"}
+        if unknown:
+            return jsonify({"ok": False, "error": f"请求含未知参数：{', '.join(sorted(unknown))}"}), 400
+        try:
+            stats = pix_payment_status_service.check_batch_run_payment_status(
+                run_id,
+                item_ids=data.get("item_ids"),
+                account_ids=data.get("account_ids"),
+            )
+        except LookupError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 404
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        except Exception as exc:
+            return jsonify({"ok": False, "error": f"{type(exc).__name__}: {exc}"}), 500
+        return jsonify({"ok": True, **stats})
+
+    @app.post("/api/accounts/<int:account_id>/check-payment-status")
+    def api_check_account_payment_status(account_id: int):
+        """检查单账号当前 PIX 提链的支付状态（暂仅支持 PIX）。"""
+        try:
+            res = pix_payment_status_service.check_account_payment_status(account_id)
+        except LookupError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 404
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        except Exception as exc:
+            return jsonify({"ok": False, "error": f"{type(exc).__name__}: {exc}"}), 500
+        return jsonify(res)
 
     @app.get("/api/accounts/extract-link-batch/<int:run_id>/export")
     def api_export_batch_extract_link(run_id: int):

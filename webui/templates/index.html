@@ -3897,8 +3897,9 @@ function _extractLinkCell(r) {
     const expire = _fmtExtractExpire(r.extract_link_expires_at || '');
     const copy = link ? cbtn('复制提链', link, 'extract-link-btn extract-copy') : '';
     const qrBtn = qr ? `<button class="extract-link-btn extract-qr" data-qr-url="${esc(qr)}" title="打开支付二维码图片">查看二维码</button>` : '';
+    const payHtml = typeof renderAccountPixPaymentHtml === 'function' ? renderAccountPixPaymentHtml(r) : '';
     const expireHtml = expire ? `<div class="extract-link-expire" title="支付链接过期时间">支付到期：${esc(expire)}</div>` : '';
-    return `<div class="extract-link-cell"><span class="pill status-success" title="${title || esc(link)}">提链成功${typ ? '(' + esc(typ) + ')' : ''}</span>${copy}${qrBtn}${expireHtml}</div>`;
+    return `<div class="extract-link-cell"><span class="pill status-success" title="${title || esc(link)}">提链成功${typ ? '(' + esc(typ) + ')' : ''}</span>${copy}${qrBtn}${payHtml}${expireHtml}</div>`;
   }
   if (s === 'result_unknown') {
     const reason = err || msg || '结果待确认，请勿盲目重复提交';

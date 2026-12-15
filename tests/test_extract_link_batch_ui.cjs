@@ -172,22 +172,51 @@ function createHarness() {
           total: 25,
         });
       }
-      if (url === '/api/accounts/extract-link-batch/42' || url === '/api/accounts/extract-link-batch/21') {
-        const rid = url.endsWith('/21') ? 21 : 42;
+      if (url === '/api/accounts/extract-link-batch/42' || url === '/api/accounts/extract-link-batch/21' || url === '/api/accounts/extract-link-batch/77') {
+        const rid = url.endsWith('/21') ? 21 : (url.endsWith('/77') ? 77 : 42);
+        const isPixRun = rid === 77;
         const payload = {
           ok: true,
           run: {
-            id: rid, status: rid === 21 ? 'completed' : 'running', provider: 'lumen_flow', provider_label: 'Lumen Flow', link_type: 'ideal',
+            id: rid, status: rid === 42 ? 'running' : 'completed',
+            provider: isPixRun ? 'pix' : 'lumen_flow',
+            provider_label: isPixRun ? 'Colorarr PIX' : 'Lumen Flow',
+            link_type: isPixRun ? 'pix' : 'ideal',
             eligibility: 'all', scope: 'all', archived: '0', created_at: '2026-12-04T10:00:00',
-            total_count: 5, processed_count: 1, succeeded_count: 1, active_count: rid === 21 ? 0 : 4, pending_count: 0,
+            total_count: 5, processed_count: 1, succeeded_count: 1, active_count: rid === 42 ? 4 : 0, pending_count: 0,
             failed_count: 0, skipped_count: 0, canceled_count: 0, unknown_count: 0,
             skipped_subscribed_excluded_count: rid === 42 ? 2 : 0,
-            can_stop: rid !== 21, can_force_cancel: false,
-            cdk_info: { remainingUses: 7, reservedUses: 3 },
-            service_status: { resolvedProcessingMode: 'STRICT' },
+            can_stop: rid === 42, can_force_cancel: false,
+            cdk_info: isPixRun ? {} : { remainingUses: 7, reservedUses: 3 },
+            service_status: isPixRun ? {} : { resolvedProcessingMode: 'STRICT' },
           },
-          succeeded_total: 1,
-          succeeded: [
+          succeeded_total: isPixRun ? 2 : 1,
+          succeeded: isPixRun ? [
+            {
+              id: 701,
+              account_id: 71,
+              email: 'pix1@example.test',
+              link_type: 'pix',
+              long_url: 'https://payments.stripe.com/qr/instructions/CDQQ_UI_TEST_1',
+              payment_status: 'requires_action',
+              payment_status_checked_at: '',
+              payment_status_detail: '',
+              expires_at: '1797390000',
+              completed_at: '2026-12-15T20:41:00.000',
+            },
+            {
+              id: 702,
+              account_id: 72,
+              email: 'pix2@example.test',
+              link_type: 'pix',
+              long_url: 'https://payments.stripe.com/qr/instructions/CDQQ_UI_TEST_2',
+              payment_status: '',
+              payment_status_checked_at: '',
+              payment_status_detail: '',
+              expires_at: '1797390000',
+              completed_at: '2026-12-15T20:42:00.000',
+            },
+          ] : [
             {
               id: rid === 21 ? 201 : 101,
               account_id: 7,
@@ -209,6 +238,32 @@ function createHarness() {
           return new Promise(resolve => { deferredDetailResolvers.set(rid, () => resolve(payload)); });
         }
         return Promise.resolve(payload);
+      }
+      if (url === '/api/accounts/extract-link-batch/77/check-payment-status') {
+        const body = JSON.parse(opts?.body || '{}');
+        const ids = Array.isArray(body.item_ids) ? body.item_ids : [701, 702];
+        const items = ids.map(id => id === 701
+          ? {
+              id: 701, account_id: 71, email: 'pix1@example.test', ok: true,
+              payment_status: 'succeeded', payment_status_label: '已支付',
+              payment_status_checked_at: '2026-12-15T21:20:00',
+              payment_status_detail: 'Stripe 状态: succeeded',
+            }
+          : {
+              id: 702, account_id: 72, email: 'pix2@example.test', ok: true,
+              payment_status: 'requires_action', payment_status_label: '待支付',
+              payment_status_checked_at: '2026-12-15T21:20:01',
+              payment_status_detail: 'Stripe 状态: requires_action',
+            }
+        );
+        return Promise.resolve({
+          ok: true,
+          checked_count: items.length,
+          paid_count: items.filter(x => x.payment_status === 'succeeded').length,
+          unpaid_count: items.filter(x => x.payment_status === 'requires_action').length,
+          processing_count: 0, expired_count: 0, canceled_count: 0, failed_count: 0, unsupported_count: 0,
+          items,
+        });
       }
       if (url.startsWith('/api/accounts/extract-link-batch/42/export')) {
         if (url.includes('format=tokens')) {
@@ -248,6 +303,9 @@ function createHarness() {
             },
           },
         });
+      }
+      if (url === '/api/accounts/71/check-payment-status') {
+        return Promise.resolve({ ok: true, account_id: 71, payment_status: 'succeeded', payment_status_label: '已支付' });
       }
       if (url === '/api/accounts/extract-link-batch/42/stop') {
         return Promise.resolve({ ok: true, force: false });
@@ -453,6 +511,64 @@ function createHarness() {
   await h.context.stopBatchExtractRun(false);
   await flush();
   assert.ok(h.requests.some(r => r.url === '/api/accounts/extract-link-batch/21/stop'));
+
+  // 7. PIX 支付状态检查：非 PIX 任务禁用顶部按钮且不显示单行查支付；PIX 任务支持单行与批量检查并可按状态筛选
+  assert.equal(h.makeEl('ebBtnCheckAllPaymentStatus').disabled, true);
+  assert.match(h.makeEl('ebSucceededContent').innerHTML, /暂仅 PIX/);
+  assert.doesNotMatch(h.makeEl('ebSucceededContent').innerHTML, /data-eb-check-payment=/);
+
+  h.context.openBatchExtractProgress(77, 'succeeded');
+  await flush();
+  assert.equal(h.makeEl('ebBtnCheckAllPaymentStatus').disabled, false);
+  // 即使提取时存了 requires_action，但未检查过(payment_status_checked_at为空)仍显示“未查”
+  assert.match(h.makeEl('ebSucceededContent').innerHTML, />未查</);
+  assert.match(h.makeEl('ebSucceededContent').innerHTML, /data-eb-check-payment="701"/);
+
+  // 单行查支付
+  const fakePayBtn = { dataset: { ebCheckPayment: '701' } };
+  h.makeEl('extractBatchProgressDialog').listeners.click({
+    target: { closest(sel) { return sel === '[data-eb-check-payment]' ? fakePayBtn : null; } },
+  });
+  await flush();
+  assert.ok(h.requests.some(r => r.url === '/api/accounts/extract-link-batch/77/check-payment-status'));
+  assert.match(h.makeEl('ebSucceededContent').innerHTML, /eb-pill--pay-paid[^>]*>已支付</);
+
+  // 批量检查支付状态
+  await h.context.checkBatchExtractPaymentStatusBulk();
+  await flush();
+  assert.match(h.makeEl('ebSucceededContent').innerHTML, /eb-pill--pay-paid[^>]*>已支付</);
+  assert.match(h.makeEl('ebSucceededContent').innerHTML, /eb-pill--pay-unpaid[^>]*>待支付</);
+  assert.match(h.toasts[h.toasts.length - 1], /已支付 1，待支付 1/);
+
+  // 按支付状态关键词筛选
+  h.makeEl('ebSucceededFilter').value = '已支付';
+  h.context.renderBatchExtractSucceededTable();
+  assert.match(h.makeEl('ebSucceededContent').innerHTML, /pix1@example\.test/);
+  assert.doesNotMatch(h.makeEl('ebSucceededContent').innerHTML, /pix2@example\.test/);
+  h.makeEl('ebSucceededFilter').value = '';
+  h.context.renderBatchExtractSucceededTable();
+
+  // 8. 账号列表外置钩子：PIX 行渲染查支付按钮与状态，非 PIX 行不渲染查支付按钮
+  const accPixHtml = h.context.renderAccountPixPaymentHtml({
+    id: 71,
+    extract_link_type: 'pix',
+    extract_link_long_url: 'https://payments.stripe.com/qr/instructions/CDQQ_UI_TEST_1',
+    extract_link_payment_status: 'succeeded',
+    extract_link_payment_checked_at: '2026-12-15T21:20:00',
+  });
+  assert.match(accPixHtml, /已支付/);
+  assert.match(accPixHtml, /data-check-payment-status="71"/);
+  const accIdealHtml = h.context.renderAccountPixPaymentHtml({
+    id: 72,
+    extract_link_type: 'ideal',
+    extract_link_long_url: 'https://pay.int31.space/live/72',
+  });
+  assert.equal(accIdealHtml, '');
+  const fakeAccPayBtn = { disabled: false, textContent: '查支付' };
+  await h.context.checkOneAccountPixPaymentStatus(71, fakeAccPayBtn);
+  assert.ok(h.requests.some(r => r.url === '/api/accounts/71/check-payment-status'));
+  assert.equal(fakeAccPayBtn.disabled, false);
+  assert.equal(fakeAccPayBtn.textContent, '查支付');
 
   console.log('test_extract_link_batch_ui.cjs OK');
 })().catch(err => {

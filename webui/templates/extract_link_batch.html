@@ -40,6 +40,12 @@
   .eb-pill--quota-5w { background: #f1f5f9; color: #475569; }
   .eb-pill--plan-paid { background: #ecfdf5; color: #047857; }
   .eb-pill--plan-free { background: #f1f5f9; color: #64748b; }
+  .eb-pill--pay-paid { background: #edf9f0; color: #15803d; }
+  .eb-pill--pay-processing { background: #eff6ff; color: #2563eb; }
+  .eb-pill--pay-unpaid { background: #fff7ed; color: #c2410c; }
+  .eb-pill--pay-expired { background: #f1f5f9; color: #64748b; }
+  .eb-pill--pay-canceled { background: #fff1f2; color: #be123c; }
+  .extract-pay { color: #9a3412; background: linear-gradient(180deg, #fffaf5, #ffedd5); border-color: #fed7aa; }
   .eb-quota-err { font-size: 11px; color: #be123c; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
   .eb-notice { padding: 10px 14px; border: 1px solid #dbeafe; border-radius: 10px; background: #f4f8ff; color: #334155; font-size: 12px; line-height: 1.65; margin-bottom: 14px; }
   .eb-notice--warn { border-color: #fed7aa; background: #fff7ed; color: #9a3412; }
@@ -295,8 +301,9 @@
           <button class="eb-btn eb-btn--sm" type="button" id="ebBtnExportLinks" onclick="downloadBatchExtractLinks('links')" disabled>导出链接 TXT</button>
           <button class="eb-btn eb-btn--sm" type="button" id="ebBtnExportEmailLinks" onclick="downloadBatchExtractLinks('email_link')" disabled>导出 邮箱----链接</button>
           <button class="eb-btn eb-btn--sm eb-btn--primary" type="button" id="ebBtnCheckAllQuota" onclick="checkBatchExtractQuotaBulk()" disabled title="通过通用代理池批量查询提链成功账号的套餐与限额。AT 失效时自动查活，刷新后重查一次">批量查限额</button>
+          <button class="eb-btn eb-btn--sm eb-btn--primary" type="button" id="ebBtnCheckAllPaymentStatus" onclick="checkBatchExtractPaymentStatusBulk()" disabled title="实时检查当前成功 PIX 链接的支付状态（暂仅支持 PIX）">检查支付状态</button>
         </div>
-        <input id="ebSucceededFilter" class="eb-input" style="width:240px;min-height:30px;padding:4px 10px" type="text" placeholder="筛选邮箱 / 链接 / 套餐 / 限额…" oninput="renderBatchExtractSucceededTable()">
+        <input id="ebSucceededFilter" class="eb-input" style="width:240px;min-height:30px;padding:4px 10px" type="text" placeholder="筛选邮箱 / 链接 / 套餐 / 限额 / 支付状态…" oninput="renderBatchExtractSucceededTable()">
       </div>
       <div id="ebSucceededContent"></div>
     </div>
@@ -801,11 +808,16 @@
         ebKnownSucceededIds = new Set();
         ebCurrentDetail = null;
         ebQuotaHadActive = false;
+        ebPaymentCheckingIds.clear();
+        ebPaymentBulkChecking = false;
+        ebPaymentBulkToken++;
         ebLastMarkup.clear();
-        for (const btnId of ['ebBtnCopyAllLinks', 'ebBtnCopyAllEmailLinks', 'ebBtnCopyAllTokens', 'ebBtnCopyAllCredentials', 'ebBtnExportLinks', 'ebBtnExportEmailLinks', 'ebBtnCheckAllQuota']) {
+        for (const btnId of ['ebBtnCopyAllLinks', 'ebBtnCopyAllEmailLinks', 'ebBtnCopyAllTokens', 'ebBtnCopyAllCredentials', 'ebBtnExportLinks', 'ebBtnExportEmailLinks', 'ebBtnCheckAllQuota', 'ebBtnCheckAllPaymentStatus']) {
           const el = document.getElementById(btnId);
           if (el) el.disabled = true;
         }
+        const payBtnReset = document.getElementById('ebBtnCheckAllPaymentStatus');
+        if (payBtnReset) payBtnReset.textContent = '检查支付状态';
         for (const btnId of ['ebBtnStopQueue', 'ebBtnForceCancel', 'ebBtnRefreshUnknown', 'ebBtnRetryFailed']) {
           const el = document.getElementById(btnId);
           if (el) el.hidden = true;
@@ -850,6 +862,206 @@
   ];
   let ebQuotaPolling = false;
   let ebQuotaHadActive = false;
+  const ebPaymentCheckingIds = new Set();
+  let ebPaymentBulkChecking = false;
+  let ebPaymentBulkToken = 0;
+
+  const EB_PAYMENT_STATUS_LABELS = {
+    succeeded: '已支付',
+    paid: '已支付',
+    processing: '支付处理中',
+    requires_action: '待支付',
+    expired: '已过期',
+    canceled: '已取消',
+    check_failed: '检查失败',
+  };
+
+  function ebIsPixPaymentLink(it) {
+    const lt = String(it?.link_type || '').trim().toLowerCase();
+    const url = String(it?.long_url || '').trim();
+    return lt === 'pix' && /^https:\/\/payments\.stripe\.com\/qr\/instructions\/[^/?#]+(?:[?#].*)?$/i.test(url);
+  }
+
+  function ebPaymentStatusLabel(it) {
+    const st = String(it?.payment_status || '').trim().toLowerCase();
+    const checkedAt = String(it?.payment_status_checked_at || '').trim();
+    if (st === 'succeeded' || st === 'paid') return '已支付';
+    if (!checkedAt) return '';
+    return EB_PAYMENT_STATUS_LABELS[st] || st;
+  }
+
+  function ebRenderPaymentStatusBadge(it) {
+    const id = Number(it?.id || 0);
+    if (ebPaymentCheckingIds.has(id)) {
+      return '<span class="eb-pill eb-pill--running" title="正在实时查询 PIX 支付状态">检查中…</span>';
+    }
+    if (!ebIsPixPaymentLink(it)) {
+      return '<span style="color:#94a3b8" title="当前仅支持检查 PIX 支付链接状态">暂仅 PIX</span>';
+    }
+    const st = String(it?.payment_status || '').trim().toLowerCase();
+    const checkedAt = String(it?.payment_status_checked_at || '').trim();
+    const detail = String(it?.payment_status_detail || '').trim();
+    const tipParts = [];
+    if (checkedAt) tipParts.push(`查询时间: ${ebFormatTime(checkedAt)}`);
+    if (detail) tipParts.push(detail);
+    const tip = tipParts.join('；');
+
+    if (st === 'succeeded' || st === 'paid') {
+      return `<span class="eb-pill eb-pill--pay-paid" title="${ebEsc(tip || '已支付')}">已支付</span>`;
+    }
+    if (!checkedAt) {
+      const initTip = st
+        ? `提链时初始状态 (${st})，尚未实时检查，点击「查支付」查询最新状态`
+        : '尚未检查支付状态，点击「查支付」实时查询';
+      return `<span style="color:#94a3b8" title="${ebEsc(initTip)}">未查</span>`;
+    }
+    if (st === 'processing') {
+      return `<span class="eb-pill eb-pill--pay-processing" title="${ebEsc(tip || '支付处理中')}">支付处理中</span>`;
+    }
+    if (st === 'requires_action') {
+      return `<span class="eb-pill eb-pill--pay-unpaid" title="${ebEsc(tip || '待支付')}">待支付</span>`;
+    }
+    if (st === 'expired') {
+      return `<span class="eb-pill eb-pill--pay-expired" title="${ebEsc(tip || '已过期')}">已过期</span>`;
+    }
+    if (st === 'canceled') {
+      return `<span class="eb-pill eb-pill--pay-canceled" title="${ebEsc(tip || '已取消')}">已取消</span>`;
+    }
+    if (st === 'check_failed') {
+      const reason = detail || '检查支付状态失败';
+      return `<div><span class="eb-pill eb-pill--failed" title="${ebEsc(tip || reason)}">检查失败</span><div class="eb-quota-err" title="${ebEsc(reason)}">${ebEsc(reason)}</div></div>`;
+    }
+    return `<span class="eb-pill" title="${ebEsc(tip || st)}">${ebEsc(EB_PAYMENT_STATUS_LABELS[st] || st)}</span>`;
+  }
+
+  function ebMergePaymentStatusItems(updatedItems) {
+    const items = ebCurrentDetail?.succeeded || [];
+    if (!items.length || !Array.isArray(updatedItems) || !updatedItems.length) return false;
+    const byId = new Map(updatedItems.map(x => [Number(x.id), x]));
+    let changed = false;
+    items.forEach(it => {
+      const upd = byId.get(Number(it.id));
+      if (!upd) return;
+      for (const k of ['payment_status', 'payment_status_checked_at', 'payment_status_detail', 'expires_at']) {
+        if (upd[k] !== undefined && it[k] !== upd[k]) {
+          it[k] = upd[k];
+          changed = true;
+        }
+      }
+    });
+    return changed;
+  }
+
+  function ebFormatPaymentSummaryToast(counts) {
+    const parts = [];
+    if (counts.paid_count) parts.push(`已支付 ${counts.paid_count}`);
+    if (counts.unpaid_count) parts.push(`待支付 ${counts.unpaid_count}`);
+    if (counts.processing_count) parts.push(`处理中 ${counts.processing_count}`);
+    if (counts.expired_count) parts.push(`已过期 ${counts.expired_count}`);
+    if (counts.canceled_count) parts.push(`已取消 ${counts.canceled_count}`);
+    if (counts.failed_count) parts.push(`失败 ${counts.failed_count}`);
+    if (counts.unsupported_count) parts.push(`跳过非 PIX ${counts.unsupported_count}`);
+    return `支付状态检查完成（共 ${counts.checked_count} 条）` + (parts.length ? `：${parts.join('，')}` : '');
+  }
+
+  window.checkBatchExtractPaymentStatusBulk = async function () {
+    if (ebPaymentBulkChecking || !ebCurrentRunId || Number(ebCurrentDetail?.run?.id) !== Number(ebCurrentRunId)) return;
+    const targetRunId = Number(ebCurrentRunId);
+    const reqVersion = ebDetailVersion;
+    const items = ebCurrentDetail?.succeeded || [];
+    const total = Number(ebCurrentDetail?.succeeded_total || 0);
+    const q = (document.getElementById('ebSucceededFilter')?.value || '').trim().toLowerCase();
+    const filtered = q
+      ? items.filter(it =>
+          (it.email || '').toLowerCase().includes(q)
+          || (it.long_url || '').toLowerCase().includes(q)
+          || (it.copy_paste || '').toLowerCase().includes(q)
+          || (it.quota_plan_type || it.account_plan_type || '').toLowerCase().includes(q)
+          || (it.quota_type_label || '').toLowerCase().includes(q)
+          || (ebPaymentStatusLabel(it) || '').toLowerCase().includes(q)
+          || (it.payment_status || '').toLowerCase().includes(q))
+      : items;
+    const pixItems = filtered.filter(ebIsPixPaymentLink);
+    if (!pixItems.length && (q || total <= items.length)) {
+      ebFlashNotice('当前范围暂无可检查的 PIX 支付链接（暂仅支持 PIX）');
+      return;
+    }
+
+    const btn = document.getElementById('ebBtnCheckAllPaymentStatus');
+    const oldText = btn ? btn.textContent : '';
+    const myBulkToken = ++ebPaymentBulkToken;
+    ebPaymentBulkChecking = true;
+    if (btn) { btn.disabled = true; btn.textContent = '检查支付中…'; }
+
+    const summary = {
+      checked_count: 0, paid_count: 0, processing_count: 0, unpaid_count: 0,
+      expired_count: 0, canceled_count: 0, failed_count: 0, unsupported_count: 0,
+    };
+
+    try {
+      if (!q && total > items.length) {
+        pixItems.forEach(it => ebPaymentCheckingIds.add(Number(it.id)));
+        renderBatchExtractSucceededTable();
+        const r = await api(`/api/accounts/extract-link-batch/${targetRunId}/check-payment-status`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+        if (myBulkToken !== ebPaymentBulkToken || reqVersion !== ebDetailVersion || targetRunId !== Number(ebCurrentRunId)) return;
+        pixItems.forEach(it => ebPaymentCheckingIds.delete(Number(it.id)));
+        for (const k of Object.keys(summary)) summary[k] += Number(r?.[k] || 0);
+        ebMergePaymentStatusItems(r?.items || []);
+        renderBatchExtractSucceededTable();
+      } else {
+        const allIds = pixItems.map(it => Number(it.id));
+        const chunkSize = 25;
+        let done = 0;
+        for (let i = 0; i < allIds.length; i += chunkSize) {
+          if (myBulkToken !== ebPaymentBulkToken || reqVersion !== ebDetailVersion || targetRunId !== Number(ebCurrentRunId)) return;
+          const chunk = allIds.slice(i, i + chunkSize);
+          chunk.forEach(id => ebPaymentCheckingIds.add(id));
+          if (btn) {
+            btn.textContent = allIds.length > chunkSize ? `检查中 (${done}/${allIds.length})…` : '检查支付中…';
+          }
+          renderBatchExtractSucceededTable();
+          try {
+            const r = await api(`/api/accounts/extract-link-batch/${targetRunId}/check-payment-status`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ item_ids: chunk }),
+            });
+            if (myBulkToken !== ebPaymentBulkToken || reqVersion !== ebDetailVersion || targetRunId !== Number(ebCurrentRunId)) return;
+            chunk.forEach(id => ebPaymentCheckingIds.delete(id));
+            for (const k of Object.keys(summary)) summary[k] += Number(r?.[k] || 0);
+            done += chunk.length;
+            ebMergePaymentStatusItems(r?.items || []);
+            renderBatchExtractSucceededTable();
+          } catch (chunkErr) {
+            if (myBulkToken === ebPaymentBulkToken && reqVersion === ebDetailVersion && targetRunId === Number(ebCurrentRunId)) {
+              chunk.forEach(id => ebPaymentCheckingIds.delete(id));
+            }
+            throw chunkErr;
+          }
+        }
+      }
+      ebFlashNotice(ebFormatPaymentSummaryToast(summary));
+      if (typeof loadAccounts === 'function') loadAccounts();
+    } catch (err) {
+      if (myBulkToken === ebPaymentBulkToken && reqVersion === ebDetailVersion && targetRunId === Number(ebCurrentRunId)) {
+        renderBatchExtractSucceededTable();
+        ebFlashNotice('检查支付状态失败：' + err.message);
+      }
+    } finally {
+      if (myBulkToken === ebPaymentBulkToken) {
+        ebPaymentBulkChecking = false;
+        if (btn) {
+          btn.textContent = oldText || '检查支付状态';
+          const curItems = ebCurrentDetail?.succeeded || [];
+          btn.disabled = !curItems.some(ebIsPixPaymentLink);
+        }
+      }
+    }
+  };
 
   function ebRenderPlanBadge(it) {
     const livePlan = String(it.quota_plan_type || '').trim();
@@ -1003,6 +1215,10 @@
     document.getElementById('ebBtnExportEmailLinks').disabled = !hasLinks;
     const quotaAllBtn = document.getElementById('ebBtnCheckAllQuota');
     if (quotaAllBtn) quotaAllBtn.disabled = !hasLinks;
+    const payAllBtn = document.getElementById('ebBtnCheckAllPaymentStatus');
+    if (payAllBtn && !ebPaymentBulkChecking) {
+      payAllBtn.disabled = !items.some(ebIsPixPaymentLink);
+    }
 
     if (!items.length) {
       ebLastMarkup.delete('succeeded_sig');
@@ -1018,7 +1234,9 @@
           || (it.long_url || '').toLowerCase().includes(q)
           || (it.copy_paste || '').toLowerCase().includes(q)
           || (it.quota_plan_type || it.account_plan_type || '').toLowerCase().includes(q)
-          || (it.quota_type_label || '').toLowerCase().includes(q))
+          || (it.quota_type_label || '').toLowerCase().includes(q)
+          || (ebPaymentStatusLabel(it) || '').toLowerCase().includes(q)
+          || (it.payment_status || '').toLowerCase().includes(q))
       : items;
 
     if (!filtered.length) {
@@ -1028,7 +1246,7 @@
     }
 
     const sig = `${ebCurrentRunId}:${total}:${q}:` + filtered.map(it =>
-      `${it.id}:${it.completed_at || ''}:${it.live_check_status || ''}:${it.quota_check_status || ''}:${it.quota_type || ''}:${it.quota_type_label || ''}:${it.quota_plan_type || ''}:${it.account_plan_type || ''}:${it.quota_check_error || ''}:${it.quota_checked_at || ''}`
+      `${it.id}:${it.completed_at || ''}:${it.live_check_status || ''}:${it.quota_check_status || ''}:${it.quota_type || ''}:${it.quota_type_label || ''}:${it.quota_plan_type || ''}:${it.account_plan_type || ''}:${it.quota_check_error || ''}:${it.quota_checked_at || ''}:${it.payment_status || ''}:${it.payment_status_checked_at || ''}:${it.payment_status_detail || ''}:${ebPaymentCheckingIds.has(Number(it.id)) ? 1 : 0}`
     ).join(',');
     if (ebLastMarkup.get('succeeded_sig') === sig) return;
     ebLastMarkup.delete('succeeded');
@@ -1052,6 +1270,11 @@
       const copyCred = `<button type="button" class="eb-btn eb-btn--sm" data-eb-copy-secret="login_credentials" data-eb-account-id="${ebEsc(it.account_id)}" title="按“邮箱---密码---2FA密钥”格式复制登录凭据">复制登录凭据</button>`;
       const quotaBusy = ['queued', 'running'].includes(it.quota_check_status);
       const quotaBtn = `<button type="button" class="eb-btn eb-btn--sm" data-eb-check-quota="${ebEsc(it.account_id)}" ${quotaBusy ? 'disabled' : ''} title="通过代理池查询限额类型。AT 失效时自动查活，刷新后重查一次">${quotaBusy ? '查限额中…' : '查限额'}</button>`;
+      const canCheckPay = ebIsPixPaymentLink(it);
+      const payBusy = ebPaymentCheckingIds.has(id);
+      const payBtn = canCheckPay
+        ? `<button type="button" class="eb-btn eb-btn--sm" data-eb-check-payment="${ebEsc(id)}" ${payBusy ? 'disabled' : ''} title="实时检查该 PIX 链接的支付状态">${payBusy ? '查支付中…' : '查支付'}</button>`
+        : '';
       const copyExtra = copyPasteExtra ? ebCopyBtn('复制码', copyPasteExtra) : '';
       const qrBtn = qr ? `<button type="button" class="eb-btn eb-btn--sm" data-eb-qr="${ebEsc(qr)}" data-eb-qr-email="${ebEsc(it.email || '')}">二维码</button>` : '';
       return `<tr class="${isNew ? 'eb-row--new' : ''}">
@@ -1060,7 +1283,8 @@
         <td>${ebRenderPlanBadge(it)}</td>
         <td>${ebRenderQuotaBadge(it)}</td>
         <td><span class="eb-pill eb-pill--succeeded">${ebEsc((it.link_type || '').toUpperCase() || 'LINK')}</span></td>
-        <td><div class="eb-link-box">${linkAnchor}${copyMain}${copyToken}${copyCred}${quotaBtn}${copyExtra}${qrBtn}</div></td>
+        <td>${ebRenderPaymentStatusBadge(it)}</td>
+        <td><div class="eb-link-box">${linkAnchor}${copyMain}${payBtn}${copyToken}${copyCred}${quotaBtn}${copyExtra}${qrBtn}</div></td>
         <td>${ebEsc(ebFormatExpire(it.expires_at))}</td>
         <td>${ebEsc(ebFormatTime(it.completed_at))}</td>
       </tr>`;
@@ -1072,7 +1296,7 @@
       ? `<p class="eb-hint" style="margin-bottom:8px">当前展示最新 ${items.length} 条（共 ${total} 条成功）；点击上方「复制全部链接」或「导出 TXT」可获取全部 ${total} 条。</p>`
       : '';
     wrap.innerHTML = `${noticeMore}<div class="eb-table-wrap"><table class="eb-table">
-      <thead><tr><th>账号 ID</th><th>邮箱</th><th>套餐</th><th>限额类型</th><th>方式</th><th>支付链接 / 二维码（实时出现，最新置顶）</th><th>支付到期</th><th>成功时间</th></tr></thead>
+      <thead><tr><th>账号 ID</th><th>邮箱</th><th>套餐</th><th>限额类型</th><th>方式</th><th>支付状态</th><th>支付链接 / 二维码（实时出现，最新置顶）</th><th>支付到期</th><th>成功时间</th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div>`;
   };
@@ -1446,6 +1670,42 @@
       })();
       return;
     }
+    const payEl = e.target.closest('[data-eb-check-payment]');
+    if (payEl) {
+      const itemId = Number(payEl.dataset.ebCheckPayment);
+      if (!itemId || !ebCurrentRunId || ebPaymentCheckingIds.has(itemId)) return;
+      const targetRunId = Number(ebCurrentRunId);
+      const reqVersion = ebDetailVersion;
+      ebPaymentCheckingIds.add(itemId);
+      renderBatchExtractSucceededTable();
+      (async () => {
+        try {
+          const r = await api(`/api/accounts/extract-link-batch/${targetRunId}/check-payment-status`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ item_ids: [itemId] }),
+          });
+          if (reqVersion !== ebDetailVersion || targetRunId !== Number(ebCurrentRunId)) return;
+          ebPaymentCheckingIds.delete(itemId);
+          ebMergePaymentStatusItems(r?.items || []);
+          renderBatchExtractSucceededTable();
+          const first = (r?.items || [])[0];
+          if (first && first.ok) {
+            ebFlashNotice(`账号 #${first.account_id} 支付状态：${first.payment_status_label || first.payment_status}`);
+          } else if (first) {
+            ebFlashNotice(`检查支付状态失败：${first.error || first.payment_status_detail || '未知错误'}`);
+          }
+          if (typeof loadAccounts === 'function') loadAccounts();
+        } catch (err) {
+          if (reqVersion === ebDetailVersion && targetRunId === Number(ebCurrentRunId)) {
+            ebPaymentCheckingIds.delete(itemId);
+            renderBatchExtractSucceededTable();
+            ebFlashNotice('检查支付状态失败：' + err.message);
+          }
+        }
+      })();
+      return;
+    }
     const quotaEl = e.target.closest('[data-eb-check-quota]');
     if (quotaEl) {
       const accId = Number(quotaEl.dataset.ebCheckQuota);
@@ -1491,6 +1751,44 @@
       document.getElementById('extractBatchQrDialog').showModal();
     }
   });
+
+  window.renderAccountPixPaymentHtml = function (r) {
+    if (!r) return '';
+    const isPix = ebIsPixPaymentLink({ link_type: r.extract_link_type, long_url: r.extract_link_long_url });
+    const paySt = String(r.extract_link_payment_status || '').trim().toLowerCase();
+    const payCls = (paySt === 'succeeded' || paySt === 'paid') ? 'status-success'
+      : (paySt === 'processing' ? 'status-running' : ((paySt === 'canceled' || paySt === 'check_failed') ? 'status-failed' : 'status-used'));
+    const payTip = [r.extract_link_payment_checked_at ? `查询: ${r.extract_link_payment_checked_at}` : '', r.extract_link_payment_detail || ''].filter(Boolean).join('；');
+    const payBadge = paySt ? `<span class="pill ${payCls}" title="${ebEsc(payTip || EB_PAYMENT_STATUS_LABELS[paySt] || paySt)}">${ebEsc(EB_PAYMENT_STATUS_LABELS[paySt] || paySt)}</span>` : '';
+    const payBtn = isPix ? `<button class="extract-link-btn extract-pay" data-check-payment-status="${ebEsc(r.id)}" title="实时检查该 PIX 支付链接的支付状态">查支付</button>` : '';
+    return payBadge + payBtn;
+  };
+
+  window.checkOneAccountPixPaymentStatus = async function (id, btn) {
+    const old = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '检查中…'; }
+    try {
+      const res = await api(`/api/accounts/${encodeURIComponent(id)}/check-payment-status`, { method: 'POST' });
+      const msg = res && res.ok
+        ? `支付状态：${res.payment_status_label || res.payment_status}`
+        : '检查支付状态失败: ' + (res?.error || '未知错误');
+      if (typeof showToast === 'function') showToast(msg);
+      if (typeof loadAccounts === 'function') await loadAccounts();
+    } catch (err) {
+      if (typeof showToast === 'function') showToast('检查支付状态失败: ' + err.message);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = old; }
+    }
+  };
+
+  if (typeof document.addEventListener === 'function') {
+    document.addEventListener('click', e => {
+      const btn = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-check-payment-status]') : null;
+      if (!btn || btn.disabled) return;
+      const id = Number(btn.dataset?.checkPaymentStatus);
+      if (id) void window.checkOneAccountPixPaymentStatus(id, btn);
+    });
+  }
 
   // 初始检测是否存在进行中的一键提链任务 & 2.5s 自动轮询
   async function ebPollStatusQuietly() {
