@@ -104,6 +104,22 @@ def _setup_password(account: dict, selection: dict, executor: ThreadPoolExecutor
     return queued["future"].result()
 
 
+def _setup_totp(account: dict, executor: ThreadPoolExecutor) -> dict:
+    from core import twofa_service
+
+    queued = twofa_service.enqueue_account_totp_setup(
+        account_id=int(account["id"]),
+        email=str(account.get("email") or ""),
+        access_token=str(account.get("access_token") or ""),
+        trigger="one_click_totp_setup",
+        proxy=str(account.get("proxy_used") or "") or None,
+        executor=executor,
+    )
+    if not queued.get("accepted"):
+        return {"ok": False, "error": queued.get("error") or "开启 2FA 入队被拒绝"}
+    return queued["future"].result()
+
+
 def _resume_registration(account: dict, executor: ThreadPoolExecutor) -> dict:
     from core import registration_service
 
@@ -165,6 +181,9 @@ def _run(run: dict, live_progress: _LiveInspectionProgress | None = None) -> Non
     run.setdefault("password_setup_success_count", 0)
     run.setdefault("password_setup_failed_count", 0)
     mode = run.get("mode", "inspection")
+    if mode == "totp_setup":
+        run.setdefault("totp_setup_success_count", 0)
+        run.setdefault("totp_setup_failed_count", 0)
     pending = iter(account_ids)
     stats_lock = threading.Lock()
     stopped = threading.Event()
@@ -205,9 +224,36 @@ def _run(run: dict, live_progress: _LiveInspectionProgress | None = None) -> Non
             or account.get("plan_check_status") in {"queued", "running"}
             or account.get("email_change_status") in {"queued", "running"}
             or account.get("password_setup_status") in {"queued", "running"}
+            or account.get("totp_setup_status") in {"queued", "running"}
             or not db.inspection_retry_still_eligible(account_id, run)
         ):
             record(skipped_count=1, processed_count=1)
+            return
+        if mode == "totp_setup":
+            if (
+                str(account.get("totp_secret") or "").strip()
+                or not str(account.get("access_token") or "").strip()
+                or not str(account.get("email") or "").strip()
+            ):
+                record(skipped_count=1, processed_count=1)
+                return
+            try:
+                result = _setup_totp(account, stage_executor)
+            except Exception as exc:
+                logger.exception("批量开启 2FA 异常 account_id=%s", account_id)
+                result = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:1500]}"}
+            ok = bool(result.get("ok"))
+            record(
+                checked_count=1,
+                processed_count=1,
+                failure=None if ok else dict(
+                    account_id=account_id,
+                    email=account.get("email", ""),
+                    status="totp_setup_failed",
+                    error=result.get("error") or "开启 2FA 失败",
+                ),
+                **{"totp_setup_success_count" if ok else "totp_setup_failed_count": 1},
+            )
             return
         if mode == "password_setup":
             from core import password_setup_service
@@ -419,7 +465,7 @@ def list_inspections(limit: int = 50, offset: int = 0) -> dict:
             _recover_orphaned_inspections()
         result = db.list_account_inspections(limit=limit, offset=offset)
         active = result["active"]
-        if active and active.get("mode") in ("live", "registration_resume", "password_setup"):
+        if active and active.get("mode") in ("live", "registration_resume", "password_setup", "totp_setup"):
             with _CLAIM_LOCK:
                 progress = _LIVE_PROGRESS.get(active["id"])
                 if progress is not None:
@@ -439,8 +485,8 @@ def _validate_selection(*, workers=DEFAULT_WORKERS, archived="0", mode="inspecti
                         email_source=None, skip_same_domain=False, email_domains=None,
                         reset_if_exists=False):
     workers = validate_workers(workers)
-    if not isinstance(mode, str) or mode not in ("inspection", "plan", "live", "email_change", "registration_resume", "password_setup"):
-        raise ValueError("任务类型必须为 inspection（巡检）、plan（查套餐）、live（查活刷新 AT）、email_change（换绑邮箱）、registration_resume（继续注册）或 password_setup（设置密码）")
+    if not isinstance(mode, str) or mode not in ("inspection", "plan", "live", "email_change", "registration_resume", "password_setup", "totp_setup"):
+        raise ValueError("任务类型必须为 inspection（巡检）、plan（查套餐）、live（查活刷新 AT）、email_change（换绑邮箱）、registration_resume（继续注册）、password_setup（设置密码）或 totp_setup（开启 2FA）")
     if type(archived) is bool:
         archived = "only" if archived else "0"
     if not isinstance(archived, str) or archived not in ("0", "only", "all"):
@@ -501,6 +547,10 @@ def start_inspection(workers: int = DEFAULT_WORKERS, archived: str | bool = "0",
         filters=filters, source_inspection_id=source_inspection_id,
         email_source=email_source, skip_same_domain=skip_same_domain, email_domains=email_domains,
         reset_if_exists=reset_if_exists)
+    if mode == "totp_setup":
+        from config import email as _email_cfg
+        if not bool(getattr(_email_cfg, "USE_EMAIL_SERVICE", False)):
+            raise ValueError("启用 2FA 需要先开启 USE_EMAIL_SERVICE 自动收取邮箱验证码")
     lease = acquire_inspection_lease()
     if lease is None:
         active = db.list_account_inspections()["active"]
@@ -510,7 +560,7 @@ def start_inspection(workers: int = DEFAULT_WORKERS, archived: str | bool = "0",
         _recover_orphaned_inspections()
         run, created = db.create_account_inspection(workers=workers, archived=archived, mode=mode, selection=selection)
         if created:
-            live_progress = _LiveInspectionProgress() if mode in ("live", "registration_resume", "password_setup") else None
+            live_progress = _LiveInspectionProgress() if mode in ("live", "registration_resume", "password_setup", "totp_setup") else None
             if live_progress is not None:
                 with _CLAIM_LOCK:
                     _LIVE_PROGRESS[run["id"]] = live_progress

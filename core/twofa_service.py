@@ -144,7 +144,7 @@ def _restore_registration_enrollment(session, account_id: int, email: str, acces
 
 def _run_twofa(
     *, account_id: int, email: str, access_token: str, proxy: str | None,
-    trigger: str,
+    trigger: str, respect_worker_limit: bool = True,
 ) -> dict:
     global _OUTSTANDING
     fh: logging.FileHandler | None = None
@@ -154,8 +154,9 @@ def _run_twofa(
     thread_name = threading.current_thread().name
     try:
         with _LOCK:
-            while len(_RUNNING) >= _WORKERS:
-                _LOCK.wait()
+            if respect_worker_limit:
+                while len(_RUNNING) >= _WORKERS:
+                    _LOCK.wait()
             _RUNNING.add(int(account_id))
         if not db.mark_account_totp_setup_running(account_id):
             return {"ok": False, "status": "failed", "error": "账号已删除或 2FA 状态已被重置"}
@@ -243,6 +244,7 @@ def enqueue_account_totp_setup(
     access_token: str,
     trigger: str = "manual",
     proxy: str | None = None,
+    executor: ThreadPoolExecutor | None = None,
 ) -> dict:
     global _OUTSTANDING
     apply_settings()
@@ -256,22 +258,30 @@ def enqueue_account_totp_setup(
     if not bool(getattr(_email_cfg, "USE_EMAIL_SERVICE", False)):
         return {"accepted": False, "busy": False, "error": "启用 2FA 需要先开启 USE_EMAIL_SERVICE 自动收取邮箱验证码"}
     with _LOCK:
-        if _OUTSTANDING >= _QUEUE_LIMIT:
+        if account_id in _RUNNING:
+            return {"accepted": False, "busy": True, "error": "该账号正在设置 2FA"}
+        if executor is None and _OUTSTANDING >= _QUEUE_LIMIT:
             return {"accepted": False, "busy": False, "queue_full": True, "error": "2FA 队列已满，请稍后重试"}
         _OUTSTANDING += 1
-    if not db.claim_account_totp_setup(acc_id=account_id, trigger=trigger):
+    try:
+        claimed = db.claim_account_totp_setup(acc_id=account_id, trigger=trigger)
+    except BaseException:
+        _release_outstanding()
+        raise
+    if not claimed:
         _release_outstanding()
         return {"accepted": False, "busy": True, "error": "该账号正在设置 2FA"}
 
     _append_log(email, f"[2FA] 已入队 account_id={account_id} trigger={trigger}", clear=True)
     try:
-        future = _EXECUTOR.submit(
+        future = (executor or _EXECUTOR).submit(
             _run_twofa,
             account_id=account_id,
             email=email,
             access_token=access_token,
             proxy=proxy,
             trigger=str(trigger or "manual"),
+            respect_worker_limit=executor is None,
         )
         return {"accepted": True, "busy": False, "future": future, "log_path": str(log_path(email))}
     except Exception as exc:
