@@ -108,7 +108,8 @@ def main() -> None:
 
     # debug=False：避免 reloader 双进程导致线程池/定时器重复
     try:
-        app.run(host=args.host, port=args.port, debug=False, threaded=True)
+        # .env 已由 config.env_loader 处理，Flask 再加载会把 Windows 超长项写回环境变量。
+        app.run(host=args.host, port=args.port, debug=False, threaded=True, load_dotenv=False)
     finally:
         _release_single_instance(instance_lock)
 

@@ -10,11 +10,15 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from pathlib import Path
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 _ENV_PATH = _PROJECT_ROOT / ".env"
 _LOADED = False
+_WINDOWS_ENV_LIMIT = 32767 if os.name == "nt" else None
+_FILE_ONLY: dict[str, str] = {}
+_LOAD_LOCK = threading.RLock()
 
 # 这些多行列表字段允许用空值显式覆盖为 []。
 # 例如 WebUI 清空代理池后会写入 PROXY_POOL="" / PROXY_POOL="[]"，不能再回退到源码默认本地代理。
@@ -63,25 +67,63 @@ def load_env(*, override: bool = False) -> Path:
     """加载项目根 .env 到进程环境。可重复调用（reload 时用 override=True）。
 
     优先使用 python-dotenv；未安装时使用本文件内置的轻量 parser，避免配置读取强依赖。
+    Windows 超长项只保留在本次文件快照中，供配置读取函数使用。
     """
-    global _LOADED
-    try:
-        from dotenv import load_dotenv
-    except ImportError:  # pragma: no cover
-        if _ENV_PATH.exists():
-            for key, value in read_env_file().items():
-                if override or key not in os.environ:
-                    os.environ[key] = value
+    global _LOADED, _FILE_ONLY
+    with _LOAD_LOCK:
+        values: dict[str, str | None] = {}
+        try:
+            from dotenv import find_dotenv, load_dotenv
+        except ImportError:
+            values = read_env_file()
+        else:
+            if _WINDOWS_ENV_LIMIT is None:
+                if _ENV_PATH.exists():
+                    load_dotenv(dotenv_path=_ENV_PATH, override=override)
+                else:
+                    load_dotenv(override=override)
+                _FILE_ONLY = {}
+                _LOADED = True
+                return _ENV_PATH
+            if os.getenv("PYTHON_DOTENV_DISABLED", "").casefold() in {"1", "true", "t", "yes", "y"}:
+                _LOADED = True
+                return _ENV_PATH
+            target = _ENV_PATH if _ENV_PATH.exists() else find_dotenv()
+            if target:
+                # 沿用 load_dotenv 的变量插值优先级，在写入进程环境前检查长度。
+                from dotenv.main import DotEnv
+                values = DotEnv(target, override=override, encoding="utf-8").dict()
+
+        file_only = {} if override else dict(_FILE_ONLY)
+        short_updates: dict[str, tuple[str, str]] = {}
+        pop_keys: dict[str, set[str]] = {}
+        for key, value in values.items():
+            norm_key = key.upper() if _WINDOWS_ENV_LIMIT is not None else key
+            if value is None or (not override and (key in os.environ or norm_key in file_only)):
+                continue
+            # Windows 按整个 KEY=VALUE 的 UTF-16 代码单元数计限。
+            if _WINDOWS_ENV_LIMIT is not None and len(f"{key}={value}".encode("utf-16-le")) > 2 * _WINDOWS_ENV_LIMIT:
+                file_only[norm_key] = value
+                short_updates.pop(norm_key, None)
+                pop_keys.setdefault(norm_key, set()).update((key, norm_key))
+            else:
+                file_only.pop(norm_key, None)
+                short_updates[norm_key] = (key, value)
+                pop_keys.pop(norm_key, None)
+
+        # 先写短值、再替换快照、最后移除转入快照的旧短值，避免并发读取出现短暂空窗。
+        for key, value in short_updates.values():
+            os.environ[key] = value
+        _FILE_ONLY = file_only
+        for keys in pop_keys.values():
+            for key in keys:
+                os.environ.pop(key, None)
         _LOADED = True
         return _ENV_PATH
 
-    if _ENV_PATH.exists():
-        load_dotenv(dotenv_path=_ENV_PATH, override=override)
-    else:
-        # 仍然允许系统环境变量生效
-        load_dotenv(override=override)
-    _LOADED = True
-    return _ENV_PATH
+
+def _get_env(key: str) -> str | None:
+    return os.getenv(key, _FILE_ONLY.get(key.upper()))
 
 
 def ensure_loaded() -> None:
@@ -91,7 +133,7 @@ def ensure_loaded() -> None:
 
 def env_str(key: str, default: str = "") -> str:
     ensure_loaded()
-    value = os.getenv(key)
+    value = _get_env(key)
     if value is None or str(value).strip() == "":
         return default
     return str(value).strip()
@@ -218,7 +260,7 @@ def _coerce_env_value(raw: str, default, vtype: str | None = None):
 
 def env_value(key: str, default=None, vtype: str | None = None):
     ensure_loaded()
-    raw = os.getenv(key)
+    raw = _get_env(key)
     # `.env.example` 和 WebUI 里常见 `KEY=` / `KEY=""` 这种空配置。
     # 空值表示“未配置，使用 config/*.py 里的默认值”，否则 bool 默认 True
     # 会被空字符串误覆盖成 False，str/list 默认值也会被误清空。
@@ -261,7 +303,7 @@ def apply_env_overrides(namespace: dict, schema: dict[str, str] | None = None) -
     ensure_loaded()
     keys = schema.keys() if schema else [k for k in namespace if k.isupper()]
     for key in keys:
-        if os.getenv(key) is None:
+        if _get_env(key) is None:
             continue
         default = namespace.get(key)
         vtype = schema.get(key) if schema else None
