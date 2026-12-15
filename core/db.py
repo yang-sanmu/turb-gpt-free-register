@@ -2150,6 +2150,14 @@ def finish_account_email_change(
             row["email"] = str(new_email).strip()
             row["email_source"] = str(source or row.get("email_source") or "")
             row["original_email_line"] = str(material_line or new_email)
+            raw_extra = row.get("extra_json")
+            try:
+                extra_obj = json.loads(raw_extra) if isinstance(raw_extra, str) else raw_extra
+            except ValueError:
+                extra_obj = None
+            if isinstance(extra_obj, dict) and isinstance(extra_obj.get("user"), dict):
+                extra_obj["user"]["email"] = row["email"]
+                row["extra_json"] = json.dumps(extra_obj, ensure_ascii=False)
             # 清理旧邮箱来源遗留的 Outlook 凭证；若新来源仍为 Outlook 则写入新素材。
             row["password"] = ""
             row["client_id"] = ""

@@ -134,8 +134,16 @@ def _restore_registration_enrollment(session, account_id: int, email: str, acces
                                            for k in ("secret", "session_id")):
         raise RuntimeError("已保存的 TOTP enrollment 恢复材料无效，不自动重绑")
     from core.protocol_registration import install_registration_checkpoint
-    info = {k: extra.get(k) for k in ("user", "account", "expires")}
-    info["accessToken"] = access_token
+    user = extra.get("user")
+    if isinstance(user, dict) and user.get("email"):
+        known_emails = {
+            str(e).strip().casefold()
+            for e in (row.get("email"), row.get("original_email"), *(row.get("email_history") or ()))
+            if isinstance(e, str) and e.strip()
+        }
+        if str(user.get("email")).strip().casefold() in known_emails:
+            user = {**user, "email": email}
+    info = {"user": user, "account": extra.get("account"), "expires": extra.get("expires"), "accessToken": access_token}
     checkpoint = install_registration_checkpoint(session, email, info, access_token, None)
     checkpoint(pending=pending)
     logger.info("[2FA] 已恢复注册时的待确认 enrollment，不重新 enroll")

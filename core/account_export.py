@@ -711,7 +711,7 @@ def _try_inline_totp(session: BrowserSession, access_token: str) -> str | None:
         _activate_totp(session, access_token, secret, enrollment_id)
     except StopRequested:
         raise
-    except Exception:
+    except Exception as exc:
         # 激活响应丢失时，只能用本次 factor_id 精确确认，不能凭已有 MFA 判成功。
         factor_id = getattr(session, "_totp_enrollment_factor_id", "")
         if not isinstance(factor_id, str) or not factor_id:
@@ -723,6 +723,13 @@ def _try_inline_totp(session: BrowserSession, access_token: str) -> str | None:
         except Exception:
             raise RuntimeError("TOTP 激活未确认，停止自动重绑") from None
         if not (info.get("mfa_enabled") and _totp_factor(info).get("id") == factor_id):
+            status_code = getattr(getattr(exc, "response", None), "status_code", None)
+            factors = info.get("factors")
+            has_totp_factor = isinstance(factors, dict) and bool(factors.get("totp"))
+            if status_code in (400, 404, 410) and info.get("mfa_enabled") is False and not has_totp_factor:
+                session._pending_totp_enrollment = None
+                _checkpoint_totp(session, pending=None)
+                raise RuntimeError(f"TOTP 激活被服务端拒绝（HTTP {status_code}）且未启用，已清理无效 enrollment，可重试开启 2FA") from None
             raise RuntimeError("TOTP 激活未确认，服务端 factor_id 不匹配") from None
         logger.info("[2FA] 激活响应异常，已按本次 factor_id 确认启用")
     logger.info("[2FA] 已使用注册 session 完成 TOTP，无需再次收取邮箱 OTP")
