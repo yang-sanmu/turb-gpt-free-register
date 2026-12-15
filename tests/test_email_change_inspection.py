@@ -146,7 +146,8 @@ class EmailChangeInspectionTests(unittest.TestCase):
         self.assertEqual(details['items'][0]['error'], 'OTP timeout')
         self.assertNotIn('account_ids', saved)
 
-    def test_missing_at_is_retryable_without_allocating_mail(self):
+    def test_unfinished_registration_is_retryable_without_allocating_mail(self):
+        self.update(3, extra_json='{"registration_stage": "password_registered"}')
         run, _ = db.create_account_inspection(mode='email_change', selection=self.selection(
             scope='selected', account_ids=[3]))
         with patch.object(email_change_service, '_append_log'), \
@@ -156,7 +157,31 @@ class EmailChangeInspectionTests(unittest.TestCase):
         self.assertEqual(run['email_change_failed_count'], 1)
         self.assertEqual(db.get_account(3)['email_change_status'], 'failed')
         self.assertEqual(self.preview(scope='failed')['total_count'], 1)
-        self.assertIn('access_token', db.list_account_inspection_failures(run['id'])['items'][0]['error'])
+        self.assertIn('注册未完成', db.list_account_inspection_failures(run['id'])['items'][0]['error'])
+
+    def test_missing_at_reauthenticates_instead_of_failing_early(self):
+        from unittest.mock import MagicMock
+
+        session = MagicMock()
+        run, _ = db.create_account_inspection(mode='email_change', selection=self.selection(
+            scope='selected', account_ids=[3]))
+        with patch.object(email_change_service, '_append_log'), \
+             patch.object(email_change_service, '_new_session', return_value=session), \
+             patch.object(email_change_service, 'acquire_email_from_source', return_value='new@zhiaojiyun.com'), \
+             patch.object(email_change_service, '_refresh_recent_login', return_value=(session, 'fresh-token')) as refresh, \
+             patch.object(email_change_service, '_post_with_network_retry', return_value=({'success': True}, session)) as post, \
+             patch.object(email_change_service, 'wait_for_otp', return_value='123456'), \
+             patch.object(email_change_service, 'email_material_line', return_value=''), \
+             patch.object(email_change_service, '_check_live_in_current_session', return_value={'ok': True}):
+            service._run(run)
+        self.assertEqual(run['email_change_success_count'], 1)
+        self.assertEqual(run['email_change_failed_count'], 0)
+        refresh.assert_called_once()
+        # begin 1 次 + verify 1 次，均使用重登后的新鲜 AT，不先发空 AT 探测。
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(post.call_args_list[0].kwargs['path'], '/backend-api/accounts/change_email/begin')
+        self.assertEqual(post.call_args_list[0].kwargs['token'], 'fresh-token')
+        self.assertEqual(db.get_account(3)['email'], 'new@zhiaojiyun.com')
 
     def test_change_uses_task_executor_and_waits_for_result(self):
         future = Future()

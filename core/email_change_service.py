@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -81,7 +83,29 @@ def _response_error(resp) -> str:
 
 def _is_reauth_required(exc: BaseException) -> bool:
     text = str(exc or "").lower()
-    return "reauth_required" in text or "recent login required" in text
+    return (
+        bool(re.search(r"返回\s*401(?::|\b)", text))
+        or "reauth_required" in text
+        or "recent login required" in text
+    )
+
+
+def _is_token_locally_expired(token: str, now: float | None = None) -> bool:
+    """仅判断标准 3 段 JWT 是否已过 exp；非 JWT/占位 token 交给服务端响应决定。"""
+    from core.chatgpt_plan import decode_jwt_payload_unverified, normalize_token
+
+    normalized = normalize_token(token)
+    parts = normalized.split(".")
+    if len(parts) != 3 or not all(parts):
+        return False
+    payload = decode_jwt_payload_unverified(normalized)
+    exp = payload.get("exp") if isinstance(payload, dict) else None
+    if isinstance(exp, bool) or not isinstance(exp, (int, float)):
+        return False
+    try:
+        return not math.isfinite(exp) or exp <= (time.time() if now is None else now)
+    except (ValueError, OverflowError):
+        return True
 
 
 def _post(session: BrowserSession, path: str, token: str, payload: dict) -> dict:
@@ -295,24 +319,37 @@ def _begin_change_with_optional_reauth(
     new_email: str,
     access_token: str,
 ) -> tuple[BrowserSession, str, float, bool]:
-    """优先直接 begin；仅在服务端明确要求 Recent Login 时验证原邮箱。"""
-    otp_after_ts = time.time()
-    try:
-        _, session = _post_with_network_retry(
-            session,
-            account_id=account_id,
-            path="/backend-api/accounts/change_email/begin",
-            token=access_token,
-            payload={"email": new_email},
-            fingerprint_email=current_email,
-        )
-        _append_log(account_id, "现有 AT 满足 Recent Login 要求，已跳过原邮箱 OTP 重认证")
-        return session, access_token, otp_after_ts, False
-    except Exception as exc:
-        if not _is_reauth_required(exc):
-            raise
+    """优先尝试现有 AT；缺少/已过期或服务端返回 401 时按查活逻辑重登。"""
+    token = str(access_token or "").strip()
+    reauth_reason = ""
+    if not token:
+        reauth_reason = "本地缺少 access_token，直接按查活逻辑重新登录原账号"
+    elif _is_token_locally_expired(token):
+        reauth_reason = "本地 AT 已过期，跳过旧 AT 探测，直接按查活逻辑重新登录原账号"
+    else:
+        otp_after_ts = time.time()
+        try:
+            _, session = _post_with_network_retry(
+                session,
+                account_id=account_id,
+                path="/backend-api/accounts/change_email/begin",
+                token=token,
+                payload={"email": new_email},
+                fingerprint_email=current_email,
+            )
+            _append_log(account_id, "现有 AT 满足 Recent Login 要求，已跳过原邮箱 OTP 重认证")
+            return session, token, otp_after_ts, False
+        except Exception as exc:
+            if not _is_reauth_required(exc):
+                raise
+            low = str(exc or "").lower()
+            reauth_reason = (
+                "服务端返回 reauth_required，开始按查活逻辑重新登录原账号"
+                if ("reauth_required" in low or "recent login required" in low)
+                else f"现有 AT 认证失效（401），开始按查活逻辑重新登录原账号：{str(exc)[:220]}"
+            )
 
-    _append_log(account_id, "服务端返回 reauth_required，开始按查活逻辑重新登录原账号")
+    _append_log(account_id, reauth_reason)
     session, fresh_token = _refresh_recent_login(
         session,
         account_id=account_id,
@@ -408,14 +445,17 @@ def _run(account_id: int, source: str) -> dict:
         account = db.get_account(account_id)
         if not account:
             raise RuntimeError("账号不存在")
+        if db._matches_codex_status_filter(account, "password_registered"):
+            raise RuntimeError("账号注册未完成，请先继续注册")
+        current_email = str(account.get("email") or "").strip()
+        if not current_email:
+            raise RuntimeError("账号缺少当前邮箱")
         token = str(account.get("access_token") or "").strip()
-        if not token:
-            raise RuntimeError("账号缺少 access_token，请先查活刷新 AT")
         stage = "领取新邮箱"
         acquire_started = time.monotonic()
         new_email = acquire_email_from_source(source)
         _append_log(account_id, f"新邮箱领取成功：source={source} email={new_email} cost={_cost(acquire_started)}")
-        if new_email.lower() == str(account.get("email") or "").lower():
+        if new_email.lower() == current_email.lower():
             raise RuntimeError("领取到的邮箱与当前邮箱相同")
         if not db.mark_account_email_change_running(account_id, new_email):
             raise RuntimeError("换绑任务状态已失效")
@@ -423,7 +463,6 @@ def _run(account_id: int, source: str) -> dict:
         stage = "创建网络会话"
         saved_proxy = _proxy(account.get("proxy_used"))
         # 账号没有可复用的真实代理 URL 时，先按全局代理池选路，而不是直接裸连。
-        current_email = str(account.get("email") or "").strip()
         current_source = str(account.get("email_source") or "").strip().lower()
         session = _new_session(account_id, saved_proxy or None, email=current_email)
         _append_log(

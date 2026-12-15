@@ -684,8 +684,10 @@ def create_app(auth_code: str | None = None) -> Flask:
         acc = db.get_account(acc_id)
         if not acc:
             return jsonify({"ok": False, "error": "账号不存在"}), 404
-        if not str(acc.get("access_token") or "").strip():
-            return jsonify({"ok": False, "error": "账号缺少 access_token，请先查活刷新 AT"}), 400
+        if db._matches_codex_status_filter(acc, "password_registered"):
+            return jsonify({"ok": False, "error": "账号注册未完成，请先继续注册"}), 409
+        if not str(acc.get("email") or "").strip():
+            return jsonify({"ok": False, "error": "账号缺少当前邮箱"}), 400
         from core import email_change_service
         result = email_change_service.enqueue(acc_id, source, trigger="manual")
         public = {k: v for k, v in result.items() if k != "future"}
@@ -720,8 +722,11 @@ def create_app(auth_code: str | None = None) -> Flask:
             if not acc:
                 skipped.append({"id": acc_id, "reason": "账号不存在"})
                 continue
-            if not str(acc.get("access_token") or "").strip():
-                skipped.append({"id": acc_id, "email": acc.get("email"), "reason": "缺少 access_token"})
+            if db._matches_codex_status_filter(acc, "password_registered"):
+                skipped.append({"id": acc_id, "email": acc.get("email"), "reason": "注册未完成，请先继续注册"})
+                continue
+            if not str(acc.get("email") or "").strip():
+                skipped.append({"id": acc_id, "reason": "缺少当前邮箱"})
                 continue
             result = email_change_service.enqueue(acc_id, source, trigger="manual_bulk")
             if result.get("accepted"):

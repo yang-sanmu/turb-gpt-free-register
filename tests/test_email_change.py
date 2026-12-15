@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+import base64
+import json
 import tempfile
 import unittest
 from contextlib import ExitStack
@@ -276,6 +278,123 @@ class EmailChangeTests(unittest.TestCase):
             email="old@example.com",
             email_source="imap",
         )
+
+    def test_begin_reauths_on_invalidated_oauth_token_401(self):
+        session = MagicMock()
+        error = RuntimeError(
+            "/backend-api/accounts/change_email/begin 返回 401: "
+            "Encountered invalidated oauth token for user, failing request"
+        )
+        with patch.object(
+            email_change_service,
+            "_post_with_network_retry",
+            side_effect=[error, ({"success": True}, session)],
+        ) as post, patch.object(
+            email_change_service, "_refresh_recent_login", return_value=(session, "fresh-token"),
+        ) as refresh, patch.object(email_change_service, "_append_log"):
+            _, token, _, reauthenticated = (
+                email_change_service._begin_change_with_optional_reauth(
+                    session,
+                    account_id=5,
+                    current_email="old@example.com",
+                    current_source="icloud",
+                    new_email="new@example.com",
+                    access_token="revoked-token",
+                )
+            )
+        self.assertEqual(token, "fresh-token")
+        self.assertTrue(reauthenticated)
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(post.call_args_list[1].kwargs["token"], "fresh-token")
+        refresh.assert_called_once_with(
+            session,
+            account_id=5,
+            email="old@example.com",
+            email_source="icloud",
+        )
+
+    def test_begin_does_not_reauth_on_403_even_if_body_contains_401(self):
+        session = MagicMock()
+        error = RuntimeError(
+            "/backend-api/accounts/change_email/begin 返回 403: "
+            "{'detail': {'code': 'sensitive_action_cooldown', 'param': '1797331441401'}}"
+        )
+        with patch.object(
+            email_change_service,
+            "_post_with_network_retry",
+            side_effect=error,
+        ), patch.object(
+            email_change_service, "_refresh_recent_login",
+        ) as refresh, patch.object(email_change_service, "_append_log"):
+            with self.assertRaises(RuntimeError) as ctx:
+                email_change_service._begin_change_with_optional_reauth(
+                    session,
+                    account_id=6,
+                    current_email="old@example.com",
+                    current_source="icloud",
+                    new_email="new@example.com",
+                    access_token="valid-token",
+                )
+        self.assertIn("sensitive_action_cooldown", str(ctx.exception))
+        refresh.assert_not_called()
+
+    def test_begin_skips_first_post_when_token_missing_or_locally_expired(self):
+        body = base64.urlsafe_b64encode(json.dumps({"exp": 1}).encode()).decode().rstrip("=")
+        expired_jwt = f"header.{body}.signature"
+        for label, raw_token in (("missing", ""), ("expired_jwt", expired_jwt)):
+            with self.subTest(case=label):
+                session = MagicMock()
+                with patch.object(
+                    email_change_service,
+                    "_post_with_network_retry",
+                    return_value=({"success": True}, session),
+                ) as post, patch.object(
+                    email_change_service,
+                    "_refresh_recent_login",
+                    return_value=(session, "fresh-token"),
+                ) as refresh, patch.object(email_change_service, "_append_log"):
+                    _, token, _, reauthenticated = (
+                        email_change_service._begin_change_with_optional_reauth(
+                            session,
+                            account_id=7,
+                            current_email="old@example.com",
+                            current_source="imap",
+                            new_email="new@example.com",
+                            access_token=raw_token,
+                        )
+                    )
+                self.assertEqual(token, "fresh-token")
+                self.assertTrue(reauthenticated)
+                self.assertEqual(post.call_count, 1)
+                self.assertEqual(post.call_args.kwargs["token"], "fresh-token")
+                refresh.assert_called_once()
+
+    def test_single_and_bulk_api_allow_missing_at_and_block_unfinished_registration(self):
+        with tempfile.TemporaryDirectory() as td, patch.multiple(db, **self.storage(Path(td))):
+            ready_id = db.insert_account(email="ready@example.com", access_token="", email_source="icloud")
+            unfinished_id = db.insert_account(
+                email="unfinished@example.com",
+                access_token="",
+                email_source="icloud",
+                extra={"registration_stage": "password_registered"},
+            )
+            client = create_app(auth_code="test-auth").test_client()
+            headers = {"X-Auth-Code": "test-auth"}
+            with patch("core.email_change_service.enqueue", return_value={"accepted": True, "future": MagicMock()}) as enqueue:
+                r_single_ok = client.post(f"/api/accounts/{ready_id}/change-email", json={"source": "imap"}, headers=headers)
+                r_single_blocked = client.post(f"/api/accounts/{unfinished_id}/change-email", json={"source": "imap"}, headers=headers)
+                r_bulk = client.post(
+                    "/api/accounts/change-email-bulk",
+                    json={"account_ids": [ready_id, unfinished_id], "source": "imap"},
+                    headers=headers,
+                )
+            self.assertEqual(r_single_ok.status_code, 202)
+            self.assertEqual(r_single_blocked.status_code, 409)
+            self.assertEqual(r_bulk.status_code, 202)
+            self.assertEqual(r_bulk.get_json()["started_count"], 1)
+            self.assertEqual(len(r_bulk.get_json()["skipped"]), 1)
+            self.assertIn("未完成", r_bulk.get_json()["skipped"][0]["reason"])
+            self.assertEqual(enqueue.call_count, 2)
 
     def test_bulk_api_accepts_selected_source(self):
         with tempfile.TemporaryDirectory() as td, patch.multiple(db, **self.storage(Path(td))):
