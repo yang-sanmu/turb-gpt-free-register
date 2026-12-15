@@ -277,6 +277,7 @@ async function deleteDeactivatedAccounts() {
     // 清理选择，避免跨页选择残留已删除的账号 ID。
     ACCOUNT_SELECTED.clear();
     loadAccounts(); loadSummary();
+    if (typeof loadAccountEmailSuffixes === 'function') loadAccountEmailSuffixes();
     showToast(`已删除 ${inspectionCount(result.deleted_count)} 个已废账号`);
   } catch (error) {
     showToast('未能确认删除结果，请刷新账号列表核实：' + error.message);
@@ -372,6 +373,10 @@ function startAccountInspection(mode = 'inspection', retry = null) {
     const paid = getAccountsPaidDateFilter() || {};
     if (paid.paid_from) inspectionFilters.paid_from = paid.paid_from;
     if (paid.paid_to) inspectionFilters.paid_to = paid.paid_to;
+  }
+  if (typeof getAccountsEmailSuffixFilter === 'function') {
+    const emailSuffix = getAccountsEmailSuffixFilter();
+    if (emailSuffix) inspectionFilters.email_suffix = emailSuffix;
   }
   document.getElementById('inspectionFailedOption').hidden = mode === 'inspection';
   document.getElementById('inspectionFailedOption').textContent = `最近一次${inspectionStageName(mode)}失败`;

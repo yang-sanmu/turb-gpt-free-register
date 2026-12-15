@@ -716,6 +716,10 @@
       date_from: valOf('dateFromAccountsV2'),
       date_to: valOf('dateToAccountsV2'),
     };
+    if (typeof getAccountsEmailSuffixFilter === 'function') {
+      const emailSuffix = getAccountsEmailSuffixFilter();
+      if (emailSuffix) ebFilters.email_suffix = emailSuffix;
+    }
 
     document.getElementById('ebArchivedLabel').textContent = ebArchivedName(ebArchived);
     document.getElementById('ebHistoryFailedOption').hidden = !retry;

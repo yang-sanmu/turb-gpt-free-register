@@ -1584,12 +1584,62 @@
     .outlook-panel-v2 .jobs-v2-pager { border-top: 1px solid #ebeef5; }
 
     /* ---- 邮箱池导入弹窗 ---- */
-    #outlookImportModal:not(.hidden), #emailChangeModalV2:not(.hidden), #passwordSetupModalV2:not(.hidden) {
+    #outlookImportModal:not(.hidden), #emailChangeModalV2:not(.hidden), #passwordSetupModalV2:not(.hidden), #oneClickArchiveModalV2:not(.hidden) {
       position: fixed; inset: 0; z-index: 1200;
       display: flex; align-items: center; justify-content: center;
       padding: 24px; box-sizing: border-box;
       background: rgba(15, 23, 42, .45);
     }
+    .oca-field-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .oca-field-head > span { font-size: 13px; font-weight: 600; color: #303133; }
+    .oca-link-btn {
+      border: none; background: transparent; padding: 0; color: #377DFF;
+      font-size: 12px; cursor: pointer;
+    }
+    .oca-link-btn:hover { text-decoration: underline; }
+    .oca-suffix-list {
+      display: flex; flex-wrap: wrap; gap: 8px;
+      max-height: 156px; overflow: auto;
+      padding: 10px; border: 1px solid #ebeef5; border-radius: 8px; background: #fafbfd;
+    }
+    .oca-suffix-chip {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 10px; border-radius: 999px;
+      border: 1px solid #dcdfe6; background: #fff; color: #606266;
+      font-size: 12px; line-height: 1.2; cursor: pointer; transition: all .12s ease;
+    }
+    .oca-suffix-chip:hover { border-color: #377DFF; color: #377DFF; }
+    .oca-suffix-chip.is-active {
+      border-color: #377DFF; background: #EBF2FF; color: #377DFF; font-weight: 600;
+    }
+    .oca-suffix-count {
+      font-size: 11px; color: #909399; font-weight: 500;
+    }
+    .oca-suffix-chip.is-active .oca-suffix-count { color: #377DFF; }
+    .oca-date-row {
+      display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; gap: 10px;
+    }
+    .oca-date-item { display: grid; gap: 4px; font-size: 12px; color: #606266; }
+    .oca-date-item input[type="date"] {
+      height: 36px; padding: 0 10px; border: 1px solid #dcdfe6; border-radius: 6px;
+      background: #fff; color: #303133; font: inherit; box-sizing: border-box; width: 100%;
+    }
+    .oca-date-item input[type="date"]:focus { border-color: #377DFF; outline: none; }
+    .oca-date-sep { color: #909399; padding-bottom: 8px; font-size: 13px; }
+    .oca-quick-dates { display: flex; flex-wrap: wrap; gap: 6px; }
+    .oca-quick-dates .jobs-tb-btn { height: 28px; padding: 0 10px; font-size: 12px; }
+    .oca-preview {
+      padding: 10px 12px; border-radius: 8px; font-size: 13px; line-height: 1.55;
+      border: 1px solid #e4e7ed; background: #f5f7fa; color: #606266;
+    }
+    .oca-preview--ok { border-color: #c6e2ff; background: #ecf5ff; color: #1d4ed8; }
+    .oca-preview--warn { border-color: #f3d19e; background: #fdf6ec; color: #b45309; }
+    .oca-preview--err { border-color: #fbc4c4; background: #fef0f0; color: #dc2626; }
+    .oca-preview-sub { margin-top: 4px; font-size: 12px; opacity: .9; }
+    .oca-muted { font-size: 12px; color: #909399; }
+    #emailSuffixFilterV2 { max-width: 220px; }
     .outlook-import-dialog {
       width: min(640px, 100%); max-height: min(860px, calc(100vh - 48px));
       display: flex; flex-direction: column;
@@ -2283,6 +2333,11 @@
               <option value="failed">2FA：设置失败</option>
             </select>
           </label>
+          <label class="acc-v2-inline" title="按邮箱后缀（域名）筛选账号">
+            <select id="emailSuffixFilterV2">
+              <option value="">邮箱后缀：全部</option>
+            </select>
+          </label>
           <div class="acc-v2-date-select" id="dateSelectAccountsV2">
             <button type="button" class="acc-v2-date-select-btn" id="btnDateFilterAccountsV2" title="按注册时间筛选日期范围">📅 日期筛选</button>
             <div class="acc-v2-date-select-menu" id="dateFilterPanelAccountsV2"></div>
@@ -2333,6 +2388,7 @@
           <button type="button" class="jobs-tb-btn jobs-tb-btn--good" id="btnCopySelectedFullExportV2" disabled title="把选中账号的“邮箱---邮箱接码API---密码---https://2fa.run/----2FA:密钥”格式复制到剪贴板">复制完整导出</button>
           <button type="button" class="jobs-tb-btn jobs-tb-btn--good" id="btnCopySelectedLoginCredentialsV2" disabled title="把选中账号按“邮箱---密码---2FA密钥”格式复制到剪贴板">复制登录凭据</button>
           <button type="button" class="jobs-tb-btn" id="btnArchiveSelectedAccountsV2" disabled title="归档选中的账号；默认账号列表将不再查询/显示这些账号">归档选中</button>
+          <button type="button" class="jobs-tb-btn" id="btnOneClickArchiveAccountsV2" title="按可选的邮箱后缀和创建日期范围一键归档账号，不限当前页">一键归档</button>
           <button type="button" class="jobs-tb-btn jobs-tb-btn--danger" id="btnDeleteSelectedAccountsV2" disabled title="删除选中的本地账号/token记录">删除</button>
           <button type="button" class="jobs-tb-btn jobs-tb-btn--danger" id="btnDeleteDeactivatedAccounts" onclick="deleteDeactivatedAccounts()" title="删除当前归档范围内全部已废账号，不限当前页；不受其他筛选影响">一键删除已废</button>
         </div>
@@ -2659,6 +2715,52 @@
     <div class="outlook-import-foot"><button type="button" class="jobs-tb-btn" id="btnCancelPasswordSetupV2">取消</button><button type="button" class="jobs-tb-btn jobs-tb-btn--primary" id="btnSubmitPasswordSetupV2">开始设置密码</button></div>
   </div>
 </div>
+<div id="oneClickArchiveModalV2" class="hidden" role="dialog" aria-modal="true" aria-labelledby="oneClickArchiveTitleV2">
+  <div class="outlook-import-dialog" role="document" style="max-width:560px;">
+    <div class="outlook-import-head">
+      <div class="outlook-import-head-main">
+        <h3 id="oneClickArchiveTitleV2">一键归档</h3>
+        <p id="oneClickArchiveHintV2">按可选的邮箱后缀与创建日期范围跨全部分页归档未归档账号；两项均可留空，不受搜索/套餐等其他列表筛选影响。</p>
+      </div>
+      <button type="button" class="outlook-import-close" id="btnCloseOneClickArchiveV2" aria-label="关闭一键归档弹窗">×</button>
+    </div>
+    <div class="outlook-import-body">
+      <div class="outlook-import-field">
+        <div class="oca-field-head">
+          <span>邮箱后缀（可选，可多选，留空表示全部）</span>
+          <button type="button" class="oca-link-btn" id="btnClearOneClickArchiveSuffixV2">清空后缀</button>
+        </div>
+        <div class="oca-suffix-list" id="oneClickArchiveSuffixListV2">
+          <span class="oca-muted">正在加载邮箱后缀…</span>
+        </div>
+        <div class="outlook-import-hint" id="oneClickArchiveSuffixHintV2">点击勾选一个或多个邮箱后缀；不选则不限制邮箱后缀。</div>
+      </div>
+      <div class="outlook-import-field">
+        <div class="oca-field-head">
+          <span>创建日期范围（可选，起始/截止均可留空）</span>
+          <button type="button" class="oca-link-btn" id="btnClearOneClickArchiveDateV2">清空日期</button>
+        </div>
+        <div class="oca-date-row">
+          <label class="oca-date-item"><span>起始日期</span><input type="date" id="oneClickArchiveDateFromV2"></label>
+          <span class="oca-date-sep">~</span>
+          <label class="oca-date-item"><span>截止日期</span><input type="date" id="oneClickArchiveDateToV2"></label>
+        </div>
+        <div class="oca-quick-dates" id="oneClickArchiveQuickDatesV2">
+          <button type="button" class="jobs-tb-btn" data-oca-quick="today">今天</button>
+          <button type="button" class="jobs-tb-btn" data-oca-quick="yesterday">昨天</button>
+          <button type="button" class="jobs-tb-btn" data-oca-quick="before-3" title="3天前及更早创建的账号">3天前及更早</button>
+          <button type="button" class="jobs-tb-btn" data-oca-quick="before-7" title="7天前及更早创建的账号">7天前及更早</button>
+          <button type="button" class="jobs-tb-btn" data-oca-quick="clear">清空</button>
+        </div>
+      </div>
+      <div class="oca-preview" id="oneClickArchivePreviewV2" role="status">正在统计符合条件的账号…</div>
+    </div>
+    <div class="outlook-import-foot">
+      <button type="button" class="jobs-tb-btn" id="btnCancelOneClickArchiveV2">取消</button>
+      <button type="button" class="jobs-tb-btn jobs-tb-btn--primary" id="btnSubmitOneClickArchiveV2" disabled>确认归档</button>
+    </div>
+  </div>
+</div>
 <div class="body hidden" id="logPanel">
   <h3>任务 #<span id="logJobId"></span> 日志 <button class="btn" id="btnCloseLog" style="float:right;min-height:28px;">关闭</button></h3>
   <div class="log" id="logContent">加载中…</div>
@@ -2910,7 +3012,7 @@ function activateTab(tab, persist=true) {
   $$('nav button').forEach(x => x.classList.toggle('active', x.dataset.tab === tab));
   allowed.forEach(t => $('#tab-'+t).classList.toggle('hidden', t !== tab));
   if (persist) localStorage.setItem('gpt_console_active_tab', tab);
-  if (tab === 'accounts') loadAccounts();
+  if (tab === 'accounts') { loadAccounts(); loadAccountEmailSuffixes(); }
   if (tab === 'accounts' && typeof restoreAccountTaskProgress === 'function') restoreAccountTaskProgress();
   if (tab === 'codex') loadCodex();
   if (tab === 'outlook') loadOutlook();
@@ -3149,7 +3251,8 @@ function updateModalScrollLock() {
     || !$('#qrPanel').classList.contains('hidden')
     || !$('#outlookImportModal').classList.contains('hidden')
     || !$('#emailChangeModalV2').classList.contains('hidden')
-    || !$('#passwordSetupModalV2').classList.contains('hidden');
+    || !$('#passwordSetupModalV2').classList.contains('hidden')
+    || !$('#oneClickArchiveModalV2').classList.contains('hidden');
   const locked = document.body.classList.contains('modal-open');
   if (opened && !locked) {
     modalScrollY = window.scrollY || document.documentElement.scrollTop || 0;
@@ -3373,6 +3476,10 @@ function getAccountsPaidDateFilter() {
     paid_to: (document.getElementById('paidToAccountsV2')?.value || '').trim(),
   };
 }
+function getAccountsEmailSuffixFilter() {
+  const el = document.getElementById('emailSuffixFilterV2');
+  return (el ? el.value : '').trim();
+}
 function getAccountsPlanFilter() {
   if (SHOW_PLUS_ACCOUNTS_ONLY) return 'plus';
   if (SHOW_PLUS_TRIAL_ACCOUNTS_ONLY) {
@@ -3398,8 +3505,9 @@ async function loadAccounts() {
     const dateTo = document.getElementById('dateToAccountsV2')?.value || '';
     const paidFrom = document.getElementById('paidFromAccountsV2')?.value || '';
     const paidTo = document.getElementById('paidToAccountsV2')?.value || '';
+    const emailSuffix = (document.getElementById('emailSuffixFilterV2')?.value || '').trim();
     const p = PAGERS.accounts;
-    const res = await api(`/api/accounts?paged=1&page=${encodeURIComponent(p.page)}&page_size=${encodeURIComponent(p.size)}&archived=${encodeURIComponent(archived)}&plan=${encodeURIComponent(plan)}&codex_status=${encodeURIComponent(codex)}&totp_status=${encodeURIComponent(totp)}&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}&paid_from=${encodeURIComponent(paidFrom)}&paid_to=${encodeURIComponent(paidTo)}`, {signal: controller.signal});
+    const res = await api(`/api/accounts?paged=1&page=${encodeURIComponent(p.page)}&page_size=${encodeURIComponent(p.size)}&archived=${encodeURIComponent(archived)}&plan=${encodeURIComponent(plan)}&codex_status=${encodeURIComponent(codex)}&totp_status=${encodeURIComponent(totp)}&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}&paid_from=${encodeURIComponent(paidFrom)}&paid_to=${encodeURIComponent(paidTo)}&email_suffix=${encodeURIComponent(emailSuffix)}`, {signal: controller.signal});
     // 有更新请求时丢弃旧快照，finally 合并读取最新列表。
     if (accountsReloadPending) return;
     ACCOUNTS = res.items || [];
@@ -3448,13 +3556,15 @@ async function pollAccountPlanStatuses() {
     const dateTo = document.getElementById('dateToAccountsV2')?.value || '';
     const paidFrom = document.getElementById('paidFromAccountsV2')?.value || '';
     const paidTo = document.getElementById('paidToAccountsV2')?.value || '';
+    const emailSuffix = (document.getElementById('emailSuffixFilterV2')?.value || '').trim();
     const p = PAGERS.accounts;
-    const snapshot = await api(`/api/accounts/plan-check-status?page=${encodeURIComponent(p.page)}&page_size=${encodeURIComponent(p.size)}&archived=${encodeURIComponent(archived)}&plan=${encodeURIComponent(plan)}&codex_status=${encodeURIComponent(codex)}&totp_status=${encodeURIComponent(totp)}&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}&paid_from=${encodeURIComponent(paidFrom)}&paid_to=${encodeURIComponent(paidTo)}`);
+    const snapshot = await api(`/api/accounts/plan-check-status?page=${encodeURIComponent(p.page)}&page_size=${encodeURIComponent(p.size)}&archived=${encodeURIComponent(archived)}&plan=${encodeURIComponent(plan)}&codex_status=${encodeURIComponent(codex)}&totp_status=${encodeURIComponent(totp)}&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}&paid_from=${encodeURIComponent(paidFrom)}&paid_to=${encodeURIComponent(paidTo)}&email_suffix=${encodeURIComponent(emailSuffix)}`);
     const items = snapshot.items || [];
     const accountById = new Map(ACCOUNTS.map(r => [Number(r.id), r]));
     const hasUnknown = items.some(item => !accountById.has(Number(item.id)));
     if (hasUnknown || items.length !== ACCOUNTS.length || Number(snapshot.total || 0) !== ACCOUNTS_TOTAL) {
       planStatusRevision = snapshot.revision || '';
+      void loadAccountEmailSuffixes();
       await loadAccounts();
       return;
     }
@@ -3942,6 +4052,13 @@ function updateAccountSelectionUi(pageRows = null) {
       el.title = archiveTitle;
     }
   });
+  const oneClickArchiveBtn = document.getElementById('btnOneClickArchiveAccountsV2');
+  if (oneClickArchiveBtn) {
+    oneClickArchiveBtn.textContent = SHOW_ARCHIVED_ACCOUNTS ? '一键恢复' : '一键归档';
+    oneClickArchiveBtn.title = SHOW_ARCHIVED_ACCOUNTS
+      ? '按可选的邮箱后缀和创建日期范围一键恢复已归档账号，不限当前页'
+      : '按可选的邮箱后缀和创建日期范围一键归档账号，不限当前页';
+  }
 
   if (!pageRows) pageRows = ACCOUNTS;
   const pageIds = pageRows.map(r => Number(r.id));
@@ -4406,6 +4523,8 @@ async function applyAccountsArchivedFilter(on) {
   setAccountsFilterToggle($('#showArchivedAccountsV2'), SHOW_ARCHIVED_ACCOUNTS);
   ACCOUNT_SELECTED.clear();
   PAGERS.accounts.page = 1;
+  updateAccountSelectionUi();
+  void loadAccountEmailSuffixes();
   await loadAccounts();
   await pollAccountPlanStatuses();
 }
@@ -4471,7 +4590,7 @@ async function refreshAccountsList(btn) {
   btn.textContent = '刷新中…';
   try {
     planStatusRevision = '';
-    await loadAccounts();
+    await Promise.all([loadAccounts(), loadAccountEmailSuffixes()]);
     await pollAccountPlanStatuses();
     loadSummary();
     showToast('账号列表已刷新');
@@ -4497,6 +4616,12 @@ async function refreshAccountsList(btn) {
   });
   const totpV2 = $('#totpStatusFilterV2');
   if (totpV2) totpV2.addEventListener('change', () => {
+    ACCOUNT_SELECTED.clear();
+    PAGERS.accounts.page = 1;
+    loadAccounts();
+  });
+  const emailSuffixV2 = $('#emailSuffixFilterV2');
+  if (emailSuffixV2) emailSuffixV2.addEventListener('change', () => {
     ACCOUNT_SELECTED.clear();
     PAGERS.accounts.page = 1;
     loadAccounts();
@@ -4741,7 +4866,8 @@ $('#btnSubmitPasswordSetupV2').addEventListener('click', submitPasswordSetupModa
 $('#passwordSetupModalV2').addEventListener('click', e => { if (e.target.id === 'passwordSetupModalV2') closePasswordSetupModal(); });
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
-  if (!$('#passwordSetupModalV2').classList.contains('hidden')) closePasswordSetupModal();
+  if (!$('#oneClickArchiveModalV2').classList.contains('hidden')) closeOneClickArchiveModal();
+  else if (!$('#passwordSetupModalV2').classList.contains('hidden')) closePasswordSetupModal();
   else if (!$('#passwordSetupLogPanel').classList.contains('hidden')) closePasswordSetupLog();
 });
 
@@ -5457,7 +5583,7 @@ async function deleteAccount(id, email, btn) {
     await api(`/api/accounts/${id}/delete`, { method:'POST', headers:{'Content-Type':'application/json'}, body: '{}' });
     ACCOUNT_SELECTED.delete(Number(id));
     showToast('账号已删除');
-    loadAccounts(); loadSummary();
+    loadAccounts(); loadAccountEmailSuffixes(); loadSummary();
   } catch(err) {
     showToast('删除失败: ' + err.message);
     btn.disabled = false;
@@ -5480,7 +5606,7 @@ async function archiveOneAccount(id, archived, btn) {
     });
     ACCOUNT_SELECTED.delete(Number(id));
     showToast(archived ? '账号已归档' : '账号已恢复');
-    loadAccounts(); loadSummary();
+    loadAccounts(); loadAccountEmailSuffixes(); loadSummary();
   } catch(err) {
     showToast(`${action}失败: ` + err.message);
     btn.disabled = false;
@@ -5507,7 +5633,7 @@ async function archiveSelectedAccounts() {
     (r.updated || []).forEach(item => ACCOUNT_SELECTED.delete(Number(item.id)));
     const skippedCount = (r.skipped || []).length;
     showToast(skippedCount ? `已${action} ${r.updated_count || 0} 个，跳过 ${skippedCount} 个` : `已${action} ${r.updated_count || 0} 个`);
-    loadAccounts(); loadSummary();
+    loadAccounts(); loadAccountEmailSuffixes(); loadSummary();
   } catch(err) {
     showToast(`批量${action}失败: ` + err.message);
     updateAccountSelectionUi();
@@ -5515,6 +5641,412 @@ async function archiveSelectedAccounts() {
     btn.textContent = old;
   }
 }
+
+// ---------- 邮箱后缀筛选 & 一键归档 ----------
+let ACCOUNT_EMAIL_SUFFIX_ITEMS = [];
+let accountEmailSuffixReqVer = 0;
+
+function renderAccountEmailSuffixOptions(items) {
+  const sel = document.getElementById('emailSuffixFilterV2');
+  if (!sel) return;
+  const current = (sel.value || '').trim().toLowerCase();
+  const list = Array.isArray(items) ? items : [];
+  const hasCurrent = !current || list.some(it => String(it?.suffix || '').toLowerCase() === current);
+  const opts = ['<option value="">邮箱后缀：全部</option>'];
+  list.forEach(it => {
+    const suffix = String(it?.suffix || '').trim().toLowerCase();
+    if (!suffix) return;
+    const count = Number(it?.count || 0);
+    opts.push(`<option value="${esc(suffix)}">@${esc(suffix)} (${count})</option>`);
+  });
+  if (current && !hasCurrent) {
+    opts.push(`<option value="${esc(current)}">@${esc(current)} (0)</option>`);
+  }
+  sel.innerHTML = opts.join('');
+  sel.value = current;
+}
+
+async function loadAccountEmailSuffixes() {
+  const sel = document.getElementById('emailSuffixFilterV2');
+  if (!sel) return [];
+  const ver = ++accountEmailSuffixReqVer;
+  const archived = SHOW_ARCHIVED_ACCOUNTS ? 'only' : '0';
+  try {
+    const res = await api(`/api/accounts/email-suffixes?archived=${encodeURIComponent(archived)}`);
+    if (ver !== accountEmailSuffixReqVer) return ACCOUNT_EMAIL_SUFFIX_ITEMS;
+    ACCOUNT_EMAIL_SUFFIX_ITEMS = Array.isArray(res?.items) ? res.items : [];
+    renderAccountEmailSuffixOptions(ACCOUNT_EMAIL_SUFFIX_ITEMS);
+    return ACCOUNT_EMAIL_SUFFIX_ITEMS;
+  } catch (_) {
+    return ACCOUNT_EMAIL_SUFFIX_ITEMS;
+  }
+}
+
+let ONE_CLICK_ARCHIVE_STATE = {
+  archived: true,
+  suffixes: new Set(),
+  availableSuffixes: [],
+  suffixesLoaded: false,
+  openVer: 0,
+  previewVer: 0,
+  previewCount: 0,
+  previewReady: false,
+  submitting: false,
+};
+
+function _ocaFormatLocalDate(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function _ocaDateSummary(dateFrom, dateTo) {
+  if (dateFrom && dateTo) return dateFrom === dateTo ? `日期：${dateFrom}` : `日期：${dateFrom} ~ ${dateTo}`;
+  if (dateFrom) return `日期：${dateFrom} 起`;
+  if (dateTo) return `日期：截至 ${dateTo}`;
+  return '';
+}
+
+function renderOneClickArchiveSuffixChips() {
+  const box = document.getElementById('oneClickArchiveSuffixListV2');
+  if (!box) return;
+  if (!ONE_CLICK_ARCHIVE_STATE.suffixesLoaded) {
+    box.innerHTML = '<span class="oca-muted">正在加载邮箱后缀…</span>';
+    return;
+  }
+  const items = Array.isArray(ONE_CLICK_ARCHIVE_STATE.availableSuffixes) ? ONE_CLICK_ARCHIVE_STATE.availableSuffixes : [];
+  const selected = ONE_CLICK_ARCHIVE_STATE.suffixes;
+  const merged = [...items];
+  const existing = new Set(merged.map(it => String(it?.suffix || '').toLowerCase()));
+  selected.forEach(s => {
+    if (s && !existing.has(s)) merged.push({ suffix: s, count: 0 });
+  });
+  if (!merged.length) {
+    const scopeName = ONE_CLICK_ARCHIVE_STATE.archived ? '未归档' : '已归档';
+    box.innerHTML = `<span class="oca-muted">当前暂无可选的${scopeName}账号邮箱后缀</span>`;
+    return;
+  }
+  const disabledAttr = ONE_CLICK_ARCHIVE_STATE.submitting ? ' disabled' : '';
+  box.innerHTML = merged.map(it => {
+    const suffix = String(it?.suffix || '').trim().toLowerCase();
+    const count = Number(it?.count || 0);
+    const active = selected.has(suffix);
+    return `<button type="button" class="oca-suffix-chip${active ? ' is-active' : ''}" data-oca-suffix="${esc(suffix)}" aria-pressed="${active ? 'true' : 'false'}"${disabledAttr}><span>@${esc(suffix)}</span><span class="oca-suffix-count">${count}</span></button>`;
+  }).join('');
+}
+
+function _ocaSetControlsDisabled(disabled) {
+  const flag = !!disabled;
+  [
+    'btnCloseOneClickArchiveV2',
+    'btnCancelOneClickArchiveV2',
+    'btnClearOneClickArchiveSuffixV2',
+    'btnClearOneClickArchiveDateV2',
+    'oneClickArchiveDateFromV2',
+    'oneClickArchiveDateToV2',
+  ].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = flag;
+  });
+  const suffixBox = document.getElementById('oneClickArchiveSuffixListV2');
+  if (suffixBox && typeof suffixBox.querySelectorAll === 'function') {
+    suffixBox.querySelectorAll('button').forEach(b => { b.disabled = flag; });
+  }
+  const quickBox = document.getElementById('oneClickArchiveQuickDatesV2');
+  if (quickBox && typeof quickBox.querySelectorAll === 'function') {
+    quickBox.querySelectorAll('button').forEach(b => { b.disabled = flag; });
+  }
+}
+
+function _ocaUpdateSubmitButton() {
+  const btn = document.getElementById('btnSubmitOneClickArchiveV2');
+  if (!btn) return;
+  const action = ONE_CLICK_ARCHIVE_STATE.archived ? '归档' : '恢复';
+  if (ONE_CLICK_ARCHIVE_STATE.submitting) {
+    btn.disabled = true;
+    btn.textContent = `${action}中…`;
+    return;
+  }
+  const canSubmit = ONE_CLICK_ARCHIVE_STATE.previewReady && ONE_CLICK_ARCHIVE_STATE.previewCount > 0;
+  btn.disabled = !canSubmit;
+  btn.textContent = canSubmit
+    ? `确认${action} (${ONE_CLICK_ARCHIVE_STATE.previewCount})`
+    : `确认${action}`;
+}
+
+async function refreshOneClickArchivePreview() {
+  if (ONE_CLICK_ARCHIVE_STATE.submitting) return;
+  const box = document.getElementById('oneClickArchivePreviewV2');
+  const fromEl = document.getElementById('oneClickArchiveDateFromV2');
+  const toEl = document.getElementById('oneClickArchiveDateToV2');
+  const dateFrom = (fromEl?.value || '').trim();
+  const dateTo = (toEl?.value || '').trim();
+  const suffixes = Array.from(ONE_CLICK_ARCHIVE_STATE.suffixes);
+  const action = ONE_CLICK_ARCHIVE_STATE.archived ? '归档' : '恢复';
+  const scopeName = ONE_CLICK_ARCHIVE_STATE.archived ? '未归档' : '已归档';
+  const ver = ++ONE_CLICK_ARCHIVE_STATE.previewVer;
+  ONE_CLICK_ARCHIVE_STATE.previewReady = false;
+  ONE_CLICK_ARCHIVE_STATE.previewCount = 0;
+  _ocaUpdateSubmitButton();
+
+  if (dateFrom && dateTo && dateFrom > dateTo) {
+    if (box) {
+      box.className = 'oca-preview oca-preview--err';
+      box.textContent = '起始日期不能晚于截止日期，请重新选择。';
+    }
+    return;
+  }
+
+  if (box) {
+    box.className = 'oca-preview';
+    box.textContent = '正在统计符合条件的账号…';
+  }
+  try {
+    const r = await api('/api/accounts/archive-one-click/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        archived: ONE_CLICK_ARCHIVE_STATE.archived,
+        email_suffixes: suffixes,
+        date_from: dateFrom,
+        date_to: dateTo,
+      }),
+    });
+    if (ver !== ONE_CLICK_ARCHIVE_STATE.previewVer || ONE_CLICK_ARCHIVE_STATE.submitting) return;
+    const total = Number(r?.total_count || 0);
+    ONE_CLICK_ARCHIVE_STATE.previewCount = total;
+    ONE_CLICK_ARCHIVE_STATE.previewReady = true;
+    _ocaUpdateSubmitButton();
+    if (!box) return;
+    const conds = [];
+    if (suffixes.length) conds.push(`后缀：${suffixes.map(s => '@' + s).join('、')}`);
+    const datePart = _ocaDateSummary(dateFrom, dateTo);
+    if (datePart) conds.push(datePart);
+    const breakdownList = Array.isArray(r?.suffix_breakdown) ? r.suffix_breakdown : [];
+    const breakdownShown = breakdownList.slice(0, 6).map(x => `@${x.suffix} (${x.count})`).join('、');
+    const breakdown = breakdownList.length > 6 ? `${breakdownShown} 等` : breakdownShown;
+    if (total === 0) {
+      box.className = 'oca-preview';
+      box.innerHTML = `<strong>当前条件下没有可${action}的${scopeName}账号（0 个）</strong>`
+        + (conds.length ? `<div class="oca-preview-sub">条件：${esc(conds.join(' · '))}</div>` : '');
+      return;
+    }
+    const hasCond = !!r?.has_conditions;
+    box.className = hasCond ? 'oca-preview oca-preview--ok' : 'oca-preview oca-preview--warn';
+    const headline = hasCond
+      ? `将${action} <strong>${total}</strong> 个${scopeName}账号`
+      : `未选择邮箱后缀和日期，将${action}全部 <strong>${total}</strong> 个${scopeName}账号`;
+    const subParts = [];
+    if (conds.length) subParts.push(`条件：${esc(conds.join(' · '))}`);
+    if (breakdown) subParts.push(`分布：${esc(breakdown)}`);
+    if (ONE_CLICK_ARCHIVE_STATE.archived) subParts.push('归档不删除 Token，可随时在「查看归档」中恢复');
+    box.innerHTML = headline + (subParts.length ? `<div class="oca-preview-sub">${subParts.join(' ｜ ')}</div>` : '');
+  } catch (err) {
+    if (ver !== ONE_CLICK_ARCHIVE_STATE.previewVer || ONE_CLICK_ARCHIVE_STATE.submitting) return;
+    ONE_CLICK_ARCHIVE_STATE.previewReady = false;
+    ONE_CLICK_ARCHIVE_STATE.previewCount = 0;
+    _ocaUpdateSubmitButton();
+    if (box) {
+      box.className = 'oca-preview oca-preview--err';
+      box.textContent = `预览统计失败：${err.message}`;
+    }
+  }
+}
+
+async function openOneClickArchiveModal() {
+  if (ONE_CLICK_ARCHIVE_STATE.submitting) return;
+  const targetArchived = !SHOW_ARCHIVED_ACCOUNTS;
+  const openVer = ++ONE_CLICK_ARCHIVE_STATE.openVer;
+  ONE_CLICK_ARCHIVE_STATE.archived = targetArchived;
+  ONE_CLICK_ARCHIVE_STATE.suffixes = new Set();
+  ONE_CLICK_ARCHIVE_STATE.availableSuffixes = [];
+  ONE_CLICK_ARCHIVE_STATE.suffixesLoaded = false;
+  ONE_CLICK_ARCHIVE_STATE.previewReady = false;
+  ONE_CLICK_ARCHIVE_STATE.previewCount = 0;
+
+  const initialSuffix = getAccountsEmailSuffixFilter().toLowerCase();
+  if (initialSuffix) ONE_CLICK_ARCHIVE_STATE.suffixes.add(initialSuffix);
+  const fromEl = document.getElementById('oneClickArchiveDateFromV2');
+  const toEl = document.getElementById('oneClickArchiveDateToV2');
+  if (fromEl) fromEl.value = (document.getElementById('dateFromAccountsV2')?.value || '').trim();
+  if (toEl) toEl.value = (document.getElementById('dateToAccountsV2')?.value || '').trim();
+
+  const titleEl = document.getElementById('oneClickArchiveTitleV2');
+  const hintEl = document.getElementById('oneClickArchiveHintV2');
+  if (titleEl) titleEl.textContent = targetArchived ? '一键归档' : '一键恢复';
+  if (hintEl) {
+    hintEl.textContent = targetArchived
+      ? '按可选的邮箱后缀与创建日期范围跨全部分页归档未归档账号；两项均可留空，不受搜索/套餐等其他列表筛选影响。'
+      : '按可选的邮箱后缀与创建日期范围跨全部分页恢复已归档账号到默认列表；两项均可留空，不受搜索/套餐等其他列表筛选影响。';
+  }
+  const suffixBox = document.getElementById('oneClickArchiveSuffixListV2');
+  if (suffixBox) suffixBox.innerHTML = '<span class="oca-muted">正在加载邮箱后缀…</span>';
+  _ocaSetControlsDisabled(false);
+  _ocaUpdateSubmitButton();
+
+  const modal = document.getElementById('oneClickArchiveModalV2');
+  if (modal) modal.classList.remove('hidden');
+  updateModalScrollLock();
+
+  const sourceArchived = targetArchived ? '0' : 'only';
+  const previewPromise = refreshOneClickArchivePreview();
+  try {
+    const res = await api(`/api/accounts/email-suffixes?archived=${encodeURIComponent(sourceArchived)}`);
+    if (openVer !== ONE_CLICK_ARCHIVE_STATE.openVer) return;
+    ONE_CLICK_ARCHIVE_STATE.availableSuffixes = Array.isArray(res?.items) ? res.items : [];
+    ONE_CLICK_ARCHIVE_STATE.suffixesLoaded = true;
+    renderOneClickArchiveSuffixChips();
+  } catch (err) {
+    if (openVer !== ONE_CLICK_ARCHIVE_STATE.openVer) return;
+    ONE_CLICK_ARCHIVE_STATE.suffixesLoaded = true;
+    if (suffixBox) suffixBox.innerHTML = `<span class="oca-muted">加载邮箱后缀失败：${esc(err.message)}</span>`;
+  }
+  await previewPromise;
+}
+
+function closeOneClickArchiveModal({ force = false } = {}) {
+  if (ONE_CLICK_ARCHIVE_STATE.submitting && !force) return;
+  const modal = document.getElementById('oneClickArchiveModalV2');
+  if (!modal) return;
+  modal.classList.add('hidden');
+  ONE_CLICK_ARCHIVE_STATE.openVer++;
+  ONE_CLICK_ARCHIVE_STATE.previewVer++;
+  updateModalScrollLock();
+}
+
+function applyOneClickArchiveQuickDate(kind) {
+  if (ONE_CLICK_ARCHIVE_STATE.submitting) return;
+  const fromEl = document.getElementById('oneClickArchiveDateFromV2');
+  const toEl = document.getElementById('oneClickArchiveDateToV2');
+  if (!fromEl || !toEl) return;
+  if (kind === 'clear') {
+    fromEl.value = '';
+    toEl.value = '';
+  } else if (kind === 'today') {
+    const t = _ocaFormatLocalDate(new Date());
+    fromEl.value = t;
+    toEl.value = t;
+  } else if (kind === 'yesterday') {
+    const d = new Date();
+    d.setDate(d.getDate() - 1);
+    const y = _ocaFormatLocalDate(d);
+    fromEl.value = y;
+    toEl.value = y;
+  } else if (kind.startsWith('before-')) {
+    const days = Number(kind.slice(7));
+    if (Number.isFinite(days) && days >= 0) {
+      const d = new Date();
+      d.setDate(d.getDate() - days);
+      fromEl.value = '';
+      toEl.value = _ocaFormatLocalDate(d);
+    }
+  }
+  void refreshOneClickArchivePreview();
+}
+
+async function submitOneClickArchiveModal() {
+  if (ONE_CLICK_ARCHIVE_STATE.submitting || !ONE_CLICK_ARCHIVE_STATE.previewReady || ONE_CLICK_ARCHIVE_STATE.previewCount <= 0) {
+    return;
+  }
+  const fromEl = document.getElementById('oneClickArchiveDateFromV2');
+  const toEl = document.getElementById('oneClickArchiveDateToV2');
+  const dateFrom = (fromEl?.value || '').trim();
+  const dateTo = (toEl?.value || '').trim();
+  const suffixes = Array.from(ONE_CLICK_ARCHIVE_STATE.suffixes);
+  const targetArchived = ONE_CLICK_ARCHIVE_STATE.archived;
+  const action = targetArchived ? '归档' : '恢复';
+
+  ONE_CLICK_ARCHIVE_STATE.submitting = true;
+  _ocaSetControlsDisabled(true);
+  _ocaUpdateSubmitButton();
+  let r = null;
+  try {
+    r = await api('/api/accounts/archive-one-click', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        archived: targetArchived,
+        email_suffixes: suffixes,
+        date_from: dateFrom,
+        date_to: dateTo,
+      }),
+    });
+  } catch (err) {
+    ONE_CLICK_ARCHIVE_STATE.submitting = false;
+    _ocaSetControlsDisabled(false);
+    _ocaUpdateSubmitButton();
+    showToast(`一键${action}失败: ` + err.message);
+    return;
+  }
+
+  ONE_CLICK_ARCHIVE_STATE.submitting = false;
+  _ocaSetControlsDisabled(false);
+  _ocaUpdateSubmitButton();
+  closeOneClickArchiveModal({ force: true });
+  ACCOUNT_SELECTED.clear();
+  PAGERS.accounts.page = 1;
+  planStatusRevision = '';
+  const updated = Number(r?.updated_count || 0);
+  showToast(updated > 0 ? `已一键${action} ${updated} 个账号` : `没有可${action}的账号`);
+  try {
+    await Promise.all([loadAccounts(), loadAccountEmailSuffixes()]);
+    loadSummary();
+    void pollAccountPlanStatuses();
+  } catch (_) {}
+}
+
+(function bindOneClickArchiveModalV2() {
+  const closeBtn = document.getElementById('btnCloseOneClickArchiveV2');
+  const cancelBtn = document.getElementById('btnCancelOneClickArchiveV2');
+  const submitBtn = document.getElementById('btnSubmitOneClickArchiveV2');
+  const modal = document.getElementById('oneClickArchiveModalV2');
+  const suffixList = document.getElementById('oneClickArchiveSuffixListV2');
+  const clearSuffixBtn = document.getElementById('btnClearOneClickArchiveSuffixV2');
+  const clearDateBtn = document.getElementById('btnClearOneClickArchiveDateV2');
+  const fromEl = document.getElementById('oneClickArchiveDateFromV2');
+  const toEl = document.getElementById('oneClickArchiveDateToV2');
+  const quickBox = document.getElementById('oneClickArchiveQuickDatesV2');
+
+  if (closeBtn) closeBtn.addEventListener('click', () => closeOneClickArchiveModal());
+  if (cancelBtn) cancelBtn.addEventListener('click', () => closeOneClickArchiveModal());
+  if (submitBtn) submitBtn.addEventListener('click', () => submitOneClickArchiveModal());
+  if (modal) modal.addEventListener('click', e => { if (e.target === modal) closeOneClickArchiveModal(); });
+  if (suffixList) {
+    suffixList.addEventListener('click', e => {
+      if (ONE_CLICK_ARCHIVE_STATE.submitting) return;
+      const chip = e.target.closest('[data-oca-suffix]');
+      if (!chip) return;
+      const suffix = String(chip.dataset.ocaSuffix || '').trim().toLowerCase();
+      if (!suffix) return;
+      if (ONE_CLICK_ARCHIVE_STATE.suffixes.has(suffix)) ONE_CLICK_ARCHIVE_STATE.suffixes.delete(suffix);
+      else ONE_CLICK_ARCHIVE_STATE.suffixes.add(suffix);
+      renderOneClickArchiveSuffixChips();
+      void refreshOneClickArchivePreview();
+    });
+  }
+  if (clearSuffixBtn) {
+    clearSuffixBtn.addEventListener('click', () => {
+      if (ONE_CLICK_ARCHIVE_STATE.submitting) return;
+      ONE_CLICK_ARCHIVE_STATE.suffixes.clear();
+      renderOneClickArchiveSuffixChips();
+      void refreshOneClickArchivePreview();
+    });
+  }
+  if (clearDateBtn) {
+    clearDateBtn.addEventListener('click', () => applyOneClickArchiveQuickDate('clear'));
+  }
+  if (fromEl) fromEl.addEventListener('change', () => { void refreshOneClickArchivePreview(); });
+  if (toEl) toEl.addEventListener('change', () => { void refreshOneClickArchivePreview(); });
+  if (quickBox) {
+    quickBox.addEventListener('click', e => {
+      if (ONE_CLICK_ARCHIVE_STATE.submitting) return;
+      const btn = e.target.closest('[data-oca-quick]');
+      if (!btn) return;
+      applyOneClickArchiveQuickDate(btn.dataset.ocaQuick || '');
+    });
+  }
+})();
 
 async function deleteSelectedAccounts() {
   const ids = Array.from(ACCOUNT_SELECTED);
@@ -5530,7 +6062,7 @@ async function deleteSelectedAccounts() {
     (r.deleted || []).forEach(item => ACCOUNT_SELECTED.delete(Number(item.id)));
     const skippedCount = (r.skipped || []).length;
     showToast(skippedCount ? `已删除 ${r.deleted_count || 0} 个，跳过 ${skippedCount} 个` : `已删除 ${r.deleted_count || 0} 个`);
-    loadAccounts(); loadSummary();
+    loadAccounts(); loadAccountEmailSuffixes(); loadSummary();
   } catch(err) {
     showToast('批量删除失败: ' + err.message);
     updateAccountSelectionUi();
@@ -5757,6 +6289,7 @@ $('#emailChangeModalV2').addEventListener('click', e => { if (e.target.id === 'e
   bind('btnCopySelectedFullExportV2', copySelectedAccountFullExport);
   bind('btnCopySelectedLoginCredentialsV2', copySelectedAccountLoginCredentials);
   bind('btnArchiveSelectedAccountsV2', archiveSelectedAccounts);
+  bind('btnOneClickArchiveAccountsV2', openOneClickArchiveModal);
   bind('btnDeleteSelectedAccountsV2', deleteSelectedAccounts);
 })();
 

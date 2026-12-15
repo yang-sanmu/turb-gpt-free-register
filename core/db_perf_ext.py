@@ -1047,6 +1047,8 @@ def install_db(db_module) -> None:
 
         from core import paid_date_filter_ext
         paid_date_filter_ext.install_db(db)
+        from core import email_suffix_archive_ext
+        email_suffix_archive_ext.install_db(db)
 
         _INSTALLED_DB = True
 
@@ -1136,3 +1138,5 @@ def install_webui(app) -> None:
     app.view_functions["api_accounts_secret_bulk"] = api_accounts_secret_bulk_opt
     from core import paid_date_filter_ext
     paid_date_filter_ext.install_webui(app)
+    from core import email_suffix_archive_ext
+    email_suffix_archive_ext.install_webui(app)
