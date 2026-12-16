@@ -2304,6 +2304,7 @@
             <input type="date" id="paidFromAccountsV2">
             <input type="date" id="paidToAccountsV2">
           </div>
+          <button type="button" class="acc-v2-toggle" id="showUnsubscribedAccountsOnlyV2" aria-pressed="false" title="只查询/显示未开通付费套餐的账号（含 free 及未查套餐，排除已开通 Plus/Pro/Go/Team/Business 等付费套餐的账号）">未开通套餐</button>
           <button type="button" class="acc-v2-toggle" id="showPlusTrialAccountsOnlyV2" aria-pressed="false" title="只查询/显示当前为 free 且存在 eligible_promo_campaigns 套餐优惠的账号，不限 Plus">有套餐优惠</button>
           <label class="acc-v2-inline" title="指定 eligible_promo_campaigns 中的套餐类型；留空表示全部优惠类型">优惠类型
             <select id="promoTypeFilterV2"><option value="">全部</option><option value="plus">Plus</option><option value="pro">Pro</option><option value="go">Go</option><option value="team">Team</option><option value="business">Business</option></select>
@@ -2312,6 +2313,7 @@
             <select id="promoDiscountFilterV2"><option value="">全部</option><option value="100">100%优惠</option><option value="50">50%优惠</option><option value="other">其他优惠（非100%/50%）</option></select>
           </label>
           <button type="button" class="acc-v2-toggle" id="showFreeAccountsOnlyV2" aria-pressed="false" title="只查询/显示已明确不能试用套餐的 free 账号；资格未知的账号不包含">free不可试用套餐</button>
+          <button type="button" class="acc-v2-toggle" id="showExtractSucceededOnlyV2" aria-pressed="false" title="只查询/显示当前提链状态为成功的账号（可与未开通套餐/已开通套餐等条件组合筛选）">提链成功</button>
           <label class="acc-v2-inline" title="按账号状态筛选账号">
             <select id="codexStatusFilterV2">
               <option value="">全部状态</option>
@@ -2783,8 +2785,10 @@ const TOTP_CODE_CACHE = new Map();
 let OUTLOOK_TOTAL = 0;
 let SHOW_ARCHIVED_ACCOUNTS = false;
 let SHOW_PLUS_ACCOUNTS_ONLY = false;
+let SHOW_UNSUBSCRIBED_ACCOUNTS_ONLY = false;
 let SHOW_PLUS_TRIAL_ACCOUNTS_ONLY = false;
 let SHOW_FREE_ACCOUNTS_ONLY = false;
+let SHOW_EXTRACT_SUCCEEDED_ONLY = false;
 const ACCOUNT_SELECTED = new Set();
 const OUTLOOK_SELECTED = new Set();
 let JOBS = [];
@@ -3481,8 +3485,12 @@ function getAccountsEmailSuffixFilter() {
   const el = document.getElementById('emailSuffixFilterV2');
   return (el ? el.value : '').trim();
 }
+function getAccountsExtractLinkFilter() {
+  return SHOW_EXTRACT_SUCCEEDED_ONLY ? 'success' : '';
+}
 function getAccountsPlanFilter() {
   if (SHOW_PLUS_ACCOUNTS_ONLY) return 'plus';
+  if (SHOW_UNSUBSCRIBED_ACCOUNTS_ONLY) return 'unsubscribed';
   if (SHOW_PLUS_TRIAL_ACCOUNTS_ONLY) {
     const type = (document.getElementById('promoTypeFilterV2')?.value || '').trim().toLowerCase();
     const discount = (document.getElementById('promoDiscountFilterV2')?.value || '').trim();
@@ -3507,8 +3515,9 @@ async function loadAccounts() {
     const paidFrom = document.getElementById('paidFromAccountsV2')?.value || '';
     const paidTo = document.getElementById('paidToAccountsV2')?.value || '';
     const emailSuffix = (document.getElementById('emailSuffixFilterV2')?.value || '').trim();
+    const extractLinkStatus = typeof getAccountsExtractLinkFilter === 'function' ? getAccountsExtractLinkFilter() : '';
     const p = PAGERS.accounts;
-    const res = await api(`/api/accounts?paged=1&page=${encodeURIComponent(p.page)}&page_size=${encodeURIComponent(p.size)}&archived=${encodeURIComponent(archived)}&plan=${encodeURIComponent(plan)}&codex_status=${encodeURIComponent(codex)}&totp_status=${encodeURIComponent(totp)}&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}&paid_from=${encodeURIComponent(paidFrom)}&paid_to=${encodeURIComponent(paidTo)}&email_suffix=${encodeURIComponent(emailSuffix)}`, {signal: controller.signal});
+    const res = await api(`/api/accounts?paged=1&page=${encodeURIComponent(p.page)}&page_size=${encodeURIComponent(p.size)}&archived=${encodeURIComponent(archived)}&plan=${encodeURIComponent(plan)}&codex_status=${encodeURIComponent(codex)}&totp_status=${encodeURIComponent(totp)}&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}&paid_from=${encodeURIComponent(paidFrom)}&paid_to=${encodeURIComponent(paidTo)}&email_suffix=${encodeURIComponent(emailSuffix)}&extract_link_status=${encodeURIComponent(extractLinkStatus)}`, {signal: controller.signal});
     // 有更新请求时丢弃旧快照，finally 合并读取最新列表。
     if (accountsReloadPending) return;
     ACCOUNTS = res.items || [];
@@ -3558,8 +3567,9 @@ async function pollAccountPlanStatuses() {
     const paidFrom = document.getElementById('paidFromAccountsV2')?.value || '';
     const paidTo = document.getElementById('paidToAccountsV2')?.value || '';
     const emailSuffix = (document.getElementById('emailSuffixFilterV2')?.value || '').trim();
+    const extractLinkStatus = typeof getAccountsExtractLinkFilter === 'function' ? getAccountsExtractLinkFilter() : '';
     const p = PAGERS.accounts;
-    const snapshot = await api(`/api/accounts/plan-check-status?page=${encodeURIComponent(p.page)}&page_size=${encodeURIComponent(p.size)}&archived=${encodeURIComponent(archived)}&plan=${encodeURIComponent(plan)}&codex_status=${encodeURIComponent(codex)}&totp_status=${encodeURIComponent(totp)}&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}&paid_from=${encodeURIComponent(paidFrom)}&paid_to=${encodeURIComponent(paidTo)}&email_suffix=${encodeURIComponent(emailSuffix)}`);
+    const snapshot = await api(`/api/accounts/plan-check-status?page=${encodeURIComponent(p.page)}&page_size=${encodeURIComponent(p.size)}&archived=${encodeURIComponent(archived)}&plan=${encodeURIComponent(plan)}&codex_status=${encodeURIComponent(codex)}&totp_status=${encodeURIComponent(totp)}&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}&paid_from=${encodeURIComponent(paidFrom)}&paid_to=${encodeURIComponent(paidTo)}&email_suffix=${encodeURIComponent(emailSuffix)}&extract_link_status=${encodeURIComponent(extractLinkStatus)}`);
     const items = snapshot.items || [];
     const accountById = new Map(ACCOUNTS.map(r => [Number(r.id), r]));
     const hasUnknown = items.some(item => !accountById.has(Number(item.id)));
@@ -4542,12 +4552,31 @@ function clearAccountsPaidDateFilter() {
 async function applyAccountsPlusFilter(on) {
   SHOW_PLUS_ACCOUNTS_ONLY = !!on;
   if (SHOW_PLUS_ACCOUNTS_ONLY) {
+    SHOW_UNSUBSCRIBED_ACCOUNTS_ONLY = false;
     SHOW_PLUS_TRIAL_ACCOUNTS_ONLY = false;
     SHOW_FREE_ACCOUNTS_ONLY = false;
   } else {
     clearAccountsPaidDateFilter();
   }
   setAccountsFilterToggle($('#showPlusAccountsOnlyV2'), SHOW_PLUS_ACCOUNTS_ONLY);
+  setAccountsFilterToggle($('#showUnsubscribedAccountsOnlyV2'), SHOW_UNSUBSCRIBED_ACCOUNTS_ONLY);
+  setAccountsFilterToggle($('#showPlusTrialAccountsOnlyV2'), SHOW_PLUS_TRIAL_ACCOUNTS_ONLY);
+  setAccountsFilterToggle($('#showFreeAccountsOnlyV2'), SHOW_FREE_ACCOUNTS_ONLY);
+  ACCOUNT_SELECTED.clear();
+  PAGERS.accounts.page = 1;
+  await loadAccounts();
+  await pollAccountPlanStatuses();
+}
+async function applyAccountsUnsubscribedFilter(on) {
+  SHOW_UNSUBSCRIBED_ACCOUNTS_ONLY = !!on;
+  if (SHOW_UNSUBSCRIBED_ACCOUNTS_ONLY) {
+    SHOW_PLUS_ACCOUNTS_ONLY = false;
+    SHOW_PLUS_TRIAL_ACCOUNTS_ONLY = false;
+    SHOW_FREE_ACCOUNTS_ONLY = false;
+    clearAccountsPaidDateFilter();
+  }
+  setAccountsFilterToggle($('#showPlusAccountsOnlyV2'), SHOW_PLUS_ACCOUNTS_ONLY);
+  setAccountsFilterToggle($('#showUnsubscribedAccountsOnlyV2'), SHOW_UNSUBSCRIBED_ACCOUNTS_ONLY);
   setAccountsFilterToggle($('#showPlusTrialAccountsOnlyV2'), SHOW_PLUS_TRIAL_ACCOUNTS_ONLY);
   setAccountsFilterToggle($('#showFreeAccountsOnlyV2'), SHOW_FREE_ACCOUNTS_ONLY);
   ACCOUNT_SELECTED.clear();
@@ -4559,10 +4588,12 @@ async function applyAccountsPlusTrialFilter(on) {
   SHOW_PLUS_TRIAL_ACCOUNTS_ONLY = !!on;
   if (SHOW_PLUS_TRIAL_ACCOUNTS_ONLY) {
     SHOW_PLUS_ACCOUNTS_ONLY = false;
+    SHOW_UNSUBSCRIBED_ACCOUNTS_ONLY = false;
     SHOW_FREE_ACCOUNTS_ONLY = false;
     clearAccountsPaidDateFilter();
   }
   setAccountsFilterToggle($('#showPlusAccountsOnlyV2'), SHOW_PLUS_ACCOUNTS_ONLY);
+  setAccountsFilterToggle($('#showUnsubscribedAccountsOnlyV2'), SHOW_UNSUBSCRIBED_ACCOUNTS_ONLY);
   setAccountsFilterToggle($('#showPlusTrialAccountsOnlyV2'), SHOW_PLUS_TRIAL_ACCOUNTS_ONLY);
   setAccountsFilterToggle($('#showFreeAccountsOnlyV2'), SHOW_FREE_ACCOUNTS_ONLY);
   ACCOUNT_SELECTED.clear();
@@ -4574,12 +4605,22 @@ async function applyAccountsFreeFilter(on) {
   SHOW_FREE_ACCOUNTS_ONLY = !!on;
   if (SHOW_FREE_ACCOUNTS_ONLY) {
     SHOW_PLUS_ACCOUNTS_ONLY = false;
+    SHOW_UNSUBSCRIBED_ACCOUNTS_ONLY = false;
     SHOW_PLUS_TRIAL_ACCOUNTS_ONLY = false;
     clearAccountsPaidDateFilter();
   }
   setAccountsFilterToggle($('#showPlusAccountsOnlyV2'), SHOW_PLUS_ACCOUNTS_ONLY);
+  setAccountsFilterToggle($('#showUnsubscribedAccountsOnlyV2'), SHOW_UNSUBSCRIBED_ACCOUNTS_ONLY);
   setAccountsFilterToggle($('#showPlusTrialAccountsOnlyV2'), SHOW_PLUS_TRIAL_ACCOUNTS_ONLY);
   setAccountsFilterToggle($('#showFreeAccountsOnlyV2'), SHOW_FREE_ACCOUNTS_ONLY);
+  ACCOUNT_SELECTED.clear();
+  PAGERS.accounts.page = 1;
+  await loadAccounts();
+  await pollAccountPlanStatuses();
+}
+async function applyAccountsExtractSucceededFilter(on) {
+  SHOW_EXTRACT_SUCCEEDED_ONLY = !!on;
+  setAccountsFilterToggle($('#showExtractSucceededOnlyV2'), SHOW_EXTRACT_SUCCEEDED_ONLY);
   ACCOUNT_SELECTED.clear();
   PAGERS.accounts.page = 1;
   await loadAccounts();
@@ -4637,6 +4678,10 @@ async function refreshAccountsList(btn) {
   if (plusV2) plusV2.addEventListener('click', () => {
     applyAccountsPlusFilter(!SHOW_PLUS_ACCOUNTS_ONLY);
   });
+  const unsubV2 = $('#showUnsubscribedAccountsOnlyV2');
+  if (unsubV2) unsubV2.addEventListener('click', () => {
+    applyAccountsUnsubscribedFilter(!SHOW_UNSUBSCRIBED_ACCOUNTS_ONLY);
+  });
   const plusTrialV2 = $('#showPlusTrialAccountsOnlyV2');
   if (plusTrialV2) plusTrialV2.addEventListener('click', () => {
     applyAccountsPlusTrialFilter(!SHOW_PLUS_TRIAL_ACCOUNTS_ONLY);
@@ -4652,6 +4697,10 @@ async function refreshAccountsList(btn) {
   const freeV2 = $('#showFreeAccountsOnlyV2');
   if (freeV2) freeV2.addEventListener('click', () => {
     applyAccountsFreeFilter(!SHOW_FREE_ACCOUNTS_ONLY);
+  });
+  const extractSuccV2 = $('#showExtractSucceededOnlyV2');
+  if (extractSuccV2) extractSuccV2.addEventListener('click', () => {
+    applyAccountsExtractSucceededFilter(!SHOW_EXTRACT_SUCCEEDED_ONLY);
   });
   const refreshV2 = $('#btnRefreshAccountsV2');
   if (refreshV2) refreshV2.addEventListener('click', () => refreshAccountsList(refreshV2));

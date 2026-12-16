@@ -516,7 +516,7 @@ def _validate_selection(*, workers=DEFAULT_WORKERS, archived="0", mode="inspecti
     elif account_ids is not None:
         raise ValueError("只有已勾选范围可以指定 account_ids")
     if scope == "filtered":
-        allowed = {"q", "plan", "codex_status", "totp_status", "date_from", "date_to", "paid_from", "paid_to", "email_suffix"}
+        allowed = {"q", "plan", "codex_status", "totp_status", "date_from", "date_to", "paid_from", "paid_to", "email_suffix", "extract_link_status"}
         if not isinstance(filters, dict) or set(filters) - allowed or any(
             not isinstance(v, str) or len(v) > 500 for v in filters.values()
         ):

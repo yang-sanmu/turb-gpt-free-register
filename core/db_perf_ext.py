@@ -1049,6 +1049,8 @@ def install_db(db_module) -> None:
         paid_date_filter_ext.install_db(db)
         from core import email_suffix_archive_ext
         email_suffix_archive_ext.install_db(db)
+        from core import account_quick_filters_ext
+        account_quick_filters_ext.install_db(db)
 
         _INSTALLED_DB = True
 
@@ -1140,3 +1142,5 @@ def install_webui(app) -> None:
     paid_date_filter_ext.install_webui(app)
     from core import email_suffix_archive_ext
     email_suffix_archive_ext.install_webui(app)
+    from core import account_quick_filters_ext
+    account_quick_filters_ext.install_webui(app)

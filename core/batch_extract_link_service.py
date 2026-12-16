@@ -396,7 +396,7 @@ def _validate_request(
 
     clean_filters: dict[str, str] | None = None
     if scope == "filtered":
-        allowed = {"q", "plan", "codex_status", "totp_status", "date_from", "date_to", "email_suffix"}
+        allowed = {"q", "plan", "codex_status", "totp_status", "date_from", "date_to", "email_suffix", "extract_link_status"}
         if not isinstance(filters, dict) or set(filters) - allowed or any(
             not isinstance(v, str) or len(v) > 500 for v in filters.values()
         ):
@@ -494,6 +494,11 @@ def _selection_where(
             s_clauses, s_values = email_suffix_archive_ext.email_suffix_filter_sql(flt.get("email_suffix"))
             where.extend(s_clauses)
             params.extend(s_values)
+        if flt.get("extract_link_status", "").strip():
+            from core import account_quick_filters_ext
+            e_clauses, e_values = account_quick_filters_ext.extract_link_filter_sql(flt.get("extract_link_status"))
+            where.extend(e_clauses)
+            params.extend(e_values)
         if flt.get("q", "").strip():
             where.append("lower(payload) LIKE ?")
             params.append("%" + flt["q"].strip().lower() + "%")

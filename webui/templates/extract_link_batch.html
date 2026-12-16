@@ -742,6 +742,10 @@
       const emailSuffix = getAccountsEmailSuffixFilter();
       if (emailSuffix) ebFilters.email_suffix = emailSuffix;
     }
+    if (typeof getAccountsExtractLinkFilter === 'function') {
+      const extractLinkStatus = getAccountsExtractLinkFilter();
+      if (extractLinkStatus) ebFilters.extract_link_status = extractLinkStatus;
+    }
 
     const retryScope = retry?.scope === 'history_skipped_canceled' ? 'history_skipped_canceled' : 'history_failed';
     document.getElementById('ebArchivedLabel').textContent = ebArchivedName(ebArchived);
