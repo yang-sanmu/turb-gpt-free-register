@@ -172,26 +172,37 @@ function createHarness() {
           total: 25,
         });
       }
-      if (url === '/api/accounts/extract-link-batch/42' || url === '/api/accounts/extract-link-batch/21' || url === '/api/accounts/extract-link-batch/77' || url === '/api/accounts/extract-link-batch/88') {
-        const rid = url.endsWith('/21') ? 21 : (url.endsWith('/77') ? 77 : (url.endsWith('/88') ? 88 : 42));
+      const basePath = url.split('?')[0];
+      if (basePath === '/api/accounts/extract-link-batch/42' || basePath === '/api/accounts/extract-link-batch/21' || basePath === '/api/accounts/extract-link-batch/77' || basePath === '/api/accounts/extract-link-batch/88') {
+        const rid = basePath.endsWith('/21') ? 21 : (basePath.endsWith('/77') ? 77 : (basePath.endsWith('/88') ? 88 : 42));
         if (rid === 88) {
+          const qs = url.includes('?') ? new URLSearchParams(url.split('?')[1]) : null;
+          const catFilter = qs && qs.get('failed_categories') ? qs.get('failed_categories').split(',').filter(Boolean) : [];
+          const allFailed = [
+            { id: 801, account_id: 81, email: 'fail81@example.test', status: 'failed', failure_code: 'PIX_INELIGIBLE', failure_category: 'ineligible', failure_category_label: '资格不符', error: 'PIX ineligible 今日应付非 0', remote_task_id: 'b88', completed_at: '2026-12-15T22:00:00' },
+            { id: 805, account_id: 85, email: 'net85@example.test', status: 'failed', failure_code: 'PIX_ERROR', failure_category: 'upstream_network', failure_category_label: '上游 / 网络异常', error: 'PIX error payment_pages/init [400]', remote_task_id: 'b88', completed_at: '2026-12-15T22:01:00' },
+          ];
+          const shownFailed = catFilter.length ? allFailed.filter(it => catFilter.includes(it.failure_category)) : allFailed;
           return Promise.resolve({
             ok: true,
             run: {
               id: 88, status: 'stopped', provider: 'pix', provider_label: 'Colorarr PIX', link_type: 'pix',
               eligibility: 'all', scope: 'all', archived: '0', created_at: '2026-12-15T21:47:43',
               finished_at: '2026-12-15T22:03:19',
-              total_count: 5, processed_count: 5, succeeded_count: 1, active_count: 0, pending_count: 0,
-              failed_count: 1, skipped_count: 1, canceled_count: 1, unknown_count: 1,
+              total_count: 6, processed_count: 6, succeeded_count: 1, active_count: 0, pending_count: 0,
+              failed_count: 2, skipped_count: 1, canceled_count: 1, unknown_count: 1,
               can_stop: false, can_force_cancel: false,
             },
             succeeded_total: 1,
             succeeded: [],
             active_items: [],
-            failed_total: 1,
-            failed: [
-              { id: 801, account_id: 81, email: 'fail81@example.test', status: 'failed', failure_code: 'INELIGIBLE', error: 'PIX ineligible 今日应付非 0', remote_task_id: 'b88', completed_at: '2026-12-15T22:00:00' },
+            failed_total: 2,
+            failed_filtered_total: shownFailed.length,
+            failed_categories: [
+              { key: 'ineligible', label: '资格不符', count: 1 },
+              { key: 'upstream_network', label: '上游 / 网络异常', count: 1 },
             ],
+            failed: shownFailed,
             skipped_canceled_total: 3,
             skipped_canceled: [
               { id: 804, account_id: 84, email: 'unk84@example.test', status: 'result_unknown', message: '等待超时待确认', remote_task_id: 'b88', completed_at: '2026-12-15T22:03:19' },
@@ -598,18 +609,54 @@ function createHarness() {
   assert.equal(fakeAccPayBtn.disabled, false);
   assert.equal(fakeAccPayBtn.textContent, '查支付');
 
-  // 9. 失败与跳过/取消拆分为两个独立标签页，且支持独立的“重试失败项”和“重试跳过/取消项”
+  // 9. 失败与跳过/取消拆分为两个独立标签页，且支持失败分类筛选与指定分类重试、以及独立的“重试跳过/取消项”
   h.setStartedRun(false); // 确保无活跃任务，展示历史重试按钮
   h.context.openBatchExtractProgress(88, 'failed');
   await flush();
-  assert.equal(h.makeEl('ebTabCountFailed').textContent, '1');
+  assert.equal(h.makeEl('ebTabCountFailed').textContent, '2');
   assert.equal(h.makeEl('ebTabCountSkippedCanceled').textContent, '3');
   assert.equal(h.makeEl('ebPanelFailed').hidden, false);
   assert.equal(h.makeEl('ebPanelSkippedCanceled').hidden, true);
   assert.match(h.makeEl('ebFailedContent').innerHTML, /fail81@example\.test/);
+  assert.match(h.makeEl('ebFailedContent').innerHTML, /net85@example\.test/);
+  assert.match(h.makeEl('ebFailedContent').innerHTML, /资格不符 \(1\)/);
+  assert.match(h.makeEl('ebFailedContent').innerHTML, /上游 \/ 网络异常 \(1\)/);
   assert.doesNotMatch(h.makeEl('ebFailedContent').innerHTML, /cancel83@example\.test/);
   assert.equal(h.makeEl('ebBtnRetryFailed').hidden, false);
   assert.equal(h.makeEl('ebBtnRetrySkippedCanceled').hidden, false);
+
+  // 勾选“上游 / 网络异常”分类芯片：列表只显示该分类，并展示“重试所选失败类型”
+  h.context.toggleBatchExtractFailureCategory('upstream_network');
+  await flush();
+  assert.ok(h.requests.some(r => r.url === '/api/accounts/extract-link-batch/88?failed_categories=upstream_network'));
+  const filteredFailHtml = h.makeEl('ebFailedContent').innerHTML;
+  assert.match(filteredFailHtml, /net85@example\.test/);
+  assert.doesNotMatch(filteredFailHtml, /fail81@example\.test/);
+  assert.match(filteredFailHtml, /重试所选失败类型 \(1\)/);
+
+  // 点击“重试所选失败类型”打开启动弹窗并传递 failure_categories
+  h.context.retryBatchExtractFailedCategories();
+  await flush();
+  assert.equal(h.makeEl('extractBatchStartDialog').open, true);
+  assert.equal(h.makeEl('ebScopeSelect').value, 'history_failed');
+  assert.equal(h.makeEl('ebRetryCategoriesHint').hidden, false);
+  assert.match(h.makeEl('ebRetryCategoriesHint').innerHTML, /上游 \/ 网络异常/);
+  const catPreviewReq = [...h.requests].reverse().find(r => r.url === '/api/accounts/extract-link-batch/preview');
+  const catPreviewBody = JSON.parse(catPreviewReq.opts.body);
+  assert.equal(catPreviewBody.scope, 'history_failed');
+  assert.equal(catPreviewBody.source_run_id, 88);
+  assert.deepEqual(catPreviewBody.failure_categories, ['upstream_network']);
+  // 在启动弹窗中可一键清除分类限定，改为重试全部失败
+  h.context.clearBatchExtractRetryCategories();
+  await flush();
+  assert.equal(h.makeEl('ebRetryCategoriesHint').hidden, true);
+  const allFailPreviewReq = [...h.requests].reverse().find(r => r.url === '/api/accounts/extract-link-batch/preview');
+  const allFailPreviewBody = JSON.parse(allFailPreviewReq.opts.body);
+  assert.equal(allFailPreviewBody.scope, 'history_failed');
+  assert.equal(allFailPreviewBody.failure_categories, undefined);
+  h.makeEl('extractBatchStartDialog').close();
+  h.context.clearBatchExtractFailureCategories();
+  await flush();
 
   h.context.switchBatchExtractTab('skipped_canceled');
   await flush();

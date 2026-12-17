@@ -152,6 +152,13 @@ def _success(job: dict, batch_id: str, base: str) -> dict:
             "job_id": batch_id, "message": "提链成功", "result": result}
 
 
+def _is_cdk_exhausted_text(text: str) -> bool:
+    low = str(text or "").lower()
+    if "cdk" not in low and "卡密" not in low:
+        return False
+    return any(k in low for k in ("扣完", "无可用次数", "余额不足", "用完", "剩余 0 次", "exhausted", "no remaining"))
+
+
 def _consume_snapshot_jobs(
     jobs: list[dict],
     pending: set[int],
@@ -172,12 +179,27 @@ def _consume_snapshot_jobs(
         status = str(job.get("status") or "").lower()
         if status == "done":
             final = _success(job, batch_id, opts.base)
-        elif status in ("error", "failed", "cancelled", "ineligible", "token_dead", "blocked", "promo_removed"):
+        elif status == "cancelled":
             detail = _detail(job, *secrets)
-            if not detail and status == "cancelled" and cancel_reason:
+            if not detail and cancel_reason:
                 detail = f"{cancel_reason}，已自动停止该批次"
-            final = {"status": "failed", "job_id": batch_id,
-                     "error": f"PIX {status} {detail}".strip()}
+            msg = f"PIX cancelled {detail}".strip()
+            final = {
+                "status": "canceled",
+                "job_id": batch_id,
+                "message": msg,
+                "error": msg,
+                "failure_code": "PIX_CANCELLED",
+                "cdk_exhausted": _is_cdk_exhausted_text(detail),
+            }
+        elif status in ("error", "failed", "ineligible", "token_dead", "blocked", "promo_removed"):
+            detail = _detail(job, *secrets)
+            final = {
+                "status": "failed",
+                "job_id": batch_id,
+                "error": f"PIX {status} {detail}".strip(),
+                "failure_code": f"PIX_{status.upper()}",
+            }
         else:
             if is_multi:
                 pct = job.get("percent")
@@ -369,6 +391,6 @@ def run_single(*, account_id: int, access_token: str, options: Settings | None =
     if not token:
         raise ValueError("PIX 提链缺少账号访问令牌")
     final = dict(iter_batch({account_id: ("", token)}, options or settings(), 1, cancel_on_timeout=False))[account_id]
-    if final["status"] == "failed":
-        raise RuntimeError(final["error"])
+    if final["status"] in ("failed", "canceled"):
+        raise RuntimeError(final.get("error") or final.get("message") or "PIX 提链失败")
     return final

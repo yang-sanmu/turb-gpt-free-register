@@ -910,9 +910,171 @@ class BatchExtractLinkTests(unittest.TestCase):
         self.assertEqual(detail["run"]["status"], "completed")
         self.assertEqual(detail["run"]["error"], "")
         self.assertEqual(detail["run"]["succeeded_count"], 2)
-        self.assertEqual(detail["run"]["failed_count"], 1)
-        self.assertEqual(detail["run"]["canceled_count"], 0)
+        self.assertEqual(detail["run"]["failed_count"], 0)
+        self.assertEqual(detail["run"]["canceled_count"], 1)
         self.assertEqual(detail["run"]["unknown_count"], 0)
+
+    def test_pix_cdk_exhausted_cancelled_marks_canceled_and_stops_next_batch(self):
+        extra = {"id": 8, "email": "extra8@example.test", "access_token": "tok-8", "current_plan_type": "free"}
+        with svc.closing(svc._conn()) as conn, conn:
+            conn.execute(
+                """INSERT INTO accounts(id, email, status, archived, created_at, updated_at, payload)
+                   VALUES (?, ?, 'ok', 0, '2026-12-10T10:00:00', '2026-12-10T10:00:00', ?)""",
+                (extra["id"], extra["email"], json.dumps(extra, ensure_ascii=False)),
+            )
+
+        with patch.multiple(cfg, LINK_PROVIDER="pix", PIX_CDK="EXT-TEST", PIX_API_BASE="https://pix.example", PIX_TIMEOUT=60, PIX_POLL_INTERVAL=1), \
+                patch.object(svc.pix_client, "BATCH_SIZE", 2), \
+                patch.object(svc.pix_client, "batch_concurrency", return_value=2), \
+                patch("core.pix_client.curl_requests.Session") as factory:
+            session = factory.return_value.__enter__.return_value
+            session.post.return_value.status_code = session.get.return_value.status_code = 200
+            session.post.return_value.json.return_value = {
+                "batch_id": "b-cdk", "jobs": [{"index": 1, "job_id": "j1"}, {"index": 2, "job_id": "j2"}],
+            }
+            session.get.return_value.json.return_value = {
+                "running": False,
+                "jobs": [
+                    {"id": "j1", "status": "done", "result": {"pix_link": "https://pay.test/ok1"}},
+                    {"id": "j2", "status": "cancelled", "error": "CDK 次数已扣完，剩余任务已自动取消"},
+                ],
+            }
+            run, _ = svc.start_batch_extract(archived="0", eligibility="all", scope="selected", account_ids=[8, 3, 1], skip_succeeded=True)
+            detail = self._wait_finished(run["id"])
+
+            self.assertEqual(session.post.call_count, 1)
+            self.assertEqual(detail["run"]["status"], "stopped")
+            self.assertIn("CDK 次数已扣完", detail["run"]["error"])
+            self.assertEqual(detail["run"]["succeeded_count"], 1)
+            self.assertEqual(detail["run"]["failed_count"], 0)
+            self.assertEqual(detail["run"]["canceled_count"], 2)
+            # 重试跳过/取消项应完整覆盖批内被取消项和后续排队项
+            retry_preview = svc.preview_batch_extract(
+                archived="0", eligibility="all", scope="history_skipped_canceled", source_run_id=run["id"],
+            )
+            self.assertEqual(retry_preview["total_count"], 2)
+
+    def test_pix_submit_422_upgrade_marks_batch_and_remaining_canceled(self):
+        extra = {"id": 9, "email": "extra9@example.test", "access_token": "tok-9", "current_plan_type": "free"}
+        with svc.closing(svc._conn()) as conn, conn:
+            conn.execute(
+                """INSERT INTO accounts(id, email, status, archived, created_at, updated_at, payload)
+                   VALUES (?, ?, 'ok', 0, '2026-12-10T10:00:00', '2026-12-10T10:00:00', ?)""",
+                (extra["id"], extra["email"], json.dumps(extra, ensure_ascii=False)),
+            )
+
+        with patch.multiple(cfg, LINK_PROVIDER="pix", PIX_CDK="EXT-TEST", PIX_API_BASE="https://pix.example", PIX_TIMEOUT=60, PIX_POLL_INTERVAL=1), \
+                patch.object(svc.pix_client, "BATCH_SIZE", 2), \
+                patch.object(svc.pix_client, "batch_concurrency", return_value=2), \
+                patch("core.pix_client.curl_requests.Session") as factory:
+            session = factory.return_value.__enter__.return_value
+            session.post.return_value.status_code = 422
+            session.post.return_value.json.return_value = {
+                "error": "系统正在准备升级，暂时暂停接收新任务，已提交任务正常运行，预计 1 分钟内恢复",
+            }
+            with self.assertLogs(svc.logger, level="ERROR"):
+                run, _ = svc.start_batch_extract(archived="0", eligibility="all", scope="selected", account_ids=[9, 3, 1], skip_succeeded=True)
+                detail = self._wait_finished(run["id"])
+
+            self.assertEqual(session.post.call_count, 1)
+            self.assertEqual(detail["run"]["status"], "failed")
+            self.assertIn("系统正在准备升级", detail["run"]["error"])
+            self.assertEqual(detail["run"]["failed_count"], 0)
+            self.assertEqual(detail["run"]["canceled_count"], 3)
+            self.assertEqual(detail["skipped_canceled_total"], 3)
+            # 整批被 422 拒收的 2 个 + 后续排队的 1 个全部可通过重试跳过/取消项续跑
+            retry_preview = svc.preview_batch_extract(
+                archived="0", eligibility="all", scope="history_skipped_canceled", source_run_id=run["id"],
+            )
+            self.assertEqual(retry_preview["total_count"], 3)
+
+    def test_failure_categories_summary_filter_and_selective_retry(self):
+        extra_accounts = [
+            {"id": 301, "email": "inelig301@example.test", "access_token": "tok-301", "current_plan_type": "free"},
+            {"id": 302, "email": "upgrade302@example.test", "access_token": "tok-302", "current_plan_type": "free"},
+            {"id": 303, "email": "stripe303@example.test", "access_token": "tok-303", "current_plan_type": "free"},
+            {"id": 304, "email": "dead304@example.test", "access_token": "tok-304", "current_plan_type": "free"},
+            {"id": 305, "email": "block305@example.test", "access_token": "tok-305", "current_plan_type": "free"},
+        ]
+        with svc.closing(svc._conn()) as conn, conn:
+            for acc in extra_accounts:
+                conn.execute(
+                    """INSERT INTO accounts(id, email, status, archived, created_at, updated_at, payload)
+                       VALUES (?, ?, 'ok', 0, '2026-12-10T10:00:00', '2026-12-10T10:00:00', ?)""",
+                    (acc["id"], acc["email"], json.dumps(acc, ensure_ascii=False)),
+                )
+            run_payload = {
+                "id": 99, "status": "completed", "provider": "pix", "provider_label": "Colorarr PIX",
+                "link_type": "pix", "archived": "0", "eligibility": "all", "scope": "all",
+                "skip_succeeded": True, "workers": 10, "source_run_id": None, "lumen_options": None,
+                "created_at": "2026-12-15T23:32:42", "finished_at": "2026-12-15T23:46:30",
+                "total_count": 5, "pending_count": 0, "queued_count": 0, "running_count": 0,
+                "active_count": 0, "succeeded_count": 0, "failed_count": 5, "skipped_count": 0,
+                "canceled_count": 0, "unknown_count": 0, "processed_count": 5, "error": "",
+            }
+            conn.execute(
+                """INSERT INTO batch_extract_link_runs(id, status, provider, link_type, created_at, finished_at, payload)
+                   VALUES (99, 'completed', 'pix', 'pix', '2026-12-15T23:32:42', '2026-12-15T23:46:30', ?)""",
+                (json.dumps(run_payload, ensure_ascii=False),),
+            )
+            # 模拟历史任务：failure_code 和 failure_type 为空，仅依赖 error 文本归类
+            legacy_items = [
+                (99, 301, "inelig301@example.test", "PIX ineligible 今日应付非 0（amount=9990）"),
+                (99, 302, "upgrade302@example.test", "PIX HTTP 422 系统正在准备升级，暂时暂停接收新任务"),
+                (99, 303, "stripe303@example.test", 'PIX error payment_pages/init [400]: {"error": {"message": "Please specify the Stripe API version"}}'),
+                (99, 304, "dead304@example.test", "PIX token_dead AT 已失效（check_coupon 401），请更换 Access Token"),
+                (99, 305, "block305@example.test", "PIX error 账号风控受限（confirm: status=blocked）"),
+            ]
+            for rid, aid, email, err in legacy_items:
+                conn.execute(
+                    """INSERT INTO batch_extract_link_items
+                       (run_id, account_id, email, status, link_type, message, error, failure_code, failure_type, updated_at, completed_at)
+                       VALUES (?, ?, ?, 'failed', 'pix', ?, ?, '', '', '2026-12-15T23:46:00', '2026-12-15T23:46:00')""",
+                    (rid, aid, email, err, err),
+                )
+
+        detail = svc.get_run_detail(99)
+        cat_map = {c["key"]: c["count"] for c in detail["failed_categories"]}
+        self.assertEqual(cat_map, {
+            "unprocessed_canceled": 1,
+            "ineligible": 1,
+            "token_dead": 1,
+            "risk_blocked": 1,
+            "upstream_network": 1,
+        })
+
+        filtered = svc.get_run_detail(99, failed_categories=["unprocessed_canceled", "upstream_network"])
+        self.assertEqual(filtered["failed_total"], 5)
+        self.assertEqual(filtered["failed_filtered_total"], 2)
+        self.assertEqual({it["account_id"] for it in filtered["failed"]}, {302, 303})
+
+        preview = svc.preview_batch_extract(
+            archived="0", eligibility="all", scope="history_failed", source_run_id=99,
+            failure_categories=["unprocessed_canceled", "upstream_network"],
+        )
+        self.assertEqual(preview["total_count"], 2)
+
+        app = create_app(auth_code="test-auth-code")
+        client = app.test_client()
+        client.post("/login", data={"auth_code": "test-auth-code", "next": "/"})
+        dr = client.get(
+            "/api/accounts/extract-link-batch/99?failed_categories=unprocessed_canceled,upstream_network",
+            headers={"Accept-Encoding": "identity"},
+        )
+        self.assertEqual(dr.status_code, 200)
+        dbody = dr.get_json()
+        self.assertEqual(dbody["failed_filtered_total"], 2)
+        self.assertEqual({it["account_id"] for it in dbody["failed"]}, {302, 303})
+        pr = client.post(
+            "/api/accounts/extract-link-batch/preview",
+            json={
+                "archived": "0", "eligibility": "all", "scope": "history_failed",
+                "source_run_id": 99, "failure_categories": ["upstream_network"],
+            },
+            headers={"Accept-Encoding": "identity"},
+        )
+        self.assertEqual(pr.status_code, 200)
+        self.assertEqual(pr.get_json()["total_count"], 1)
 
     def test_split_failed_vs_skipped_canceled_detail_and_separate_retries(self):
         # 构造一个已结束任务：同时包含 succeeded(1)、failed(201)、skipped(202)、canceled(203)、result_unknown(204)

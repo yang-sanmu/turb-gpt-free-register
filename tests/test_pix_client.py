@@ -252,10 +252,28 @@ class PixTests(unittest.TestCase):
         with patch.object(pix_client.time, "monotonic", side_effect=lambda: next(clock)):
             results = dict(pix_client.iter_batch(accounts, pix_client.settings(), 2))
         self.assertEqual(results[7]["status"], "success")
-        self.assertEqual(results[8]["status"], "failed")
+        self.assertEqual(results[8]["status"], "canceled")
+        self.assertEqual(results[8]["failure_code"], "PIX_CANCELLED")
         self.assertIn("已自动停止该批次", results[8]["error"])
         self.assertEqual(session.post.call_count, 2)
         self.assertTrue(session.post.call_args_list[1].args[0].endswith("/api/pix/batch/ab/cancel"))
+
+    def test_batch_cancelled_cdk_exhausted_returns_canceled_and_flag(self):
+        session = self.mock_session()
+        accounts = {7: ("a@example.test", "token-a"), 8: ("b@example.test", "token-b")}
+        session.post.return_value = response({"batch_id": "ab", "jobs": [
+            {"index": 1, "job_id": "a"}, {"index": 2, "job_id": "b"},
+        ]})
+        session.get.return_value = response({"running": False, "jobs": [
+            {"id": "a", "status": "done", "result": {"pix_link": "https://pay.example/a"}},
+            {"id": "b", "status": "cancelled", "error": "CDK 次数已扣完，剩余任务已自动取消"},
+        ]})
+        results = dict(pix_client.iter_batch(accounts, pix_client.settings(), 2))
+        self.assertEqual(results[7]["status"], "success")
+        self.assertEqual(results[8]["status"], "canceled")
+        self.assertTrue(results[8]["cdk_exhausted"])
+        self.assertEqual(results[8]["failure_code"], "PIX_CANCELLED")
+        self.assertIn("CDK 次数已扣完", results[8]["error"])
 
     def test_multi_batch_stalled_timeout_running_false_without_item_marks_confirmed(self):
         session = self.mock_session()

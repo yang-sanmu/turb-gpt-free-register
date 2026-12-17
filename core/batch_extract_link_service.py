@@ -42,6 +42,69 @@ PROVIDER_LABELS = {
 
 _HISTORY_RETRY_SCOPES = frozenset({"history_failed", "history_skipped_canceled"})
 
+FAILURE_CATEGORIES: tuple[tuple[str, str], ...] = (
+    ("unprocessed_canceled", "未受理 / 被取消"),
+    ("ineligible", "资格不符"),
+    ("token_dead", "AT 失效"),
+    ("risk_blocked", "风控 / 拒付"),
+    ("upstream_network", "上游 / 网络异常"),
+    ("other", "其他失败"),
+)
+FAILURE_CATEGORY_LABELS: dict[str, str] = dict(FAILURE_CATEGORIES)
+FAILURE_CATEGORY_KEYS: frozenset[str] = frozenset(FAILURE_CATEGORY_LABELS)
+
+
+def classify_failure(
+    failure_code: str | None = "",
+    failure_type: str | None = "",
+    error: str | None = "",
+    message: str | None = "",
+) -> str:
+    """将提链失败原因归类为标准失败分类键，兼容新旧历史记录。"""
+    ftype = str(failure_type or "").strip().lower()
+    if ftype in FAILURE_CATEGORY_KEYS:
+        return ftype
+    code = str(failure_code or "").strip().upper()
+    text = f"{error or ''} {message or ''}".strip().lower()
+
+    if (
+        code in ("PIX_CANCELLED", "CANCELED", "PIX_HTTP_422", "PIX_REJECTED")
+        or "pix cancelled" in text
+        or (("cdk" in text or "卡密" in text) and any(k in text for k in ("扣完", "无可用次数", "余额不足", "用完", "剩余 0 次", "exhausted", "no remaining")))
+        or any(k in text for k in ("系统正在准备升级", "暂时暂停接收新任务", "暂停接收新任务", "剩余任务已自动取消"))
+    ):
+        return "unprocessed_canceled"
+
+    if (
+        code in ("PIX_INELIGIBLE", "PIX_PROMO_REMOVED", "INELIGIBLE", "NOT_ELIGIBLE", "PROMOTION_NOT_ELIGIBLE", "PROMO_NOT_ELIGIBLE", "PLAN_NOT_AVAILABLE", "AMOUNT_POLICY_REJECTED")
+        or any(k in text for k in ("pix ineligible", "pix promo_removed", "今日应付非 0", "not eligible", "ineligible", "promo_removed", "不符合资格", "无试用资格"))
+    ):
+        return "ineligible"
+
+    if (
+        code in ("PIX_TOKEN_DEAD", "TOKEN_DEAD", "TOKEN_EXPIRED", "UNAUTHORIZED", "MISSING_TOKEN")
+        or any(k in text for k in ("pix token_dead", "at 已失效", "check_coupon 401", "缺少 access_token", "invalid_token", "token expired", "401 unauthorized"))
+    ):
+        return "token_dead"
+
+    if (
+        code in ("PIX_BLOCKED", "BLOCKED", "BLOCKED_EMAIL_DOMAIN", "ACCOUNT_FAILURE_COOLDOWN", "ACCOUNT_DAILY_LIMIT", "ACCOUNT_SUBMISSION_RESTRICTED")
+        or any(k in text for k in ("pix blocked", "账号风控受限", "status=blocked", "generic_decline", "card_declined", "限制邮箱域名"))
+    ):
+        return "risk_blocked"
+
+    if (
+        code in ("NETWORK_ERROR", "UPSTREAM_ERROR", "TIMEOUT")
+        or any(k in text for k in (
+            "payment_pages/init", "api.stripe.com", "proxy responded", "502 bad gateway",
+            "503 service", "504 gateway", "unexpected eof", "client.timeout", "timed out",
+            "timeout", "connection reset", "connection refused", "check_coupon", "bad gateway",
+        ))
+    ):
+        return "upstream_network"
+
+    return "other"
+
 _NON_PAID_PLAN_NORMALIZED = frozenset({
     "",
     "free",
@@ -357,6 +420,7 @@ def _validate_request(
     account_ids: list[int] | None = None,
     filters: dict[str, str] | None = None,
     source_run_id: int | None = None,
+    failure_categories: list[str] | None = None,
     lumen_options: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if type(archived) is bool:
@@ -413,6 +477,26 @@ def _validate_request(
     elif source_run_id is not None:
         raise ValueError("只有历史重试范围可以指定 source_run_id")
 
+    clean_failure_categories: list[str] | None = None
+    if failure_categories is not None:
+        if scope != "history_failed":
+            raise ValueError("只有重试历史失败项时可以指定 failure_categories")
+        if not isinstance(failure_categories, list):
+            raise ValueError("failure_categories 必须为字符串列表")
+        normalized_cats: list[str] = []
+        for cat in failure_categories:
+            if not isinstance(cat, str):
+                raise ValueError("failure_categories 含无效类型")
+            c = cat.strip().lower()
+            if not c:
+                continue
+            if c not in FAILURE_CATEGORY_KEYS:
+                raise ValueError(f"未知的失败分类：{cat}")
+            if c not in normalized_cats:
+                normalized_cats.append(c)
+        if normalized_cats:
+            clean_failure_categories = normalized_cats
+
     resolved_lumen: dict[str, Any] | None = None
     if provider_name == "lumen_flow":
         ov = dict(lumen_options) if isinstance(lumen_options, dict) else {}
@@ -440,6 +524,7 @@ def _validate_request(
         "account_ids": clean_ids,
         "filters": clean_filters,
         "source_run_id": clean_source_run_id,
+        "failure_categories": clean_failure_categories,
         "provider": provider_name,
         "_provider_impl": provider,  # 仅用于本次执行，不写入任务记录或预览结果。
         "_pix_options": pix_client.settings() if provider_name == "pix" else None,
@@ -457,6 +542,7 @@ def _selection_where(
     account_ids: list[int] | None,
     filters: dict[str, str] | None,
     source_run_id: int | None,
+    failure_categories: list[str] | None = None,
     include_succeeded: bool,
     include_busy: bool = False,
     include_subscribed: bool = False,
@@ -532,20 +618,36 @@ def _selection_where(
                 if scope == "history_skipped_canceled"
                 else "来源任务尚未结束，请等待完成后再重试失败项"
             )
-        status_cond = (
-            "bi.status IN ('skipped', 'canceled')"
-            if scope == "history_skipped_canceled"
-            else "bi.status = 'failed'"
-        )
-        where.append(
-            f"""EXISTS (
-                SELECT 1 FROM batch_extract_link_items bi
-                WHERE bi.run_id=?
-                  AND bi.account_id=accounts.id
-                  AND {status_cond}
-            )"""
-        )
-        params.append(source_run_id)
+        if scope == "history_failed" and failure_categories:
+            target_cats = set(failure_categories)
+            item_rows = conn.execute(
+                """SELECT account_id, failure_code, failure_type, error, message
+                   FROM batch_extract_link_items
+                   WHERE run_id=? AND status='failed'""",
+                (source_run_id,),
+            ).fetchall()
+            matched_ids = list(dict.fromkeys(
+                int(r["account_id"])
+                for r in item_rows
+                if classify_failure(r["failure_code"], r["failure_type"], r["error"], r["message"]) in target_cats
+            ))
+            where.append("accounts.id IN (SELECT value FROM json_each(?))")
+            params.append(json.dumps(matched_ids))
+        else:
+            status_cond = (
+                "bi.status IN ('skipped', 'canceled')"
+                if scope == "history_skipped_canceled"
+                else "bi.status = 'failed'"
+            )
+            where.append(
+                f"""EXISTS (
+                    SELECT 1 FROM batch_extract_link_items bi
+                    WHERE bi.run_id=?
+                      AND bi.account_id=accounts.id
+                      AND {status_cond}
+                )"""
+            )
+            params.append(source_run_id)
     return where, params
 
 
@@ -559,6 +661,7 @@ def _select_accounts(conn, spec: dict[str, Any]) -> tuple[list[tuple[int, str]],
         account_ids=spec["account_ids"],
         filters=spec["filters"],
         source_run_id=spec["source_run_id"],
+        failure_categories=spec.get("failure_categories"),
         include_succeeded=True,
         include_busy=True,
         include_subscribed=True,
@@ -808,6 +911,7 @@ def _record_item_failure(
     update_account: bool = True,
 ) -> None:
     err_text = str(error or "提链失败")[:1000]
+    resolved_type = str(failure_type or "").strip() or classify_failure(failure_code, "", err_text)
     if update_account:
         try:
             db.update_account_extract(
@@ -831,7 +935,45 @@ def _record_item_failure(
         message=err_text[:300],
         error=err_text,
         failure_code=failure_code[:80],
-        failure_type=failure_type[:80],
+        failure_type=resolved_type[:80],
+        completed=True,
+    )
+
+
+def _record_item_canceled(
+    run_id: int,
+    account_id: int,
+    message: str,
+    *,
+    remote_task_id: str | None = None,
+    failure_code: str = "CANCELED",
+    update_account: bool = True,
+) -> None:
+    """记录任务已取消（未执行或被服务端/批次中止）：归入跳过/取消列表，且不把账号状态污染为失败。"""
+    msg_text = str(message or "任务已取消")[:1000]
+    if update_account:
+        try:
+            db.update_account_extract(
+                account_id,
+                {
+                    "ok": False,
+                    "status": "stopped",
+                    "checked_at": _now_sec(),
+                    "job_id": remote_task_id,
+                    "error": msg_text[:500],
+                    "message": msg_text[:500],
+                },
+            )
+        except Exception:
+            logger.exception("[一键提链] 回写账号取消状态异常 account_id=%s", account_id)
+    _update_item(
+        run_id,
+        account_id,
+        status="canceled",
+        remote_task_id=remote_task_id,
+        message=msg_text[:300],
+        error=msg_text,
+        failure_code=failure_code[:80],
         completed=True,
     )
 
@@ -1465,25 +1607,49 @@ def _run_pix_batch(run_id: int, items: list[tuple[int, str]], spec: dict, contro
         _mark_items_submitting(run_id, list(accounts), pix=True)
         pending = set(accounts)
         batch_unconfirmed = False
+        cdk_exhausted_reason = ""
         try:
             for aid, final in pix_client.iter_batch(accounts, opts, concurrency):
                 if final["status"] == "success":
                     _record_item_success(run_id, aid, final)
+                elif final["status"] == "canceled":
+                    msg = final.get("error") or final.get("message") or "PIX 任务已取消"
+                    _record_item_canceled(
+                        run_id,
+                        aid,
+                        msg,
+                        remote_task_id=final.get("job_id"),
+                        failure_code=str(final.get("failure_code") or "PIX_CANCELLED"),
+                    )
+                    if final.get("cdk_exhausted") and not cdk_exhausted_reason:
+                        cdk_exhausted_reason = msg
                 elif final["status"] == "failed":
-                    _record_item_failure(run_id, aid, final["error"], remote_task_id=final["job_id"])
+                    _record_item_failure(
+                        run_id,
+                        aid,
+                        final["error"],
+                        remote_task_id=final["job_id"],
+                        failure_code=str(final.get("failure_code") or ""),
+                    )
                 else:
                     batch_unconfirmed |= final.get("batch_unconfirmed", False)
                     _record_item_unknown(run_id, aid, final["message"], remote_task_id=final["job_id"])
                 pending.remove(aid)
         except pix_client.PixRequestError as exc:
-            # 只有提交被明确拒绝才记为失败。提交丢包和轮询超时由客户端返回待确认。
+            # 整批提交被远端明确拒收（如 HTTP 422 CDK 无可用次数 / 系统正在准备升级）：
+            # 当批账号并未实际执行，统一归入 canceled（跳过/取消），方便后续一键重试跳过/取消项。
+            code = f"PIX_HTTP_{exc.status}" if exc.status else "PIX_REJECTED"
             for aid in pending:
-                _record_item_failure(run_id, aid, str(exc))
+                _record_item_canceled(run_id, aid, str(exc), failure_code=code)
             raise
         except Exception:
             for aid in pending:
                 _record_item_unknown(run_id, aid, "PIX 结果未确认，请先核对查卡历史")
             raise
+        if cdk_exhausted_reason:
+            _cancel_remaining_pending_items(run_id, f"任务自动停止：{cdk_exhausted_reason}")
+            _update_run_payload(run_id, error=cdk_exhausted_reason)
+            return "stopped"
         if batch_unconfirmed and start + pix_client.BATCH_SIZE < len(items):
             raise RuntimeError("PIX 当前批次是否结束尚未确认，已停止提交后续批次")
     if control.stop_requested:
@@ -1645,6 +1811,7 @@ def start_batch_extract(**options) -> tuple[dict[str, Any], bool]:
             "skip_succeeded": spec["skip_succeeded"],
             "workers": spec["workers"],
             "source_run_id": spec["source_run_id"],
+            "failure_categories": spec.get("failure_categories") or [],
             "lumen_options": spec["lumen_options"],
             "created_at": now,
             "finished_at": None,
@@ -1756,11 +1923,19 @@ def get_run_detail(
     succeeded_offset: int = 0,
     failed_limit: int = 100,
     failed_offset: int = 0,
+    failed_categories: list[str] | None = None,
     skipped_canceled_limit: int = 100,
     skipped_canceled_offset: int = 0,
     active_limit: int = 100,
 ) -> dict[str, Any] | None:
-    """读取一键提链任务实时详情：汇总 + 实时成功列表（最新在前）+ 进行中列表 + 失败列表 + 跳过/取消/待确认列表。"""
+    """读取一键提链任务实时详情：汇总 + 实时成功列表（最新在前）+ 进行中列表 + 失败列表（含分类汇总与过滤）+ 跳过/取消/待确认列表。"""
+    clean_failed_cats = [
+        c for c in (str(x or "").strip().lower() for x in (failed_categories or []))
+        if c in FAILURE_CATEGORY_KEYS
+    ]
+    filter_cat_set = set(clean_failed_cats)
+    f_limit = max(1, min(500, int(failed_limit)))
+    f_offset = max(0, int(failed_offset))
     with closing(_conn()) as conn:
         conn.execute("BEGIN")
         row = conn.execute("SELECT payload FROM batch_extract_link_runs WHERE id=?", (int(run_id),)).fetchone()
@@ -1796,21 +1971,61 @@ def get_run_detail(
                LIMIT ?""",
             (int(run_id), max(1, min(500, int(active_limit)))),
         ).fetchall()
-        failed_rows = conn.execute(
-            """SELECT id, account_id, email, status, remote_task_id, link_type,
-                      message, error, failure_code, failure_type, completed_at, updated_at
+        cat_counts: dict[str, int] = {k: 0 for k, _ in FAILURE_CATEGORIES}
+        failed_total = 0
+        for gr in conn.execute(
+            """SELECT failure_code, failure_type, error, message, COUNT(*) AS cnt
                FROM batch_extract_link_items
                WHERE run_id=? AND status='failed'
-               ORDER BY completed_at DESC, id DESC
-               LIMIT ? OFFSET ?""",
-            (int(run_id), max(1, min(500, int(failed_limit))), max(0, int(failed_offset))),
-        ).fetchall()
-        failed_total = int(
-            conn.execute(
-                "SELECT COUNT(*) FROM batch_extract_link_items WHERE run_id=? AND status='failed'",
+               GROUP BY failure_code, failure_type, error, message""",
+            (int(run_id),),
+        ):
+            cnt = int(gr["cnt"] or 0)
+            failed_total += cnt
+            cat = classify_failure(gr["failure_code"], gr["failure_type"], gr["error"], gr["message"])
+            cat_counts[cat] = cat_counts.get(cat, 0) + cnt
+        failed_categories_summary = [
+            {"key": k, "label": label, "count": cat_counts[k]}
+            for k, label in FAILURE_CATEGORIES
+            if cat_counts.get(k, 0) > 0
+        ]
+        if filter_cat_set:
+            all_failed_rows = conn.execute(
+                """SELECT id, account_id, email, status, remote_task_id, link_type,
+                          message, error, failure_code, failure_type, completed_at, updated_at
+                   FROM batch_extract_link_items
+                   WHERE run_id=? AND status='failed'
+                   ORDER BY completed_at DESC, id DESC""",
                 (int(run_id),),
-            ).fetchone()[0]
-        )
+            ).fetchall()
+            matched_failed: list[dict[str, Any]] = []
+            for r in all_failed_rows:
+                cat = classify_failure(r["failure_code"], r["failure_type"], r["error"], r["message"])
+                if cat in filter_cat_set:
+                    item = dict(r)
+                    item["failure_category"] = cat
+                    item["failure_category_label"] = FAILURE_CATEGORY_LABELS.get(cat, cat)
+                    matched_failed.append(item)
+            failed_filtered_total = len(matched_failed)
+            failed_items = matched_failed[f_offset:f_offset + f_limit]
+        else:
+            failed_rows = conn.execute(
+                """SELECT id, account_id, email, status, remote_task_id, link_type,
+                          message, error, failure_code, failure_type, completed_at, updated_at
+                   FROM batch_extract_link_items
+                   WHERE run_id=? AND status='failed'
+                   ORDER BY completed_at DESC, id DESC
+                   LIMIT ? OFFSET ?""",
+                (int(run_id), f_limit, f_offset),
+            ).fetchall()
+            failed_filtered_total = failed_total
+            failed_items = []
+            for r in failed_rows:
+                item = dict(r)
+                cat = classify_failure(item.get("failure_code"), item.get("failure_type"), item.get("error"), item.get("message"))
+                item["failure_category"] = cat
+                item["failure_category_label"] = FAILURE_CATEGORY_LABELS.get(cat, cat)
+                failed_items.append(item)
         skipped_canceled_rows = conn.execute(
             """SELECT id, account_id, email, status, remote_task_id, link_type,
                       message, error, failure_code, failure_type, completed_at, updated_at
@@ -1842,8 +2057,10 @@ def get_run_detail(
         "succeeded": [dict(r) for r in succeeded_rows],
         "succeeded_total": succeeded_total,
         "active_items": [dict(r) for r in active_rows],
-        "failed": [dict(r) for r in failed_rows],
+        "failed": failed_items,
         "failed_total": failed_total,
+        "failed_filtered_total": failed_filtered_total,
+        "failed_categories": failed_categories_summary,
         "skipped_canceled": [dict(r) for r in skipped_canceled_rows],
         "skipped_canceled_total": skipped_canceled_total,
     }

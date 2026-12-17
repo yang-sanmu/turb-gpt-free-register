@@ -99,6 +99,17 @@
   .eb-link-url:hover { text-decoration: underline; }
   .eb-reason { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 460px; color: #9f1239; }
   .eb-reason--muted { color: #475569; }
+  .eb-cat-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; padding: 10px 12px; border: 1px solid var(--line, #d9e2ec); border-radius: 10px; background: var(--soft, #f7f9fc); }
+  .eb-cat-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .eb-cat-chip { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line, #d9e2ec); background: var(--surface, #fff); color: #334155; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+  .eb-cat-chip:hover { border-color: #94a3b8; background: #f8fafc; }
+  .eb-cat-chip.is-active { background: #eff6ff; border-color: #2563eb; color: #1d4ed8; }
+  .eb-cat-badge { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #f1f5f9; color: #334155; white-space: nowrap; }
+  .eb-cat-badge--unprocessed_canceled { background: #fef3c7; color: #92400e; }
+  .eb-cat-badge--upstream_network { background: #e0f2fe; color: #075985; }
+  .eb-cat-badge--token_dead { background: #ffedd5; color: #9a3412; }
+  .eb-cat-badge--risk_blocked { background: #fce7f3; color: #9d174d; }
+  .eb-cat-badge--ineligible { background: #f1f5f9; color: #475569; }
   .eb-empty { padding: 34px 16px; text-align: center; color: #94a3b8; font-size: 13px; }
   .eb-empty strong { display: block; color: #475569; font-size: 14px; margin-bottom: 4px; }
   .eb-mini-progress { width: 88px; height: 5px; border-radius: 999px; background: #e8eef5; overflow: hidden; display: inline-block; vertical-align: middle; margin-right: 6px; }
@@ -145,6 +156,7 @@
         <option value="history_failed" id="ebHistoryFailedOption" hidden>重试历史任务的失败项</option>
         <option value="history_skipped_canceled" id="ebHistorySkippedCanceledOption" hidden>重试历史任务的跳过/取消项</option>
       </select>
+      <div id="ebRetryCategoriesHint" class="eb-notice" style="margin-top:8px" hidden></div>
 
       <label style="display:flex;align-items:center;gap:8px;margin-top:12px;font-size:13px;cursor:pointer">
         <input id="ebSkipSucceeded" type="checkbox" checked style="width:auto" onchange="changeBatchExtractSelection()">
@@ -368,6 +380,8 @@
   let ebFilters = {};
   let ebSelectedIds = [];
   let ebSourceRunId = null;
+  let ebRetryFailureCategories = [];
+  let ebSelectedFailureCategories = new Set();
   let ebPreviewReady = false;
   let ebPreviewCount = 0;
   let ebPreviewVersion = 0;
@@ -412,6 +426,14 @@
     selected: '已勾选',
     history_failed: '重试失败项',
     history_skipped_canceled: '重试跳过/取消项',
+  };
+  const EB_FAILURE_CATEGORY_LABELS = {
+    unprocessed_canceled: '未受理 / 被取消',
+    ineligible: '资格不符',
+    token_dead: 'AT 失效',
+    risk_blocked: '风控 / 拒付',
+    upstream_network: '上游 / 网络异常',
+    other: '其他失败',
   };
 
   function ebEsc(s) {
@@ -508,6 +530,9 @@
     if (scope === 'filtered') payload.filters = { ...ebFilters };
     if (scope === 'selected') payload.account_ids = [...ebSelectedIds];
     if (scope === 'history_failed' || scope === 'history_skipped_canceled') payload.source_run_id = ebSourceRunId;
+    if (scope === 'history_failed' && ebRetryFailureCategories.length) {
+      payload.failure_categories = [...ebRetryFailureCategories];
+    }
 
     if (ebProviderSummary?.provider === 'lumen_flow') {
       const pm = document.getElementById('ebLumenPaymentMethod').value;
@@ -675,7 +700,29 @@
     void previewBatchExtract();
   };
 
+  function ebUpdateRetryCategoriesHint() {
+    const hint = document.getElementById('ebRetryCategoriesHint');
+    if (!hint) return;
+    const scope = document.getElementById('ebScopeSelect')?.value;
+    if (scope === 'history_failed' && ebRetryFailureCategories.length) {
+      const names = ebRetryFailureCategories.map(k => EB_FAILURE_CATEGORY_LABELS[k] || k).join('、');
+      hint.innerHTML = `已限定重试失败类型：<strong>${ebEsc(names)}</strong> <button type="button" class="eb-btn eb-btn--sm" style="margin-left:8px" onclick="clearBatchExtractRetryCategories()">改为重试全部失败</button>`;
+      hint.hidden = false;
+    } else {
+      hint.innerHTML = '';
+      hint.hidden = true;
+    }
+  }
+
+  window.clearBatchExtractRetryCategories = function () {
+    if (!ebRetryFailureCategories.length) return;
+    ebRetryFailureCategories = [];
+    ebUpdateRetryCategoriesHint();
+    void previewBatchExtract();
+  };
+
   window.changeBatchExtractSelection = function () {
+    ebUpdateRetryCategoriesHint();
     void previewBatchExtract();
   };
 
@@ -729,6 +776,9 @@
 
     ebArchived = retry?.archived || (typeof SHOW_ARCHIVED_ACCOUNTS !== 'undefined' && SHOW_ARCHIVED_ACCOUNTS ? 'only' : '0');
     ebSourceRunId = retry?.runId || null;
+    ebRetryFailureCategories = (retry?.scope !== 'history_skipped_canceled' && Array.isArray(retry?.failure_categories))
+      ? retry.failure_categories.filter(Boolean)
+      : [];
     ebSelectedIds = typeof ACCOUNT_SELECTED === 'undefined' ? [] : Array.from(ACCOUNT_SELECTED).map(Number).filter(n => Number.isInteger(n) && n > 0);
     const valOf = id => document.getElementById(id)?.value || '';
     ebFilters = {
@@ -766,6 +816,7 @@
     document.getElementById('ebHistorySkippedCanceledOption').hidden = !retry;
     const scopeSel = document.getElementById('ebScopeSelect');
     scopeSel.value = retry ? retryScope : 'all';
+    ebUpdateRetryCategoriesHint();
     const eligVal = retry?.eligibility || 'all';
     document.querySelectorAll('input[name="ebEligibility"]').forEach(el => { el.checked = (el.value === eligVal); });
     document.getElementById('ebSkipSucceeded').checked = true;
@@ -841,6 +892,7 @@
         ebDetailVersion++;
         ebKnownSucceededIds = new Set();
         ebCurrentDetail = null;
+        ebSelectedFailureCategories.clear();
         ebQuotaHadActive = false;
         ebPaymentCheckingIds.clear();
         ebPaymentBulkChecking = false;
@@ -1363,29 +1415,85 @@
     </table></div>`);
   }
 
+  window.toggleBatchExtractFailureCategory = function (catKey) {
+    const key = String(catKey || '').trim();
+    if (!key) return;
+    if (ebSelectedFailureCategories.has(key)) ebSelectedFailureCategories.delete(key);
+    else ebSelectedFailureCategories.add(key);
+    void refreshBatchExtractView();
+  };
+
+  window.clearBatchExtractFailureCategories = function () {
+    if (!ebSelectedFailureCategories.size) return;
+    ebSelectedFailureCategories.clear();
+    void refreshBatchExtractView();
+  };
+
   function ebRenderFailedTable() {
     const wrap = document.getElementById('ebFailedContent');
     const items = ebCurrentDetail?.failed || [];
     const total = Number(ebCurrentDetail?.failed_total || 0);
+    const filteredTotal = Number(ebCurrentDetail?.failed_filtered_total ?? total);
+    const categories = ebCurrentDetail?.failed_categories || [];
+    const run = ebCurrentDetail?.run || null;
+    const isTerminal = run ? !['queued', 'running'].includes(run.status) : false;
+
+    const validKeys = new Set(categories.map(c => c.key));
+    for (const k of Array.from(ebSelectedFailureCategories)) {
+      if (!validKeys.has(k)) ebSelectedFailureCategories.delete(k);
+    }
+
+    let catBarHtml = '';
+    if (categories.length > 0) {
+      const allActive = ebSelectedFailureCategories.size === 0;
+      const selectedCount = categories
+        .filter(c => ebSelectedFailureCategories.has(c.key))
+        .reduce((acc, c) => acc + Number(c.count || 0), 0);
+      const chipsHtml = [
+        `<button type="button" class="eb-cat-chip${allActive ? ' is-active' : ''}" onclick="clearBatchExtractFailureCategories()">全部失败 (${total})</button>`,
+        ...categories.map(c => {
+          const active = ebSelectedFailureCategories.has(c.key);
+          return `<button type="button" class="eb-cat-chip${active ? ' is-active' : ''}" data-eb-fail-cat="${ebEsc(c.key)}" onclick="toggleBatchExtractFailureCategory('${ebEsc(c.key)}')">${ebEsc(c.label || EB_FAILURE_CATEGORY_LABELS[c.key] || c.key)} (${Number(c.count || 0)})</button>`;
+        }),
+      ].join('');
+      const retrySelectedBtn = (!ebActiveRun && isTerminal && ebSelectedFailureCategories.size > 0 && selectedCount > 0)
+        ? `<button type="button" class="eb-btn eb-btn--sm eb-btn--primary" id="ebBtnRetryFailedCategories" onclick="retryBatchExtractFailedCategories()">重试所选失败类型 (${selectedCount})</button>`
+        : '';
+      catBarHtml = `<div class="eb-cat-bar"><div class="eb-cat-chips">${chipsHtml}</div>${retrySelectedBtn}</div>`;
+    }
+
     if (!items.length) {
-      ebSetHtmlIfChanged(wrap, 'failed', '<div class="eb-empty"><strong>暂无失败记录</strong></div>');
+      const emptyMsg = ebSelectedFailureCategories.size > 0
+        ? '<div class="eb-empty"><strong>所选失败分类暂无记录</strong></div>'
+        : '<div class="eb-empty"><strong>暂无失败记录</strong></div>';
+      ebSetHtmlIfChanged(wrap, 'failed', `${catBarHtml}${emptyMsg}`);
       return;
     }
     const rows = items.map(it => {
       const st = it.status || 'failed';
+      const catKey = it.failure_category || '';
+      const catLabel = it.failure_category_label || EB_FAILURE_CATEGORY_LABELS[catKey] || '';
+      const catBadge = catLabel
+        ? `<span class="eb-cat-badge eb-cat-badge--${ebEsc(catKey)}">${ebEsc(catLabel)}</span>`
+        : '';
+      const codeHtml = it.failure_code
+        ? `<div style="font-family:monospace;font-size:11px;color:#64748b;margin-top:2px">${ebEsc(it.failure_code)}</div>`
+        : '';
       return `<tr>
         <td>#${ebEsc(it.account_id)}</td>
         <td>${ebEsc(it.email)}</td>
         <td><span class="eb-pill eb-pill--${ebEsc(st)}">${ebEsc(EB_STATUS_LABELS[st] || st)}</span></td>
-        <td>${ebEsc(it.failure_code || '—')}</td>
+        <td>${catBadge || '—'}${codeHtml}</td>
         <td class="eb-reason">${ebEsc(it.error || it.message || '—')}</td>
         <td style="font-family:monospace;font-size:11px;color:#64748b">${ebEsc(it.remote_task_id || '—')}</td>
         <td>${ebEsc(ebFormatTime(it.completed_at || it.updated_at))}</td>
       </tr>`;
     }).join('');
-    const more = total > items.length ? `<p class="eb-hint" style="margin-bottom:8px">展示最新 ${items.length} 条（共 ${total} 条）。</p>` : '';
-    ebSetHtmlIfChanged(wrap, 'failed', `${more}<div class="eb-table-wrap"><table class="eb-table">
-      <thead><tr><th>账号 ID</th><th>邮箱</th><th>状态</th><th>错误码</th><th>原因详情</th><th>远端任务 ID</th><th>时间</th></tr></thead>
+    const more = ebSelectedFailureCategories.size > 0
+      ? `<p class="eb-hint" style="margin-bottom:8px">当前筛选共 ${filteredTotal} 条（展示最新 ${items.length} 条，全部失败共 ${total} 条）。</p>`
+      : (total > items.length ? `<p class="eb-hint" style="margin-bottom:8px">展示最新 ${items.length} 条（共 ${total} 条）。</p>` : '');
+    ebSetHtmlIfChanged(wrap, 'failed', `${catBarHtml}${more}<div class="eb-table-wrap"><table class="eb-table">
+      <thead><tr><th>账号 ID</th><th>邮箱</th><th>状态</th><th>失败分类 / 错误码</th><th>原因详情</th><th>远端任务 ID</th><th>时间</th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div>`);
   }
@@ -1444,8 +1552,12 @@
     pPill.hidden = false;
 
     const skippedSubRun = Number(run.skipped_subscribed_excluded_count || 0);
+    const runFailCats = Array.isArray(run.failure_categories) && run.failure_categories.length
+      ? ` · 失败分类：${run.failure_categories.map(k => EB_FAILURE_CATEGORY_LABELS[k] || k).join('、')}`
+      : '';
     document.getElementById('ebProgressMeta').textContent =
       `资格：${EB_ELIGIBILITY_LABELS[run.eligibility] || run.eligibility} · 来源：${EB_SCOPE_LABELS[run.scope] || run.scope}（${ebArchivedName(run.archived)}）` +
+      runFailCats +
       (skippedSubRun ? ` · 启动前已跳过已开通套餐 ${skippedSubRun} 个` : '') +
       ` · 开始：${ebFormatTime(run.created_at)}` +
       (run.finished_at ? ` · 结束：${ebFormatTime(run.finished_at)}` : ' · 每 2.5 秒自动更新');
@@ -1597,9 +1709,14 @@
       }
 
       const targetRunId = Number(ebCurrentRunId);
-      const detail = await api(`/api/accounts/extract-link-batch/${targetRunId}`);
-      // 快速切换任务时丢弃旧 runId 或过期版本的迟到响应，避免页面显示 A 却复制/导出 B
-      if (reqVersion !== ebDetailVersion || targetRunId !== Number(ebCurrentRunId)) return;
+      const reqCatKey = Array.from(ebSelectedFailureCategories).sort().join(',');
+      const catQuery = ebSelectedFailureCategories.size > 0
+        ? `?failed_categories=${encodeURIComponent(Array.from(ebSelectedFailureCategories).join(','))}`
+        : '';
+      const detail = await api(`/api/accounts/extract-link-batch/${targetRunId}${catQuery}`);
+      // 快速切换任务或切换失败分类时丢弃旧 runId、过期版本或旧分类筛选的迟到响应
+      const curCatKey = Array.from(ebSelectedFailureCategories).sort().join(',');
+      if (reqVersion !== ebDetailVersion || targetRunId !== Number(ebCurrentRunId) || curCatKey !== reqCatKey) return;
       ebCurrentDetail = detail;
       ebQuotaHadActive = ebHasActiveQuotaChecks();
       if (detail.run) ebRunsById.set(Number(detail.run.id), detail.run);
@@ -1669,7 +1786,7 @@
     }
   };
 
-  window.retryBatchExtractRun = function (runId, archived = '0', eligibility = 'all', scope = 'history_failed') {
+  window.retryBatchExtractRun = function (runId, archived = '0', eligibility = 'all', scope = 'history_failed', failureCategories = null) {
     const cached = ebRunsById.get(Number(runId)) || (ebCurrentDetail?.run && Number(ebCurrentDetail.run.id) === Number(runId) ? ebCurrentDetail.run : null);
     document.getElementById('extractBatchProgressDialog').close();
     void openBatchExtractDialog({
@@ -1677,6 +1794,7 @@
       scope: scope === 'history_skipped_canceled' ? 'history_skipped_canceled' : 'history_failed',
       archived: cached?.archived || archived,
       eligibility: cached?.eligibility || eligibility,
+      failure_categories: Array.isArray(failureCategories) && failureCategories.length ? [...failureCategories] : null,
       lumen_options: cached?.lumen_options || null,
       resolved_processing_mode: cached?.service_status?.resolvedProcessingMode || null,
       workers: cached?.provider === 'pix' ? null : (cached?.workers || null),
@@ -1687,6 +1805,18 @@
     const run = ebCurrentDetail?.run;
     if (!run) return;
     retryBatchExtractRun(Number(run.id), run.archived || '0', run.eligibility || 'all', 'history_failed');
+  };
+
+  window.retryBatchExtractFailedCategories = function () {
+    const run = ebCurrentDetail?.run;
+    if (!run || !ebSelectedFailureCategories.size) return;
+    retryBatchExtractRun(
+      Number(run.id),
+      run.archived || '0',
+      run.eligibility || 'all',
+      'history_failed',
+      Array.from(ebSelectedFailureCategories),
+    );
   };
 
   window.retryBatchExtractSkippedCanceled = function () {

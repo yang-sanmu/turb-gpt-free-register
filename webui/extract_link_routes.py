@@ -48,6 +48,7 @@ def _batch_request_options(data: dict) -> dict:
         "account_ids",
         "filters",
         "source_run_id",
+        "failure_categories",
         "lumen_options",
     }
     unknown = set(data) - allowed
@@ -149,12 +150,15 @@ def register_routes(app) -> None:
             skip_size = max(1, min(200, int(request.args.get("skipped_canceled_size", 100))))
         except (ValueError, TypeError):
             return jsonify({"ok": False, "error": "分页参数无效"}), 400
+        raw_failed_cats = (request.args.get("failed_categories") or "").strip()
+        failed_categories = [c.strip() for c in raw_failed_cats.split(",") if c.strip()] if raw_failed_cats else None
         detail = batch_extract_link_service.get_run_detail(
             run_id,
             succeeded_limit=succ_size,
             succeeded_offset=(succ_page - 1) * succ_size,
             failed_limit=fail_size,
             failed_offset=(fail_page - 1) * fail_size,
+            failed_categories=failed_categories,
             skipped_canceled_limit=skip_size,
             skipped_canceled_offset=(skip_page - 1) * skip_size,
         )
