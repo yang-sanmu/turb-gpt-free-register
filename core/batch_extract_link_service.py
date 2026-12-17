@@ -396,7 +396,7 @@ def _validate_request(
 
     clean_filters: dict[str, str] | None = None
     if scope == "filtered":
-        allowed = {"q", "plan", "codex_status", "totp_status", "date_from", "date_to", "email_suffix", "extract_link_status"}
+        allowed = {"q", "plan", "codex_status", "totp_status", "otp_link_status", "date_from", "date_to", "email_suffix", "extract_link_status"}
         if not isinstance(filters, dict) or set(filters) - allowed or any(
             not isinstance(v, str) or len(v) > 500 for v in filters.values()
         ):
@@ -499,6 +499,11 @@ def _selection_where(
             e_clauses, e_values = account_quick_filters_ext.extract_link_filter_sql(flt.get("extract_link_status"))
             where.extend(e_clauses)
             params.extend(e_values)
+        if flt.get("otp_link_status", "").strip():
+            from core import otp_gateway_ext
+            o_clauses, o_values = otp_gateway_ext.otp_link_filter_sql(flt.get("otp_link_status"))
+            where.extend(o_clauses)
+            params.extend(o_values)
         if flt.get("q", "").strip():
             where.append("lower(payload) LIKE ?")
             params.append("%" + flt["q"].strip().lower() + "%")

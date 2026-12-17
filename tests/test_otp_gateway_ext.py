@@ -247,6 +247,8 @@ class OtpGatewayExtTests(unittest.TestCase):
         with self._patched_cfg(), patch.object(email_cfg, "CLOUDMAIL_ADMIN_EMAIL", "admin@example.com"):
             # 未授权访问必须被拦
             self.assertEqual(client.get("/api/otp-gateway/status").status_code, 401)
+            self.assertEqual(client.get(f"/api/accounts/{self.acc_direct}/otp-link").status_code, 401)
+            self.assertEqual(client.delete(f"/api/accounts/{self.acc_direct}/otp-link").status_code, 401)
             self.assertEqual(client.post("/api/otp-gateway/generate", json={}).status_code, 401)
             self.assertEqual(client.get("/otp-gateway").status_code, 302)
 
@@ -271,10 +273,11 @@ class OtpGatewayExtTests(unittest.TestCase):
             self.assertNotIn("super-secret-signing-key", cfg_text)
 
             # 单账号与批量生成接口正常工作
+            plain_headers = {**auth_headers, "Accept-Encoding": "identity"}
             one_resp = client.post(
                 f"/api/accounts/{self.acc_icloud}/otp-link",
                 json={"ttl_seconds": 7 * 86400, "endpoint": "both"},
-                headers=auth_headers,
+                headers=plain_headers,
             )
             self.assertEqual(one_resp.status_code, 200)
             one_data = one_resp.get_json()
@@ -393,6 +396,269 @@ class OtpGatewayExtTests(unittest.TestCase):
                 trunc = gw.preview_account_links(scope="all", archived="0")
                 self.assertTrue(trunc["truncated"])
                 self.assertEqual(trunc["total_count"], 2)
+
+    def test_otp_link_persistence_filter_copy_and_email_change(self):
+        client = create_app(auth_code="test-auth").test_client()
+        client.environ_base["HTTP_X_AUTH_CODE"] = "test-auth"
+        client.environ_base["HTTP_ACCEPT_ENCODING"] = "identity"
+        gw.install_db(db)
+
+        with self._patched_cfg(), patch.object(email_cfg, "CLOUDMAIL_ADMIN_EMAIL", "admin@example.com"):
+            # 1) 初始均未设：列表仅返回 otp_link_set=False，不暴露任何带 sig 的链接；复制保留第 4 段空位
+            resp_all = client.get("/api/accounts?paged=1&page=1&page_size=50&archived=0")
+            self.assertEqual(resp_all.status_code, 200)
+            items = resp_all.get_json()["items"]
+            self.assertTrue(items)
+            for it in items:
+                self.assertIs(it.get("otp_link_set"), False)
+                self.assertNotIn("otp_link", it)
+
+            resp_set0 = client.get("/api/accounts?paged=1&archived=0&otp_link_status=set")
+            self.assertEqual(resp_set0.get_json()["total"], 0)
+            resp_unset0 = client.get("/api/accounts?paged=1&archived=0&otp_link_status=unset")
+            self.assertEqual(resp_unset0.get_json()["total"], len(items))
+
+            sec_empty = client.get(f"/api/accounts/{self.acc_direct}/secret?field=login_credentials_with_otp")
+            self.assertEqual(sec_empty.status_code, 200)
+            self.assertIn("no-store", sec_empty.headers.get("Cache-Control", ""))
+            self.assertEqual(sec_empty.get_json()["value"], "user1@example.com---Pwd!123456---JBSWY3DPEHPK3PXP---")
+
+            # GET /otp-link 初始返回 is_set=False
+            get_empty = client.get(f"/api/accounts/{self.acc_direct}/otp-link")
+            self.assertEqual(get_empty.status_code, 200)
+            self.assertFalse(get_empty.get_json()["is_set"])
+
+            snap_before = db.list_account_plan_check_statuses(archived="0")
+
+            # 2) 单账号生成并持久化（persist="false" 不落库）
+            post_nopersist = client.post(
+                f"/api/accounts/{self.acc_direct}/otp-link",
+                json={"ttl_seconds": 3600, "endpoint": "both", "persist": "false"},
+            )
+            self.assertEqual(post_nopersist.status_code, 200)
+            self.assertFalse(post_nopersist.get_json()["saved"])
+            self.assertFalse(client.get(f"/api/accounts/{self.acc_direct}/otp-link").get_json()["is_set"])
+
+            post_ok = client.post(
+                f"/api/accounts/{self.acc_direct}/otp-link",
+                json={"ttl_seconds": 86400, "endpoint": "both"},
+            )
+            self.assertEqual(post_ok.status_code, 200)
+            gen_data = post_ok.get_json()
+            self.assertTrue(gen_data["saved"])
+            self.assertTrue(gen_data["view_url"])
+            self.assertTrue(gen_data["code_url"])
+            self.assertEqual(
+                gen_data["login_credentials_with_otp"],
+                f"user1@example.com---Pwd!123456---JBSWY3DPEHPK3PXP---{gen_data['view_url']}",
+            )
+
+            # GET /otp-link 返回已保存链接，不覆盖原 URL
+            get_saved = client.get(f"/api/accounts/{self.acc_direct}/otp-link")
+            self.assertEqual(get_saved.status_code, 200)
+            self.assertIn("no-store", get_saved.headers.get("Cache-Control", ""))
+            saved_json = get_saved.get_json()
+            self.assertTrue(saved_json["is_set"])
+            self.assertEqual(saved_json["view_url"], gen_data["view_url"])
+
+            # 列表返回 otp_link_set=True 与过期元数据，仍绝不泄漏带 sig 的原始 URL
+            resp_set1 = client.get("/api/accounts?paged=1&archived=0&otp_link_status=set")
+            set_items = resp_set1.get_json()["items"]
+            self.assertEqual([x["id"] for x in set_items], [self.acc_direct])
+            self.assertIs(set_items[0]["otp_link_set"], True)
+            self.assertIs(set_items[0]["otp_link_expired"], False)
+            self.assertEqual(set_items[0]["otp_link_endpoint"], "both")
+            self.assertNotIn("sig=", json.dumps(set_items[0]))
+
+            # plan-check-status 携带 otp_link_set 且 revision 发生变化
+            snap_after = db.list_account_plan_check_statuses(archived="0")
+            self.assertNotEqual(snap_before["revision"], snap_after["revision"])
+            snap_by_id = {it["id"]: it for it in snap_after["items"]}
+            self.assertIs(snap_by_id[self.acc_direct]["otp_link_set"], True)
+            self.assertIs(snap_by_id[self.acc_icloud]["otp_link_set"], False)
+            self.assertNotIn("sig=", json.dumps(snap_by_id[self.acc_direct]))
+
+            # 3) 单条与批量复制 login_credentials_with_otp（含已设与未设）
+            sec_one = client.get(f"/api/accounts/{self.acc_direct}/secret?field=login_credentials_with_otp")
+            self.assertEqual(
+                sec_one.get_json()["value"],
+                f"user1@example.com---Pwd!123456---JBSWY3DPEHPK3PXP---{gen_data['view_url']}",
+            )
+            bulk = client.post(
+                "/api/accounts/secret-bulk",
+                json={"account_ids": [self.acc_direct, self.acc_icloud], "field": "login_credentials_with_otp"},
+            )
+            self.assertEqual(bulk.status_code, 200)
+            self.assertIn("no-store", bulk.headers.get("Cache-Control", ""))
+            vals = {v["id"]: v["value"] for v in bulk.get_json()["values"]}
+            self.assertEqual(vals[self.acc_direct], f"user1@example.com---Pwd!123456---JBSWY3DPEHPK3PXP---{gen_data['view_url']}")
+            self.assertTrue(vals[self.acc_icloud].startswith("alice_demo+sub123@icloud.com---"))
+            self.assertTrue(vals[self.acc_icloud].endswith("---"))
+
+            # 4) 批量按 otp_link_status=unset 签发（endpoint=code 仅落库 code_url）
+            batch_res = gw.generate_account_links(
+                scope="filtered",
+                archived="0",
+                filters={"otp_link_status": "unset"},
+                skip_deactivated=True,
+                ttl_seconds=3600,
+                endpoint="code",
+            )
+            self.assertEqual(batch_res["saved_count"], batch_res["generated_count"])
+            gen_ids = {it["account_id"] for it in batch_res["items"]}
+            self.assertNotIn(self.acc_direct, gen_ids)
+            self.assertIn(self.acc_icloud, gen_ids)
+            ic_saved = gw.get_account_saved_otp_link(self.acc_icloud)
+            self.assertTrue(ic_saved["is_set"])
+            self.assertEqual(ic_saved["endpoint"], "code")
+            self.assertEqual(ic_saved["view_url"], "")
+            self.assertIn("/code?", ic_saved["code_url"])
+            self.assertTrue(gw.format_login_credentials_with_otp(db.get_account(self.acc_icloud)).endswith(ic_saved["code_url"]))
+
+            # 5) 过滤参数兼容巡检 / 提链预览 API，以及提链导出 login_credentials_with_otp 与表达式索引
+            from core import batch_extract_link_service
+
+            insp_prev = client.post(
+                "/api/accounts/inspections/preview",
+                json={"mode": "plan", "scope": "filtered", "filters": {"otp_link_status": "set"}},
+            )
+            self.assertEqual(insp_prev.status_code, 200)
+            self.assertEqual(insp_prev.get_json()["total_count"], 2)
+
+            insp_prev_unset = client.post(
+                "/api/accounts/inspections/preview",
+                json={"mode": "plan", "scope": "filtered", "filters": {"otp_link_status": "unset"}},
+            )
+            self.assertEqual(insp_prev_unset.status_code, 200)
+            self.assertEqual(insp_prev_unset.get_json()["total_count"], 3)
+
+            ext_prev = client.post(
+                "/api/accounts/extract-link-batch/preview",
+                json={"archived": "0", "scope": "filtered", "eligibility": "all", "filters": {"otp_link_status": "set"}},
+            )
+            self.assertEqual(ext_prev.status_code, 200)
+            # acc_direct (free) 与 acc_icloud (plus) 均已设；一键提链会自动跳过已开通 plus 的 acc_icloud
+            ext_body = ext_prev.get_json()
+            self.assertEqual(ext_body["total_count"], 1)
+
+            with patch.object(
+                batch_extract_link_service,
+                "export_succeeded_items",
+                return_value=[{"account_id": self.acc_direct}, {"account_id": self.acc_icloud}],
+            ):
+                exp_resp = client.get("/api/accounts/extract-link-batch/999/export?format=login_credentials_with_otp&raw=1")
+                self.assertEqual(exp_resp.status_code, 200)
+                exp_lines = exp_resp.get_json()["text"].strip().splitlines()
+                self.assertEqual(len(exp_lines), 2)
+                self.assertTrue(exp_lines[0].endswith(gen_data["view_url"]))
+                self.assertTrue(exp_lines[1].endswith(ic_saved["code_url"]))
+
+            conn = db._sqlite_conn()
+            try:
+                idx_row = conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_accounts_otp_link_set_expr'"
+                ).fetchone()
+                self.assertIsNotNone(idx_row)
+            finally:
+                conn.close()
+
+            # 6) 过期链接仍属于已设，但标记 otp_link_expired=True
+            with db._LOCK, db._account_for_update(self.acc_icloud) as row:
+                row["otp_link_exp"] = 1000
+                row["otp_link_expires_at"] = "1970-01-01 08:16:40"
+            ic_info = gw.get_account_saved_otp_link(self.acc_icloud)
+            self.assertTrue(ic_info["is_set"])
+            self.assertTrue(ic_info["expired"])
+            set_after_exp = {
+                x["id"]: x for x in client.get("/api/accounts?paged=1&archived=0&otp_link_status=set").get_json()["items"]
+            }
+            self.assertIn(self.acc_icloud, set_after_exp)
+            self.assertIs(set_after_exp[self.acc_icloud]["otp_link_expired"], True)
+
+            # 7) 换绑邮箱成功后自动清理旧邮箱取码链接，防止串码
+            self.assertTrue(db.claim_account_email_change(self.acc_icloud, source="cloudmail"))
+            self.assertTrue(db.mark_account_email_change_running(self.acc_icloud, "new_user@example.com"))
+            self.assertTrue(
+                db.finish_account_email_change(self.acc_icloud, ok=True, new_email="new_user@example.com", source="cloudmail")
+            )
+            self.assertFalse(gw.get_account_saved_otp_link(self.acc_icloud)["is_set"])
+            self.assertTrue(
+                gw.format_login_credentials_with_otp(db.get_account(self.acc_icloud)).endswith("---")
+            )
+
+            # 8) DELETE /otp-link 清除后恢复为未设
+            del_resp = client.delete(f"/api/accounts/{self.acc_direct}/otp-link")
+            self.assertEqual(del_resp.status_code, 200)
+            self.assertFalse(del_resp.get_json()["is_set"])
+            self.assertEqual(
+                client.get("/api/accounts?paged=1&archived=0&otp_link_status=set").get_json()["total"],
+                0,
+            )
+
+            # 9) Review 回归：未知过滤值 fail-closed、仅主字段回填、persist=False 保留 is_set、并发写失败报错、endpoint 变更更新 revision
+            self.assertEqual(
+                client.get("/api/accounts?paged=1&archived=0&otp_link_status=typo_val").get_json()["total"],
+                0,
+            )
+            self.assertEqual(
+                gw.preview_account_links(scope="filtered", archived="0", filters={"otp_link_status": "typo_val"})["total_count"],
+                0,
+            )
+            self.assertEqual(
+                client.post(
+                    "/api/accounts/inspections/preview",
+                    json={"mode": "plan", "scope": "filtered", "filters": {"otp_link_status": "typo_val"}},
+                ).get_json()["total_count"],
+                0,
+            )
+            self.assertFalse(gw.account_matches_otp_link_filter({"email": "a@example.com"}, "typo_val"))
+            self.assertTrue(gw.account_matches_otp_link_filter({"email": "a@example.com"}, "all"))
+
+            legacy_info = gw.get_saved_otp_link_info({
+                "email": "user1@example.com",
+                "otp_link": "https://otp.example.test/code?email=user1%40example.com&sig=abc",
+                "otp_link_endpoint": "code",
+            })
+            self.assertTrue(legacy_info["is_set"])
+            self.assertEqual(legacy_info["code_url"], legacy_info["url"])
+            self.assertEqual(legacy_info["view_url"], "")
+
+            saved_once = gw.generate_single_account_link(self.acc_direct, ttl_seconds=3600, endpoint="view")
+            self.assertTrue(saved_once["saved"])
+            # 同一秒/同 exp 切换 endpoint，revision 必须变化
+            snap_v = db.list_account_plan_check_statuses(archived="0")
+            with db._LOCK, db._account_for_update(self.acc_direct) as row:
+                row["otp_link_endpoint"] = "code"
+            snap_c = db.list_account_plan_check_statuses(archived="0")
+            self.assertNotEqual(snap_v["revision"], snap_c["revision"])
+
+            # 已设账号传 persist=False 时 is_set 仍为 True 且不覆盖已保存链接
+            nopersist = gw.generate_single_account_link(
+                self.acc_direct, ttl_seconds=7200, endpoint="code", persist=False
+            )
+            self.assertFalse(nopersist["saved"])
+            self.assertTrue(nopersist["is_set"])
+            self.assertEqual(gw.get_account_saved_otp_link(self.acc_direct)["url"], saved_once["url"])
+
+            # persist=True 但落库失败（并发换绑/删除）必须抛错而非返回 200
+            with patch("core.otp_gateway_ext.save_account_otp_link", return_value=False):
+                with self.assertRaisesRegex(gw.OtpGatewayError, "不存在|变更"):
+                    gw.generate_single_account_link(self.acc_direct, ttl_seconds=3600, endpoint="view", persist=True)
+
+            # 换绑邮箱时连空值/None 的残留 otp_link_* 键也一并清理
+            with db._LOCK, db._account_for_update(self.acc_direct) as row:
+                row["otp_link"] = ""
+                row["otp_link_view_url"] = ""
+                row["otp_link_exp"] = None
+                row["otp_link_email"] = "user1@example.com"
+            self.assertTrue(db.claim_account_email_change(self.acc_direct, source="cloudmail"))
+            self.assertTrue(db.mark_account_email_change_running(self.acc_direct, "user1_new@example.com"))
+            self.assertTrue(
+                db.finish_account_email_change(self.acc_direct, ok=True, new_email="user1_new@example.com", source="cloudmail")
+            )
+            acc_after = db.get_account(self.acc_direct)
+            for key in gw.OTP_LINK_FIELDS:
+                self.assertNotIn(key, acc_after)
 
 
 if __name__ == "__main__":

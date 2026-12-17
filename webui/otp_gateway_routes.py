@@ -6,7 +6,9 @@
 - GET  /api/otp-gateway/status            脱敏状态摘要（绝不回显 SIGNING_SECRET）
 - POST /api/otp-gateway/config            安全保存网关配置到 .env（SIGNING_SECRET 留空则保持原值）
 - POST /api/otp-gateway/health            测试网关 /health 连通性
-- POST /api/accounts/<id>/otp-link        单账号一键生成签名取码链接
+- GET  /api/accounts/<id>/otp-link        读取单账号已保存的取码链接（不自动覆盖）
+- POST /api/accounts/<id>/otp-link        单账号一键生成并保存签名取码链接
+- DELETE /api/accounts/<id>/otp-link      清除单账号已保存的取码链接（恢复为未设）
 - POST /api/otp-gateway/preview           按已勾选 / 当前筛选 / 归档范围预览可签发数量与跳过原因
 - POST /api/otp-gateway/generate          按范围批量签发接码链接与交付文本
 """
@@ -24,6 +26,14 @@ def _no_store_json(payload: dict[str, Any], status: int = 200):
     resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
     resp.headers["Pragma"] = "no-cache"
     return resp
+
+
+def _parse_bool(raw: Any, *, default: bool = False) -> bool:
+    if raw is None:
+        return default
+    if isinstance(raw, str):
+        return raw.strip().lower() in ("true", "1", "yes", "on")
+    return bool(raw)
 
 
 def _clean_multiline_list(raw: Any) -> str:
@@ -182,22 +192,39 @@ def register_routes(app) -> None:
         except gw.OtpGatewayError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
 
+    @app.get("/api/accounts/<int:acc_id>/otp-link")
+    def api_account_otp_link_get(acc_id: int):
+        try:
+            res = gw.get_account_saved_otp_link(acc_id)
+            return _no_store_json({"ok": True, **res})
+        except gw.OtpGatewayError as exc:
+            status = 404 if "不存在" in str(exc) else 400
+            return _no_store_json({"ok": False, "error": str(exc)}, status)
+
     @app.post("/api/accounts/<int:acc_id>/otp-link")
     def api_account_otp_link(acc_id: int):
         data = request.get_json(silent=True) or {}
         if not isinstance(data, dict):
-            return jsonify({"ok": False, "error": "请求体必须是 JSON 对象"}), 400
+            return _no_store_json({"ok": False, "error": "请求体必须是 JSON 对象"}, 400)
         try:
             res = gw.generate_single_account_link(
                 acc_id,
                 ttl_seconds=data.get("ttl_seconds"),
                 endpoint=str(data.get("endpoint") or "both"),
                 max_age=data.get("max_age"),
+                persist=_parse_bool(data.get("persist"), default=True),
             )
             return _no_store_json({"ok": True, **res})
         except gw.OtpGatewayError as exc:
             status = 404 if "不存在" in str(exc) else 400
             return _no_store_json({"ok": False, "error": str(exc)}, status)
+
+    @app.delete("/api/accounts/<int:acc_id>/otp-link")
+    def api_account_otp_link_delete(acc_id: int):
+        cleared = gw.clear_account_otp_link(acc_id)
+        if not cleared:
+            return _no_store_json({"ok": False, "error": "账号不存在"}, 404)
+        return _no_store_json({"ok": True, "account_id": acc_id, "is_set": False})
 
     @app.post("/api/otp-gateway/preview")
     def api_otp_gateway_preview():
@@ -232,6 +259,7 @@ def register_routes(app) -> None:
                 endpoint=data.get("endpoint"),
                 export_format=str(data.get("export_format") or "email_url"),
                 max_age=data.get("max_age"),
+                persist=_parse_bool(data.get("persist"), default=True),
             )
             return _no_store_json({"ok": True, **res})
         except gw.OtpGatewayError as exc:

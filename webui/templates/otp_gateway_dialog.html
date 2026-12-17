@@ -52,6 +52,16 @@
   @media (max-width: 720px) {
     .og-grid, .og-grid--3, .og-kpi-row { grid-template-columns: 1fr; }
   }
+  .og-dialog [hidden] { display: none !important; }
+  .og-toast {
+    position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%);
+    padding: 9px 16px; border-radius: 8px; background: #101827; color: #fff;
+    font-size: 13px; box-shadow: 0 14px 30px rgba(15, 23, 42, .28);
+    pointer-events: none; z-index: 10; max-width: calc(100vw - 40px); text-align: center;
+  }
+  .accounts-table-v2 .col-otp-link { width: 108px; white-space: normal; overflow: visible; text-overflow: clip; }
+  .accounts-table-v2 .og-cell-pill { cursor: pointer; font: inherit; font-size: 13px; font-weight: 500; }
+  .accounts-table-v2 .og-cell-pill:hover { filter: brightness(0.95); }
 </style>
 
 <!-- 批量按筛选/归档范围一键生成取码链接弹窗 -->
@@ -212,6 +222,7 @@
         </div>
       </div>
       <div class="og-actions" style="margin-top:12px;">
+        <button type="button" class="og-btn og-btn--sm og-btn--good" id="ogSingleCopyCredWithOtp">复制登录凭据(含取码链接)</button>
         <button type="button" class="og-btn og-btn--sm" id="ogSingleCopyPair">复制 邮箱----API链接</button>
         <button type="button" class="og-btn og-btn--sm" id="ogSingleCopyDelivery">复制完整交付行</button>
       </div>
@@ -221,6 +232,7 @@
   <div class="og-footer">
     <a href="/otp-gateway" target="_blank" rel="noopener noreferrer" style="color:var(--blue,#2563eb);text-decoration:none;">打开独立网关配置页 ↗</a>
     <div class="og-actions">
+      <button type="button" class="og-btn" id="ogSingleClearBtn" hidden>清除已存</button>
       <button type="button" class="og-btn og-btn--primary" id="ogSingleRegenBtn">重新生成</button>
     </div>
   </div>
@@ -234,42 +246,77 @@
   let ogLastBatchResult = null;
   let ogSingleAccountId = null;
   let ogSingleLastData = null;
+  let ogSingleViewingSaved = false;
   let ogPreviewSeq = 0;
   let ogSingleSeq = 0;
 
   function _esc(s) {
     return typeof esc === 'function' ? esc(s) : String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   }
-  function _toast(msg) {
-    if (typeof showToast === 'function') showToast(msg);
+  let ogToastTimer = null;
+  function _getTopOpenDialog() {
+    if (typeof document.querySelectorAll === 'function') {
+      const list = document.querySelectorAll('dialog.og-dialog[open], dialog[open]');
+      return list && list.length ? list[list.length - 1] : null;
+    }
+    return typeof document.querySelector === 'function' ? document.querySelector('dialog[open]') : null;
   }
-  async function _copy(text, msg) {
-    if (!text) return;
-    if (typeof copyText === 'function') {
-      await copyText(text);
-      if (msg) _toast(msg);
+  function _toast(msg) {
+    if (!msg) return;
+    // showModal() 顶层对话框开启时 document.body 上的 #toast 会被遮罩压在底层，在当前 dialog 内展示浮层
+    const topDialog = _getTopOpenDialog();
+    if (topDialog && typeof document.createElement === 'function' && typeof topDialog.appendChild === 'function') {
+      let el = document.getElementById('ogDialogToast');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'ogDialogToast';
+        el.className = 'og-toast';
+      }
+      if (el.parentNode !== topDialog) topDialog.appendChild(el);
+      el.textContent = msg;
+      el.hidden = false;
+      clearTimeout(ogToastTimer);
+      ogToastTimer = setTimeout(() => { el.hidden = true; }, 2200);
       return;
     }
+    if (typeof showToast === 'function') showToast(msg);
+  }
+  window.isOtpLinkMissingInLine = function isOtpLinkMissingInLine(line) {
+    const parts = String(line || '').split('---');
+    if (parts.length < 4) return true;
+    return !parts.slice(3).join('---').trim();
+  };
+  async function _copy(text, msg) {
+    if (!text) return false;
     try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
+      const canClipboard = !!(typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText && (typeof window === 'undefined' || window.isSecureContext !== false));
+      if (canClipboard) {
         await navigator.clipboard.writeText(text);
       } else {
         throw new Error('clipboard unavailable');
       }
     } catch {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      // 顶层 <dialog open> 打开时 document.body 为 inert，必须挂载到当前打开的 dialog 内才能复制
-      const host = document.querySelector('dialog[open]') || document.body;
-      host.appendChild(ta);
-      ta.focus();
-      ta.select();
-      document.execCommand('copy');
-      ta.remove();
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute?.('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        // 顶层 <dialog open> 打开时 document.body 为 inert，必须挂载到最上层打开的 dialog 内才能选中复制
+        const host = _getTopOpenDialog() || document.body;
+        host.appendChild(ta);
+        ta.focus();
+        ta.select();
+        const ok = typeof document.execCommand === 'function' && document.execCommand('copy');
+        ta.remove();
+        if (!ok) throw new Error('execCommand returned false');
+      } catch {
+        _toast('复制失败，请手动选中复制');
+        return false;
+      }
     }
     if (msg) _toast(msg);
+    return true;
   }
   function formatTtlLabel(seconds) {
     const s = Number(seconds) || 0;
@@ -302,6 +349,10 @@
       const ext = getAccountsExtractLinkFilter();
       if (ext) flt.extract_link_status = ext;
     }
+    if (typeof getAccountsOtpLinkFilter === 'function') {
+      const otpSt = getAccountsOtpLinkFilter();
+      if (otpSt) flt.otp_link_status = otpSt;
+    }
     const clean = {};
     for (const [k, v] of Object.entries(flt)) {
       if (String(v || '').trim()) clean[k] = String(v).trim();
@@ -312,10 +363,12 @@
   function describeFilters(flt) {
     const labels = {
       q: '搜索', plan: '套餐', codex_status: 'Codex', totp_status: '2FA',
+      otp_link_status: '取码链接',
       date_from: '创建起', date_to: '创建止', paid_from: '支付起', paid_to: '支付止',
       email_suffix: '后缀', extract_link_status: '提链',
     };
-    const parts = Object.entries(flt || {}).map(([k, v]) => `${labels[k] || k}=${v}`);
+    const formatVal = (k, v) => (k === 'otp_link_status' ? (v === 'set' ? '已设' : (v === 'unset' ? '未设' : v)) : v);
+    const parts = Object.entries(flt || {}).map(([k, v]) => `${labels[k] || k}=${formatVal(k, v)}`);
     return parts.length ? `当前筛选：${parts.join(' · ')}` : '当前筛选：无附加条件（等同归档范围内全部）';
   }
 
@@ -465,6 +518,7 @@
     const oldText = btn.textContent;
     btn.disabled = true;
     btn.textContent = '生成中…';
+    let shouldRefreshPreview = false;
     try {
       const ttlSeconds = readTtlSeconds('ogBatchTtlPreset', 'ogBatchCustomDays');
       const endpoint = document.getElementById('ogBatchEndpoint').value;
@@ -509,12 +563,33 @@
         listEl.hidden = true;
         listEl.innerHTML = '';
       }
-      _toast(`已生成 ${res.generated_count} 条取码链接`);
+      const savedCount = Number(res.saved_count || 0);
+      const genCount = Number(res.generated_count || 0);
+      const unsavedCount = Math.max(0, genCount - savedCount);
+      const savedNote = savedCount ? `（已保存 ${savedCount} 个为已设）` : '';
+      const warnNote = unsavedCount > 0 ? `，⚠️ ${unsavedCount} 个因并发换绑/删除未保存` : '';
+      _toast(`已生成 ${genCount} 条取码链接${savedNote}${warnNote}`);
+      if (unsavedCount > 0) {
+        const skippedBox = document.getElementById('ogSkippedDetail');
+        if (skippedBox) {
+          skippedBox.hidden = false;
+          const prefix = skippedBox.textContent ? `${skippedBox.textContent} ｜ ` : '';
+          skippedBox.textContent = `${prefix}⚠️ 有 ${unsavedCount} 个账号在生成期间发生邮箱换绑或删除，未写入保存状态`;
+        }
+      }
+      if (savedCount > 0 && typeof loadAccounts === 'function') {
+        void loadAccounts();
+      }
+      shouldRefreshPreview = savedCount > 0;
     } catch (err) {
       _toast('生成失败: ' + err.message);
     } finally {
       btn.textContent = oldText;
-      btn.disabled = false;
+      if (shouldRefreshPreview) {
+        await refreshOtpBatchPreview();
+      } else {
+        btn.disabled = false;
+      }
     }
   }
 
@@ -551,6 +626,54 @@
     await refreshOtpBatchPreview();
   };
 
+  function renderSingleOtpResult(res, { fromSaved = false } = {}) {
+    const banner = document.getElementById('ogSingleBanner');
+    const resultBox = document.getElementById('ogSingleResultBox');
+    const clearBtn = document.getElementById('ogSingleClearBtn');
+    const viewUrl = res.view_url || '';
+    const codeUrl = res.code_url || '';
+    ogSingleLastData = res;
+    ogSingleViewingSaved = !!fromSaved;
+    document.getElementById('ogSingleEmail').textContent = res.email || '-';
+    const modeLabel = res.mode === 'icloud' ? 'iCloud 转发' : (res.mode === 'direct' ? 'CloudMail 直收' : '已保存');
+    document.getElementById('ogSingleMode').textContent = modeLabel;
+    document.getElementById('ogSingleViewUrl').value = viewUrl;
+    document.getElementById('ogSingleCodeUrl').value = codeUrl;
+    document.getElementById('ogSingleCopyView').disabled = !viewUrl;
+    const openView = document.getElementById('ogSingleOpenView');
+    const safeViewHref = /^https?:\/\//i.test(viewUrl) ? viewUrl : '';
+    if (safeViewHref) {
+      openView.href = safeViewHref;
+      openView.hidden = false;
+    } else {
+      openView.removeAttribute?.('href');
+      openView.hidden = true;
+    }
+    document.getElementById('ogSingleCopyCode').disabled = !codeUrl;
+    document.getElementById('ogSingleCopyPair').disabled = !(res.email_code_pair || res.email_view_pair);
+    document.getElementById('ogSingleCopyDelivery').disabled = !res.delivery_line;
+    document.getElementById('ogSingleCopyCredWithOtp').disabled = !res.login_credentials_with_otp;
+    const expText = res.expires_at
+      ? `有效期至：${res.expires_at}${res.expired ? '（已过期）' : '（到期自动失效）'}`
+      : '当前链接无过期时间（永久有效）';
+    document.getElementById('ogSingleExpInfo').textContent = res.updated_at
+      ? `${expText} ｜ 更新于：${res.updated_at}`
+      : expText;
+    if (clearBtn) clearBtn.hidden = !(res.saved || res.is_set);
+    if (fromSaved && res.expired) {
+      banner.hidden = false;
+      banner.className = 'og-notice og-notice--warn';
+      banner.textContent = '⚠️ 当前已保存的取码链接已过期，请点击下方「重新生成」更新。';
+    } else if (fromSaved) {
+      banner.hidden = false;
+      banner.className = 'og-notice';
+      banner.textContent = '当前展示已保存的取码链接（未覆盖原有效期）。如需续期或更换，可点击下方「重新生成」。';
+    } else {
+      banner.hidden = true;
+    }
+    resultBox.hidden = false;
+  }
+
   async function fetchSingleOtpLink() {
     if (!ogSingleAccountId) return;
     const seq = ++ogSingleSeq;
@@ -568,19 +691,18 @@
         body: JSON.stringify({ ttl_seconds: ttlSeconds, endpoint: 'both' }),
       });
       if (seq !== ogSingleSeq || targetId !== ogSingleAccountId) return;
-      ogSingleLastData = res;
-      document.getElementById('ogSingleEmail').textContent = res.email || '-';
-      document.getElementById('ogSingleMode').textContent = res.mode === 'icloud' ? 'iCloud 转发' : 'CloudMail 直收';
-      document.getElementById('ogSingleViewUrl').value = res.view_url || '';
-      document.getElementById('ogSingleCodeUrl').value = res.code_url || '';
-      document.getElementById('ogSingleOpenView').href = res.view_url || '#';
-      document.getElementById('ogSingleExpInfo').textContent = res.expires_at
-        ? `有效期至：${res.expires_at}（到期自动失效）`
-        : '当前链接无过期时间（永久有效）';
-      resultBox.hidden = false;
+      renderSingleOtpResult(res, { fromSaved: false });
+      if (res.saved && typeof loadAccounts === 'function') {
+        void loadAccounts();
+      }
     } catch (err) {
       if (seq !== ogSingleSeq || targetId !== ogSingleAccountId) return;
-      resultBox.hidden = true;
+      if (!(ogSingleLastData && ogSingleLastData.is_set)) {
+        resultBox.hidden = true;
+        const clearBtn = document.getElementById('ogSingleClearBtn');
+        if (clearBtn) clearBtn.hidden = true;
+        document.getElementById('ogSingleMode').textContent = '未设';
+      }
       banner.hidden = false;
       banner.className = 'og-notice og-notice--err';
       banner.textContent = err.message;
@@ -589,21 +711,131 @@
     }
   }
 
+  async function clearSingleOtpLink() {
+    if (!ogSingleAccountId) return;
+    if (!confirm('确定清除该账号已保存的取码链接吗？\n\n清除后账号列表状态将恢复为「未设」（已发出的签名链接在到期前仍受网关有效期控制）。')) return;
+    const targetId = ogSingleAccountId;
+    const seq = ++ogSingleSeq;
+    const clearBtn = document.getElementById('ogSingleClearBtn');
+    const regenBtn = document.getElementById('ogSingleRegenBtn');
+    const banner = document.getElementById('ogSingleBanner');
+    const resultBox = document.getElementById('ogSingleResultBox');
+    if (clearBtn) clearBtn.disabled = true;
+    if (regenBtn) regenBtn.disabled = true;
+    try {
+      await api(`/api/accounts/${encodeURIComponent(targetId)}/otp-link`, { method: 'DELETE' });
+      if (seq !== ogSingleSeq || targetId !== ogSingleAccountId) return;
+      ogSingleLastData = null;
+      ogSingleViewingSaved = false;
+      resultBox.hidden = true;
+      if (clearBtn) clearBtn.hidden = true;
+      document.getElementById('ogSingleMode').textContent = '未设';
+      banner.hidden = false;
+      banner.className = 'og-notice';
+      banner.textContent = '已清除该账号已保存的取码链接（列表状态已恢复为未设）。';
+      if (typeof loadAccounts === 'function') void loadAccounts();
+      _toast('已清除已保存的取码链接');
+    } catch (err) {
+      if (seq !== ogSingleSeq || targetId !== ogSingleAccountId) return;
+      banner.hidden = false;
+      banner.className = 'og-notice og-notice--err';
+      banner.textContent = '清除失败：' + err.message;
+    } finally {
+      if (seq === ogSingleSeq) {
+        if (clearBtn) clearBtn.disabled = false;
+        if (regenBtn) regenBtn.disabled = false;
+      }
+    }
+  }
+
+  window.renderOtpLinkCellV2 = function renderOtpLinkCellV2(r) {
+    const id = Number(r?.id || 0);
+    if (!Number.isInteger(id) || id <= 0) return '<span class="acc-v2-muted">-</span>';
+    if (r?.otp_link_set) {
+      const ep = r.otp_link_endpoint === 'code' ? '/code' : (r.otp_link_endpoint === 'both' ? '/view + /code' : '/view');
+      if (r.otp_link_expired) {
+        const title = `已设取码链接（${ep}，已过期：${r.otp_link_expires_at || '-'}），点击查看或重新生成`;
+        return `<button type="button" class="pill status-running og-cell-pill" title="${_esc(title)}" onclick="openOtpGatewaySingleDialog(${id})">已设</button><div class="acc-v2-sub" style="color:#fa8c16">已过期</div>`;
+      }
+      const exp = r.otp_link_expires_at ? `有效至 ${r.otp_link_expires_at}` : '永久';
+      const title = `已设取码链接（${ep}，${exp}），点击查看/重新生成`;
+      return `<button type="button" class="pill status-success og-cell-pill" title="${_esc(title)}" onclick="openOtpGatewaySingleDialog(${id})">已设</button>`;
+    }
+    return `<button type="button" class="pill status-used og-cell-pill" title="未设取码链接，点击生成" onclick="openOtpGatewaySingleDialog(${id})">未设</button>`;
+  };
+
+  window.copySelectedAccountLoginCredentialsWithOtp = async function copySelectedAccountLoginCredentialsWithOtp() {
+    const ids = typeof ACCOUNT_SELECTED === 'undefined' ? [] : Array.from(ACCOUNT_SELECTED).map(Number).filter(n => n > 0);
+    if (!ids.length) { _toast('请先选择账号'); return; }
+    const btn = document.getElementById('btnCopySelectedLoginCredentialsWithOtpV2');
+    if (btn) btn.disabled = true;
+    try {
+      let lines = [];
+      try {
+        lines = await fetchAccountSecrets(ids, 'login_credentials_with_otp');
+      } catch (err) {
+        _toast('复制登录凭据(含取码链接)失败: ' + err.message);
+        return;
+      }
+      if (!lines.length) { _toast('选中账号没有可复制的登录凭据'); return; }
+      const missing = lines.filter(line => window.isOtpLinkMissingInLine(line)).length;
+      await _copy(
+        lines.join('\n'),
+        missing > 0
+          ? `已复制 ${lines.length} 个账号登录凭据（含取码链接；其中 ${missing} 个未设取码链接已留空）`
+          : `已复制 ${lines.length} 个账号登录凭据（含取码链接）`
+      );
+    } finally {
+      if (typeof updateAccountSelectionUi === 'function') {
+        updateAccountSelectionUi();
+      } else if (btn) {
+        btn.disabled = typeof ACCOUNT_SELECTED === 'undefined' || ACCOUNT_SELECTED.size === 0;
+      }
+    }
+  };
+
   window.openOtpGatewaySingleDialog = async function openOtpGatewaySingleDialog(accId) {
-    ogSingleAccountId = Number(accId);
+    const targetId = Number(accId);
+    const openSeq = ++ogSingleSeq;
+    ogSingleAccountId = targetId;
     ogSingleLastData = null;
+    ogSingleViewingSaved = false;
     document.getElementById('ogSingleResultBox').hidden = true;
-    document.getElementById('ogSingleBanner').hidden = true;
-    const acc = (typeof ACCOUNTS !== 'undefined' ? ACCOUNTS : []).find(x => Number(x.id) === ogSingleAccountId);
-    document.getElementById('ogSingleEmail').textContent = acc?.email || `账号 #${ogSingleAccountId}`;
-    document.getElementById('ogSingleMode').textContent = '签发中…';
+    const banner = document.getElementById('ogSingleBanner');
+    banner.hidden = true;
+    const clearBtn = document.getElementById('ogSingleClearBtn');
+    const regenBtn = document.getElementById('ogSingleRegenBtn');
+    if (clearBtn) { clearBtn.hidden = true; clearBtn.disabled = false; }
+    if (regenBtn) regenBtn.disabled = false;
+    const acc = (typeof ACCOUNTS !== 'undefined' ? ACCOUNTS : []).find(x => Number(x.id) === targetId);
+    document.getElementById('ogSingleEmail').textContent = acc?.email || `账号 #${targetId}`;
+    document.getElementById('ogSingleMode').textContent = acc?.otp_link_set ? '读取中…' : '签发中…';
     document.getElementById('otpGatewaySingleDialog').showModal();
     try {
       await loadOtpGatewayStatus();
+      if (openSeq !== ogSingleSeq || ogSingleAccountId !== targetId) return;
       if (ogStatus) {
         setDefaultTtlSelect('ogSingleTtlPreset', 'ogSingleCustomDaysWrap', 'ogSingleCustomDays', ogStatus.default_ttl_seconds);
       }
     } catch {}
+    if (openSeq !== ogSingleSeq || ogSingleAccountId !== targetId) return;
+    let saved = null;
+    try {
+      saved = await api(`/api/accounts/${encodeURIComponent(targetId)}/otp-link`);
+    } catch (err) {
+      if (openSeq !== ogSingleSeq || ogSingleAccountId !== targetId) return;
+      // 读取失败时不自动调用 POST，避免因瞬时网络/服务错误静默覆盖已有取码链接
+      document.getElementById('ogSingleMode').textContent = '读取失败';
+      banner.hidden = false;
+      banner.className = 'og-notice og-notice--err';
+      banner.textContent = `读取已保存取码链接失败：${err.message}（可关闭重试，或点击「重新生成」覆盖）`;
+      return;
+    }
+    if (openSeq !== ogSingleSeq || ogSingleAccountId !== targetId) return;
+    if (saved && saved.is_set) {
+      renderSingleOtpResult(saved, { fromSaved: true });
+      return;
+    }
     await fetchSingleOtpLink();
   };
 
@@ -722,7 +954,7 @@
   document.getElementById('ogSingleTtlPreset')?.addEventListener('change', (e) => {
     const isCustom = e.target.value === 'custom';
     document.getElementById('ogSingleCustomDaysWrap').hidden = !isCustom;
-    if (!isCustom) fetchSingleOtpLink();
+    if (!isCustom && !ogSingleViewingSaved) fetchSingleOtpLink();
   });
   document.getElementById('ogBtnRefreshPreview')?.addEventListener('click', refreshOtpBatchPreview);
   document.getElementById('ogBtnGenerateBatch')?.addEventListener('click', runOtpBatchGenerate);
@@ -743,18 +975,26 @@
     const btn = e.target.closest('[data-og-copy]');
     if (btn) _copy(btn.dataset.ogCopy, '链接已复制');
   });
+  document.getElementById('otpGatewaySingleDialog')?.addEventListener('close', () => {
+    ogSingleSeq++;
+  });
   document.getElementById('ogSingleRegenBtn')?.addEventListener('click', fetchSingleOtpLink);
+  document.getElementById('ogSingleClearBtn')?.addEventListener('click', clearSingleOtpLink);
+  const _expSuffix = () => (ogSingleLastData?.expired ? '（注意：该链接已过期）' : '');
   document.getElementById('ogSingleCopyView')?.addEventListener('click', () => {
-    _copy(document.getElementById('ogSingleViewUrl').value, '网页接码链接已复制');
+    _copy(document.getElementById('ogSingleViewUrl').value, `网页接码链接已复制${_expSuffix()}`);
   });
   document.getElementById('ogSingleCopyCode')?.addEventListener('click', () => {
-    _copy(document.getElementById('ogSingleCodeUrl').value, 'API 取码链接已复制');
+    _copy(document.getElementById('ogSingleCodeUrl').value, `API 取码链接已复制${_expSuffix()}`);
+  });
+  document.getElementById('ogSingleCopyCredWithOtp')?.addEventListener('click', () => {
+    _copy(ogSingleLastData?.login_credentials_with_otp || '', `登录凭据(含取码链接)已复制${_expSuffix()}`);
   });
   document.getElementById('ogSingleCopyPair')?.addEventListener('click', () => {
-    _copy(ogSingleLastData?.email_code_pair || ogSingleLastData?.email_view_pair || '', '已复制邮箱与取码链接');
+    _copy(ogSingleLastData?.email_code_pair || ogSingleLastData?.email_view_pair || '', `已复制邮箱与取码链接${_expSuffix()}`);
   });
   document.getElementById('ogSingleCopyDelivery')?.addEventListener('click', () => {
-    _copy(ogSingleLastData?.delivery_line || '', '完整交付行已复制');
+    _copy(ogSingleLastData?.delivery_line || '', `完整交付行已复制${_expSuffix()}`);
   });
 })();
 </script>

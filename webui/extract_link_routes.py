@@ -234,7 +234,8 @@ def register_routes(app) -> None:
             return jsonify({"ok": False, "error": "一键提链任务不存在"}), 404
         fmt = (request.args.get("format") or "links").strip().lower()
         lines: list[str] = []
-        if fmt in ("tokens", "login_credentials"):
+        if fmt in ("tokens", "login_credentials", "login_credentials_with_otp"):
+            from core import otp_gateway_ext
             for item in items:
                 acc_id = int(item.get("account_id") or 0)
                 if acc_id <= 0:
@@ -245,7 +246,11 @@ def register_routes(app) -> None:
                 val = (
                     str(acc.get("access_token") or "").strip()
                     if fmt == "tokens"
-                    else _format_login_credentials(acc)
+                    else (
+                        otp_gateway_ext.format_login_credentials_with_otp(acc)
+                        if fmt == "login_credentials_with_otp"
+                        else _format_login_credentials(acc)
+                    )
                 )
                 if val:
                     lines.append(val)

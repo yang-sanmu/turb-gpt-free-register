@@ -1051,6 +1051,8 @@ def install_db(db_module) -> None:
         email_suffix_archive_ext.install_db(db)
         from core import account_quick_filters_ext
         account_quick_filters_ext.install_db(db)
+        from core import otp_gateway_ext
+        otp_gateway_ext.install_db(db)
 
         _INSTALLED_DB = True
 
@@ -1144,3 +1146,5 @@ def install_webui(app) -> None:
     email_suffix_archive_ext.install_webui(app)
     from core import account_quick_filters_ext
     account_quick_filters_ext.install_webui(app)
+    from core import otp_gateway_ext
+    otp_gateway_ext.install_webui(app)

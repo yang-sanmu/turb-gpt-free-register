@@ -12,11 +12,17 @@
 from __future__ import annotations
 
 import base64
+from contextlib import closing
+from contextvars import ContextVar
 from datetime import datetime, timezone
+from functools import wraps
 import hashlib
 import hmac
 import json
+from pathlib import Path
 import re
+import sys
+import threading
 import time
 from typing import Any
 from urllib.parse import urlencode, urlparse
@@ -25,7 +31,20 @@ import requests
 
 from config import email as _email_cfg
 from config import otp_gateway as _gw_cfg
-from core import db
+
+db: Any = None
+
+
+def _get_db():
+    """延迟获取 core.db，避免 core.db 启动期挂载 install_db 时触发循环导入。"""
+    global db
+    if db is not None:
+        return db
+    mod = sys.modules.get("core.db")
+    if mod is None:
+        import core.db as mod
+    db = mod
+    return db
 
 _ICLOUD_DOMAINS = frozenset({"icloud.com", "me.com", "mac.com"})
 _LOCAL_RE = re.compile(r"^[a-z0-9._+-]+$")
@@ -35,6 +54,7 @@ _ALLOWED_FILTER_KEYS = frozenset({
     "plan",
     "codex_status",
     "totp_status",
+    "otp_link_status",
     "date_from",
     "date_to",
     "paid_from",
@@ -45,6 +65,44 @@ _ALLOWED_FILTER_KEYS = frozenset({
 _VALID_EXPORT_FORMATS = frozenset({"email_url", "url_only", "delivery", "login_with_otp"})
 _MAX_BATCH_ACCOUNTS = 10000
 _MIN_TTL_SECONDS = 60
+
+OTP_LINK_FIELDS = (
+    "otp_link",
+    "otp_link_view_url",
+    "otp_link_code_url",
+    "otp_link_endpoint",
+    "otp_link_mode",
+    "otp_link_exp",
+    "otp_link_expires_at",
+    "otp_link_email",
+    "otp_link_updated_at",
+)
+_OTP_LINK_SET_ALIASES = frozenset({"set", "yes", "true", "1", "configured", "has", "enabled"})
+_OTP_LINK_UNSET_ALIASES = frozenset({"unset", "none", "no", "false", "0", "empty", "missing", "disabled"})
+_OTP_LINK_WILDCARD_VALUES = frozenset({"", "all", "any", "*"})
+_OTP_LINK_INVALID = "__invalid__"
+_OTP_LINK_SECRET_FIELDS = frozenset({"login_credentials_with_otp", "otp_link"})
+_SQL_WS_CHARS = "' ' || char(9, 10, 13)"
+OTP_LINK_SET_SQL_EXPR = (
+    "CASE WHEN ("
+    "json_type(payload, '$.otp_link') = 'text' "
+    f"AND length(trim(json_extract(payload, '$.otp_link'), {_SQL_WS_CHARS})) > 0 "
+    "AND ("
+    "json_type(payload, '$.otp_link_email') != 'text' "
+    f"OR trim(json_extract(payload, '$.otp_link_email'), {_SQL_WS_CHARS}) = '' "
+    f"OR lower(trim(json_extract(payload, '$.otp_link_email'), {_SQL_WS_CHARS})) = "
+    f"lower(trim(email, {_SQL_WS_CHARS}))"
+    ")"
+    ") THEN 1 ELSE 0 END"
+)
+
+_INSTALL_LOCK = threading.RLock()
+_INSTALLED_DB = False
+_INDEXED_PATH: Path | None = None
+_ACTIVE_OTP_LINK_STATUS: ContextVar[str | None] = ContextVar(
+    "otp_gateway_active_otp_link_status",
+    default=None,
+)
 
 
 class OtpGatewayError(ValueError):
@@ -399,6 +457,287 @@ def _extract_account_password(row: dict[str, Any]) -> str:
     return "" if password == "未设置" else password
 
 
+def _parse_optional_exp(raw: Any) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        return int(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def get_saved_otp_link_info(
+    row: dict[str, Any] | None,
+    *,
+    now_sec: int | None = None,
+) -> dict[str, Any]:
+    """读取账号已保存的取码链接摘要；若已换绑导致邮箱不匹配则视为未设（防串码）。"""
+    empty: dict[str, Any] = {
+        "is_set": False,
+        "url": "",
+        "view_url": "",
+        "code_url": "",
+        "endpoint": "",
+        "mode": "",
+        "exp": None,
+        "expires_at": None,
+        "updated_at": "",
+        "email": "",
+        "expired": False,
+    }
+    if not isinstance(row, dict):
+        return empty
+    raw_url = row.get("otp_link")
+    url = raw_url.strip() if isinstance(raw_url, str) else ""
+    if not url:
+        return empty
+    cur_email = normalize_email(row.get("email"))
+    raw_saved_email = row.get("otp_link_email")
+    saved_email = normalize_email(raw_saved_email) if isinstance(raw_saved_email, str) else ""
+    if saved_email and cur_email != saved_email:
+        return empty
+
+    view_url = row.get("otp_link_view_url").strip() if isinstance(row.get("otp_link_view_url"), str) else ""
+    code_url = row.get("otp_link_code_url").strip() if isinstance(row.get("otp_link_code_url"), str) else ""
+    endpoint = str(row.get("otp_link_endpoint") or "").strip().lower()
+    if endpoint not in ("view", "code", "both"):
+        if view_url and code_url:
+            endpoint = "both"
+        elif code_url and not view_url:
+            endpoint = "code"
+        else:
+            endpoint = "view"
+    # 兼容仅写入了 otp_link 主字段的记录，避免单账号弹窗两个输入框同时为空
+    if not view_url and not code_url:
+        if endpoint == "code":
+            code_url = url
+        else:
+            view_url = url
+    mode = str(row.get("otp_link_mode") or "").strip().lower()
+    exp = _parse_optional_exp(row.get("otp_link_exp"))
+    raw_expires_at = row.get("otp_link_expires_at")
+    expires_at = raw_expires_at.strip() if isinstance(raw_expires_at, str) and raw_expires_at.strip() else None
+    raw_updated_at = row.get("otp_link_updated_at")
+    updated_at = raw_updated_at.strip() if isinstance(raw_updated_at, str) else ""
+    now = int(now_sec if now_sec is not None else time.time())
+    expired = bool(exp is not None and now > exp)
+    return {
+        "is_set": True,
+        "url": url,
+        "view_url": view_url,
+        "code_url": code_url,
+        "endpoint": endpoint,
+        "mode": mode,
+        "exp": exp,
+        "expires_at": expires_at,
+        "updated_at": updated_at,
+        "email": saved_email or cur_email,
+        "expired": expired,
+    }
+
+
+def compact_otp_link_fields(
+    row: dict[str, Any] | None,
+    *,
+    now_sec: int | None = None,
+) -> dict[str, Any]:
+    """返回账号列表/轮询使用的脱敏状态字段（绝不暴露带 sig 的原始取码链接）。"""
+    info = get_saved_otp_link_info(row, now_sec=now_sec)
+    if not info["is_set"]:
+        return {"otp_link_set": False}
+    return {
+        "otp_link_set": True,
+        "otp_link_expired": bool(info["expired"]),
+        "otp_link_exp": info["exp"],
+        "otp_link_expires_at": info["expires_at"],
+        "otp_link_endpoint": info["endpoint"],
+        "otp_link_updated_at": info["updated_at"],
+    }
+
+
+def format_login_credentials_with_otp(row: dict[str, Any] | None, *, otp_url: str | None = None) -> str:
+    """生成“邮箱---密码---2FA密钥---取码链接”，空字段保留占位（与 login_credentials 一致）。"""
+    if not isinstance(row, dict):
+        return ""
+    email = str(row.get("email") or "").strip()
+    password = _extract_account_password(row)
+    totp = str(row.get("totp_secret") or "").strip()
+    link = str(otp_url).strip() if otp_url is not None else get_saved_otp_link_info(row)["url"]
+    if not (email or password or totp or link):
+        return ""
+    return "---".join((email, password, totp, link))
+
+
+def _apply_otp_link_payload(row: dict[str, Any], data: dict[str, Any], now_str: str) -> None:
+    row["otp_link"] = str(data.get("url") or "").strip()
+    row["otp_link_view_url"] = str(data.get("view_url") or "").strip()
+    row["otp_link_code_url"] = str(data.get("code_url") or "").strip()
+    row["otp_link_endpoint"] = str(data.get("endpoint") or "view").strip().lower()
+    row["otp_link_mode"] = str(data.get("mode") or "").strip().lower()
+    exp_val = _parse_optional_exp(data.get("exp"))
+    row["otp_link_exp"] = exp_val
+    expires_at = data.get("expires_at")
+    row["otp_link_expires_at"] = str(expires_at).strip() if expires_at else None
+    row["otp_link_email"] = normalize_email(data.get("email") or row.get("email"))
+    row["otp_link_updated_at"] = now_str
+    row["updated_at"] = now_str
+
+
+def save_account_otp_link(acc_id: int, data: dict[str, Any], db_module=None) -> bool:
+    """将单账号最新生成的取码链接持久化到 accounts.payload（写入前复核邮箱未被换绑）。"""
+    d = db_module or _get_db()
+    target_email = normalize_email(data.get("email"))
+    with d._LOCK, d._account_for_update(int(acc_id)) as row:
+        if row is None:
+            return False
+        if target_email and normalize_email(row.get("email")) != target_email:
+            return False
+        _apply_otp_link_payload(row, data, d._now())
+        return True
+
+
+def save_account_otp_links_batch(
+    records: list[tuple[int, dict[str, Any]]],
+    db_module=None,
+) -> int:
+    """单事务批量持久化取码链接，避免大批量签发时产生 N 次写事务；跳过期间已换绑的账号。"""
+    if not records:
+        return 0
+    d = db_module or _get_db()
+    by_id: dict[int, dict[str, Any]] = {}
+    for acc_id, data in records:
+        aid = int(acc_id)
+        if aid > 0 and str(data.get("url") or "").strip():
+            by_id[aid] = data
+    if not by_id:
+        return 0
+    d._ensure_sqlite()
+    saved = 0
+    now_str = d._now()
+    ordered_ids = sorted(by_id)
+    with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        for start in range(0, len(ordered_ids), 400):
+            chunk = ordered_ids[start : start + 400]
+            marks = ",".join("?" for _ in chunk)
+            for rec in conn.execute(
+                f"SELECT id, email, payload FROM accounts WHERE id IN ({marks})",
+                chunk,
+            ):
+                aid = int(rec["id"])
+                data = by_id.get(aid)
+                if not data:
+                    continue
+                target_email = normalize_email(data.get("email"))
+                if target_email and normalize_email(rec["email"]) != target_email:
+                    continue
+                row = json.loads(rec["payload"])
+                if not isinstance(row, dict):
+                    continue
+                if target_email and normalize_email(row.get("email")) != target_email:
+                    continue
+                _apply_otp_link_payload(row, data, now_str)
+                conn.execute(
+                    "UPDATE accounts SET updated_at=?, payload=? WHERE id=?",
+                    (now_str, json.dumps(row, ensure_ascii=False), aid),
+                )
+                saved += 1
+    return saved
+
+
+def clear_account_otp_link(acc_id: int, db_module=None) -> bool:
+    """清除单账号已保存的取码链接，使其恢复为未设状态。"""
+    d = db_module or _get_db()
+    with d._LOCK, d._account_for_update(int(acc_id)) as row:
+        if row is None:
+            return False
+        changed = False
+        for key in OTP_LINK_FIELDS:
+            if key in row:
+                row.pop(key, None)
+                changed = True
+        if changed:
+            row["updated_at"] = d._now()
+        return True
+
+
+def get_account_saved_otp_link(acc_id: int, *, now_sec: int | None = None) -> dict[str, Any]:
+    """读取单账号已保存的取码链接详情（供单账号弹窗查看/复制/清除）。"""
+    d = _get_db()
+    acc = d.get_account(int(acc_id))
+    if not isinstance(acc, dict):
+        raise OtpGatewayError("账号不存在")
+    email = normalize_email(acc.get("email"))
+    info = get_saved_otp_link_info(acc, now_sec=now_sec)
+    if not info["is_set"]:
+        return {
+            "account_id": int(acc.get("id") or acc_id),
+            "email": email,
+            "is_set": False,
+        }
+    primary_url = info["url"]
+    view_url = info["view_url"]
+    code_url = info["code_url"]
+    return {
+        "account_id": int(acc.get("id") or acc_id),
+        "email": email,
+        "is_set": True,
+        "saved": True,
+        "url": primary_url,
+        "view_url": view_url,
+        "code_url": code_url,
+        "endpoint": info["endpoint"],
+        "mode": info["mode"],
+        "exp": info["exp"],
+        "expires_at": info["expires_at"],
+        "updated_at": info["updated_at"],
+        "expired": info["expired"],
+        "email_view_pair": f"{email}----{view_url}" if view_url else "",
+        "email_code_pair": f"{email}----{code_url}" if code_url else "",
+        "delivery_line": _format_export_line(acc, primary_url=primary_url, export_format="delivery"),
+        "login_credentials_with_otp": format_login_credentials_with_otp(acc, otp_url=primary_url),
+    }
+
+
+def normalize_otp_link_filter(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    if text in _OTP_LINK_WILDCARD_VALUES:
+        return None
+    if text in _OTP_LINK_SET_ALIASES:
+        return "set"
+    if text in _OTP_LINK_UNSET_ALIASES:
+        return "unset"
+    # 未知非空值按 fail-closed 处理，避免拼写错误把筛选范围静默放宽为全部账号
+    return _OTP_LINK_INVALID
+
+
+def otp_link_filter_sql(otp_link_status: Any) -> tuple[list[str], list[Any]]:
+    """构造取码链接状态（已设/未设）SQLite WHERE 条件（与表达式索引完全匹配）。"""
+    norm = normalize_otp_link_filter(otp_link_status)
+    if norm is None:
+        return [], []
+    if norm == "set":
+        return [f"{OTP_LINK_SET_SQL_EXPR} = ?"], [1]
+    if norm == "unset":
+        return [f"{OTP_LINK_SET_SQL_EXPR} = ?"], [0]
+    return ["1 = 0"], []
+
+
+def account_matches_otp_link_filter(row: dict[str, Any] | None, otp_link_status: Any) -> bool:
+    norm = normalize_otp_link_filter(otp_link_status)
+    if norm is None:
+        return True
+    if norm == _OTP_LINK_INVALID:
+        return False
+    is_set = get_saved_otp_link_info(row)["is_set"]
+    return is_set if norm == "set" else (not is_set)
+
+
 def _format_export_line(
     row: dict[str, Any],
     *,
@@ -481,7 +820,8 @@ def _validate_scope_args(
 
 
 def _ensure_filter_extensions() -> None:
-    """幂等挂载账号列表扩展筛选（支付日期 / 邮箱后缀 / 提链状态），确保按筛选范围查询口径与账号列表一致。"""
+    """幂等挂载账号列表扩展筛选（支付日期 / 邮箱后缀 / 提链状态 / 取码链接），确保按筛选范围查询口径与账号列表一致。"""
+    d = _get_db()
     for mod_name in (
         "core.paid_date_filter_ext",
         "core.email_suffix_archive_ext",
@@ -491,9 +831,10 @@ def _ensure_filter_extensions() -> None:
             mod = __import__(mod_name, fromlist=["install_db"])
             install = getattr(mod, "install_db", None)
             if callable(install):
-                install(db)
+                install(d)
         except Exception:
             pass
+    install_db(d)
 
 
 def _list_accounts_with_filters(
@@ -503,6 +844,7 @@ def _list_accounts_with_filters(
     limit: int = _MAX_BATCH_ACCOUNTS,
 ) -> list[dict[str, Any]]:
     _ensure_filter_extensions()
+    d = _get_db()
     kwargs: dict[str, Any] = {
         "limit": limit,
         "offset": 0,
@@ -522,8 +864,10 @@ def _list_accounts_with_filters(
         kwargs["email_suffix"] = filters["email_suffix"]
     if filters.get("extract_link_status"):
         kwargs["extract_link_status"] = filters["extract_link_status"]
+    if filters.get("otp_link_status"):
+        kwargs["otp_link_status"] = filters["otp_link_status"]
 
-    rows = db.list_accounts(**kwargs)
+    rows = d.list_accounts(**kwargs)
     return [r for r in (rows or []) if isinstance(r, dict)]
 
 
@@ -543,10 +887,11 @@ def _resolve_scope_accounts_with_meta(
     )
 
     truncated = False
+    d = _get_db()
     if norm_scope == "selected" and clean_ids:
         rows: list[dict[str, Any]] = []
         for acc_id in clean_ids:
-            acc = db.get_account(acc_id)
+            acc = d.get_account(acc_id)
             if isinstance(acc, dict):
                 rows.append(acc)
     elif norm_scope == "filtered":
@@ -644,10 +989,12 @@ def generate_single_account_link(
     endpoint: str = "both",
     max_age: int | None = None,
     now_sec: int | None = None,
+    persist: bool = True,
 ) -> dict[str, Any]:
-    """为单个已注册账号生成签名取码链接。"""
+    """为单个已注册账号生成签名取码链接，并默认持久化到账号记录（状态变为已设）。"""
     base_url, secret = _require_ready_config()
-    acc = db.get_account(int(acc_id))
+    d = _get_db()
+    acc = d.get_account(int(acc_id))
     if not isinstance(acc, dict):
         raise OtpGatewayError("账号不存在")
 
@@ -670,17 +1017,43 @@ def generate_single_account_link(
         else ""
     )
     primary_url = view_url or code_url
+    real_id = int(acc.get("id") or acc_id)
+    saved = False
+    if persist and primary_url:
+        saved = save_account_otp_link(
+            real_id,
+            {
+                "url": primary_url,
+                "view_url": view_url,
+                "code_url": code_url,
+                "endpoint": ep,
+                "mode": mode,
+                "exp": exp,
+                "expires_at": expires_at,
+                "email": email,
+            },
+            db_module=d,
+        )
+        if not saved:
+            raise OtpGatewayError("账号不存在或邮箱刚刚发生变更，请刷新后重试")
+    is_set_now = True if saved else get_saved_otp_link_info(acc)["is_set"]
     return {
-        "account_id": int(acc.get("id") or acc_id),
+        "account_id": real_id,
         "email": email,
         "mode": mode,
+        "endpoint": ep,
         "exp": exp,
         "expires_at": expires_at,
+        "url": primary_url,
         "view_url": view_url,
         "code_url": code_url,
+        "is_set": is_set_now,
+        "saved": saved,
+        "expired": False,
         "email_view_pair": f"{email}----{view_url}" if view_url else "",
         "email_code_pair": f"{email}----{code_url}" if code_url else "",
         "delivery_line": _format_export_line(acc, primary_url=primary_url, export_format="delivery"),
+        "login_credentials_with_otp": format_login_credentials_with_otp(acc, otp_url=primary_url),
     }
 
 
@@ -696,8 +1069,9 @@ def generate_account_links(
     export_format: str = "email_url",
     max_age: int | None = None,
     now_sec: int | None = None,
+    persist: bool = True,
 ) -> dict[str, Any]:
-    """按所选范围（已勾选 / 当前筛选 / 当前归档全部）批量签发接码链接。"""
+    """按所选范围（已勾选 / 当前筛选 / 当前归档全部）批量签发接码链接，并默认持久化到账号记录。"""
     base_url, secret = _require_ready_config()
     norm_format = str(export_format or "email_url").strip().lower()
     if norm_format not in _VALID_EXPORT_FORMATS:
@@ -724,6 +1098,7 @@ def generate_account_links(
     skipped_reasons: dict[str, int] = {}
     lines: list[str] = []
 
+    persist_records: list[tuple[int, dict[str, Any]]] = []
     for row in rows:
         acc_id = int(row.get("id") or 0)
         email = normalize_email(row.get("email"))
@@ -751,6 +1126,21 @@ def generate_account_links(
         else:
             lines.append(_format_export_line(row, primary_url=primary_url, export_format=export_format))
 
+        if persist and acc_id > 0 and primary_url:
+            persist_records.append((
+                acc_id,
+                {
+                    "url": primary_url,
+                    "view_url": view_url,
+                    "code_url": code_url,
+                    "endpoint": ep,
+                    "mode": mode,
+                    "exp": exp,
+                    "expires_at": expires_at,
+                    "email": email,
+                },
+            ))
+
         items.append({
             "account_id": acc_id,
             "email": email,
@@ -761,9 +1151,12 @@ def generate_account_links(
             "expires_at": expires_at,
         })
 
+    saved_count = save_account_otp_links_batch(persist_records) if persist_records else 0
+
     return {
         "total_count": len(rows),
         "generated_count": len(items),
+        "saved_count": saved_count,
         "skipped_count": len(rows) - len(items),
         "truncated": truncated,
         "max_batch_accounts": _MAX_BATCH_ACCOUNTS,
@@ -831,3 +1224,303 @@ def check_gateway_health(
         "latency_ms": latency_ms,
         "used_proxy": bool(proxy),
     }
+
+
+def _ensure_otp_link_indexes_locked(db_module) -> None:
+    global _INDEXED_PATH
+    active_path = db_module._active_sqlite_path()
+    if _INDEXED_PATH == active_path:
+        return
+    with closing(db_module._sqlite_conn()) as conn, conn:
+        conn.execute(
+            f"CREATE INDEX IF NOT EXISTS idx_accounts_otp_link_set_expr "
+            f"ON accounts(archived, {OTP_LINK_SET_SQL_EXPR}, id DESC)"
+        )
+    _INDEXED_PATH = active_path
+
+
+def _fetch_compact_otp_link_map(db_module, acc_ids: list[int]) -> dict[int, dict[str, Any]]:
+    unique_ids = list(dict.fromkeys(int(x) for x in acc_ids if int(x) > 0))
+    if not unique_ids:
+        return {}
+    db_module._ensure_sqlite()
+    now_sec = int(time.time())
+    out: dict[int, dict[str, Any]] = {}
+    with closing(db_module._sqlite_conn()) as conn:
+        for start in range(0, len(unique_ids), 400):
+            chunk = unique_ids[start : start + 400]
+            marks = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                "SELECT id, email, "
+                "json_extract(payload, '$.otp_link') AS otp_link, "
+                "json_extract(payload, '$.otp_link_view_url') AS otp_link_view_url, "
+                "json_extract(payload, '$.otp_link_code_url') AS otp_link_code_url, "
+                "json_extract(payload, '$.otp_link_endpoint') AS otp_link_endpoint, "
+                "json_extract(payload, '$.otp_link_mode') AS otp_link_mode, "
+                "json_extract(payload, '$.otp_link_exp') AS otp_link_exp, "
+                "json_extract(payload, '$.otp_link_expires_at') AS otp_link_expires_at, "
+                "json_extract(payload, '$.otp_link_email') AS otp_link_email, "
+                "json_extract(payload, '$.otp_link_updated_at') AS otp_link_updated_at "
+                f"FROM accounts WHERE id IN ({marks})",
+                chunk,
+            ).fetchall()
+            for rec in rows:
+                aid = int(rec["id"])
+                out[aid] = compact_otp_link_fields(dict(rec), now_sec=now_sec)
+    return out
+
+
+def install_db(db_module) -> None:
+    """将取码链接状态筛选、表达式索引与换绑清理挂载到 core.db（幂等，零侵入上游 SQL 主逻辑）。"""
+    global _INSTALLED_DB, db
+    with _INSTALL_LOCK:
+        if _INSTALLED_DB:
+            return
+        d = db_module
+        db = d
+
+        orig_ensure_sqlite = d._ensure_sqlite
+        orig_account_filter_sql = d._account_filter_sql
+        orig_list_accounts = d.list_accounts
+        orig_list_accounts_page = d.list_accounts_page
+        orig_list_plan_statuses = d.list_account_plan_check_statuses
+        orig_inspection_selection_ids = d._inspection_selection_ids
+        orig_finish_email_change = getattr(d, "finish_account_email_change", None)
+
+        @wraps(orig_ensure_sqlite)
+        def _ensure_sqlite_with_otp_link_index() -> None:
+            global _INDEXED_PATH
+            active_path = d._active_sqlite_path()
+            if d._SQLITE_READY and d._SQLITE_READY_PATH == active_path and _INDEXED_PATH == active_path:
+                return
+            with d._SQLITE_LOCK:
+                active_path = d._active_sqlite_path()
+                was_ready = bool(d._SQLITE_READY and d._SQLITE_READY_PATH == active_path)
+                if was_ready and _INDEXED_PATH == active_path:
+                    return
+                orig_ensure_sqlite()
+                if not was_ready:
+                    _INDEXED_PATH = None
+                _ensure_otp_link_indexes_locked(d)
+
+        @wraps(orig_account_filter_sql)
+        def _account_filter_sql_with_otp_link(
+            *args,
+            otp_link_status: Any = None,
+            otp_link_filter: Any = None,
+            **kwargs,
+        ) -> tuple[list[str], list[Any]]:
+            where, params = orig_account_filter_sql(*args, **kwargs)
+            explicit = otp_link_status if otp_link_status is not None else otp_link_filter
+            eff = normalize_otp_link_filter(explicit) if explicit is not None else _ACTIVE_OTP_LINK_STATUS.get()
+            if eff:
+                o_where, o_params = otp_link_filter_sql(eff)
+                where = [*where, *o_where]
+                params = [*params, *o_params]
+            return where, params
+
+        def _wrap_otp_link_query(fn):
+            @wraps(fn)
+            def _wrapped(
+                *args,
+                otp_link_status: Any = None,
+                otp_link_filter: Any = None,
+                **kwargs,
+            ):
+                cur = _ACTIVE_OTP_LINK_STATUS.get()
+                explicit = otp_link_status if otp_link_status is not None else otp_link_filter
+                eff = normalize_otp_link_filter(explicit) if explicit is not None else cur
+                if eff == cur:
+                    return fn(*args, **kwargs)
+                token = _ACTIVE_OTP_LINK_STATUS.set(eff)
+                try:
+                    return fn(*args, **kwargs)
+                finally:
+                    _ACTIVE_OTP_LINK_STATUS.reset(token)
+
+            return _wrapped
+
+        @wraps(orig_list_plan_statuses)
+        def _list_plan_statuses_with_otp_link(
+            *args,
+            otp_link_status: Any = None,
+            otp_link_filter: Any = None,
+            **kwargs,
+        ):
+            cur = _ACTIVE_OTP_LINK_STATUS.get()
+            explicit = otp_link_status if otp_link_status is not None else otp_link_filter
+            eff = normalize_otp_link_filter(explicit) if explicit is not None else cur
+            token = _ACTIVE_OTP_LINK_STATUS.set(eff) if eff != cur else None
+            try:
+                snapshot = orig_list_plan_statuses(*args, **kwargs)
+            finally:
+                if token is not None:
+                    _ACTIVE_OTP_LINK_STATUS.reset(token)
+            if isinstance(snapshot, dict):
+                items = snapshot.get("items") or []
+                ids = [int(it["id"]) for it in items if isinstance(it, dict) and it.get("id") is not None]
+                otp_map = _fetch_compact_otp_link_map(d, ids) if ids else {}
+                sig_rows = []
+                for it in items:
+                    if not isinstance(it, dict) or it.get("id") is None:
+                        continue
+                    aid = int(it["id"])
+                    fields = otp_map.get(aid) or {"otp_link_set": False}
+                    it.update(fields)
+                    sig_rows.append((
+                        aid,
+                        fields.get("otp_link_set", False),
+                        fields.get("otp_link_expired", False),
+                        fields.get("otp_link_endpoint", ""),
+                        fields.get("otp_link_exp"),
+                        fields.get("otp_link_updated_at", ""),
+                    ))
+                otp_sig = hashlib.sha1(
+                    json.dumps(sig_rows, separators=(",", ":")).encode("utf-8")
+                ).hexdigest()[:8]
+                snapshot["revision"] = f"{snapshot.get('revision') or ''}:{otp_sig}"
+            return snapshot
+
+        @wraps(orig_inspection_selection_ids)
+        def _inspection_selection_ids_with_otp_link(conn, *, archived, mode, selection, only_account_id=None):
+            flt = (selection or {}).get("filters") if (selection or {}).get("scope") == "filtered" else None
+            eff = normalize_otp_link_filter((flt or {}).get("otp_link_status"))
+            cur = _ACTIVE_OTP_LINK_STATUS.get()
+            if eff == cur:
+                return orig_inspection_selection_ids(
+                    conn,
+                    archived=archived,
+                    mode=mode,
+                    selection=selection,
+                    only_account_id=only_account_id,
+                )
+            token = _ACTIVE_OTP_LINK_STATUS.set(eff)
+            try:
+                return orig_inspection_selection_ids(
+                    conn,
+                    archived=archived,
+                    mode=mode,
+                    selection=selection,
+                    only_account_id=only_account_id,
+                )
+            finally:
+                _ACTIVE_OTP_LINK_STATUS.reset(token)
+
+        d._ensure_sqlite = _ensure_sqlite_with_otp_link_index
+        d._account_filter_sql = _account_filter_sql_with_otp_link
+        d.list_accounts = _wrap_otp_link_query(orig_list_accounts)
+        d.list_accounts_page = _wrap_otp_link_query(orig_list_accounts_page)
+        d.list_account_plan_check_statuses = _list_plan_statuses_with_otp_link
+        d._inspection_selection_ids = _inspection_selection_ids_with_otp_link
+
+        if callable(orig_finish_email_change):
+            @wraps(orig_finish_email_change)
+            def _finish_email_change_clear_stale_otp(acc_id: int, *args, **kwargs):
+                updated = orig_finish_email_change(acc_id, *args, **kwargs)
+                ok_flag = bool(kwargs.get("ok"))
+                new_email = kwargs.get("new_email")
+                if updated and ok_flag and new_email:
+                    with d._LOCK, d._account_for_update(int(acc_id)) as row:
+                        if row is not None:
+                            cur_email = normalize_email(row.get("email"))
+                            saved_email = normalize_email(row.get("otp_link_email"))
+                            has_any = any(k in row for k in OTP_LINK_FIELDS)
+                            if has_any and (not saved_email or saved_email != cur_email):
+                                for key in OTP_LINK_FIELDS:
+                                    row.pop(key, None)
+                                row["updated_at"] = d._now()
+                return updated
+
+            d.finish_account_email_change = _finish_email_change_clear_stale_otp
+
+        _INSTALLED_DB = True
+
+
+def _extract_request_otp_link_arg(request_obj) -> str | None:
+    raw = request_obj.args.get("otp_link_status") or request_obj.args.get("otp_link_filter") or ""
+    return normalize_otp_link_filter(raw)
+
+
+def install_webui(app) -> None:
+    """挂载取码链接列表脱敏字段、otp_link_status 筛选透传与 login_credentials_with_otp 复制字段（幂等）。"""
+    from flask import make_response, request
+    from webui import app as webui_app_mod
+
+    install_db(_get_db())
+
+    # 1) 账号精简列表仅附带布尔/过期元数据，不暴露带 sig 的原始取码链接
+    orig_compact = webui_app_mod._compact_account_for_list
+    if not getattr(orig_compact, "_otp_gateway_ext_wrapped", False):
+        @wraps(orig_compact)
+        def _compact_with_otp_link(row: dict) -> dict:
+            out = orig_compact(row)
+            out.update(compact_otp_link_fields(row))
+            return out
+
+        _compact_with_otp_link._otp_gateway_ext_wrapped = True
+        webui_app_mod._compact_account_for_list = _compact_with_otp_link
+
+    # 2) 按需读取/批量复制扩展：login_credentials_with_otp 与 otp_link
+    orig_secret_val = webui_app_mod._account_secret_value
+    if not getattr(orig_secret_val, "_otp_gateway_ext_wrapped", False):
+        @wraps(orig_secret_val)
+        def _secret_value_with_otp_link(row: dict, field: str) -> str:
+            norm = (field or "").strip()
+            if norm == "login_credentials_with_otp":
+                return format_login_credentials_with_otp(row)
+            if norm == "otp_link":
+                return get_saved_otp_link_info(row)["url"]
+            return orig_secret_val(row, field)
+
+        _secret_value_with_otp_link._otp_gateway_ext_wrapped = True
+        webui_app_mod._account_secret_value = _secret_value_with_otp_link
+
+    # 3) /api/accounts 与 /api/accounts/plan-check-status 透传 otp_link_status
+    for endpoint in ("api_accounts", "api_account_plan_check_status"):
+        orig_view = app.view_functions.get(endpoint)
+        if orig_view is None or getattr(orig_view, "_otp_gateway_ext_wrapped", False):
+            continue
+
+        def _make_filter_wrapped(view_fn):
+            @wraps(view_fn)
+            def _wrapped(*args, **kwargs):
+                eff = _extract_request_otp_link_arg(request)
+                if not eff:
+                    return view_fn(*args, **kwargs)
+                token = _ACTIVE_OTP_LINK_STATUS.set(eff)
+                try:
+                    return view_fn(*args, **kwargs)
+                finally:
+                    _ACTIVE_OTP_LINK_STATUS.reset(token)
+
+            _wrapped._otp_gateway_ext_wrapped = True
+            return _wrapped
+
+        app.view_functions[endpoint] = _make_filter_wrapped(orig_view)
+
+    # 4) 读取带签名取码链接时强制禁止缓存
+    for endpoint in ("api_account_secret", "api_accounts_secret_bulk"):
+        orig_view = app.view_functions.get(endpoint)
+        if orig_view is None or getattr(orig_view, "_otp_gateway_nostore_wrapped", False):
+            continue
+
+        def _make_nostore_wrapped(view_fn, ep_name: str):
+            @wraps(view_fn)
+            def _wrapped(*args, **kwargs):
+                if ep_name == "api_account_secret":
+                    field = str(request.args.get("field") or "").strip()
+                else:
+                    body = request.get_json(silent=True) or {}
+                    field = str(body.get("field") or "").strip() if isinstance(body, dict) else ""
+                result = view_fn(*args, **kwargs)
+                if field in _OTP_LINK_SECRET_FIELDS:
+                    resp = make_response(result)
+                    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+                    resp.headers["Pragma"] = "no-cache"
+                    return resp
+                return result
+
+            _wrapped._otp_gateway_nostore_wrapped = True
+            return _wrapped
+
+        app.view_functions[endpoint] = _make_nostore_wrapped(orig_view, endpoint)

@@ -18,6 +18,7 @@
       --danger: #dc2626;
     }
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
     body {
       margin: 0;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -215,6 +216,14 @@
             </select>
           </label>
           <label class="field">
+            取码链接状态
+            <select id="genOtpLink">
+              <option value="">全部</option>
+              <option value="set">已设</option>
+              <option value="unset">未设</option>
+            </select>
+          </label>
+          <label class="field">
             提链状态
             <select id="genExtractLink">
               <option value="">全部</option>
@@ -397,6 +406,7 @@
         const emailSuffix = document.getElementById('genSuffix').value.trim();
         const plan = document.getElementById('genPlan').value;
         const totp = document.getElementById('genTotp').value;
+        const otpLink = document.getElementById('genOtpLink').value;
         const extractLink = document.getElementById('genExtractLink').value;
         const dateFrom = document.getElementById('genDateFrom').value;
         const dateTo = document.getElementById('genDateTo').value;
@@ -404,6 +414,7 @@
         if (emailSuffix) filters.email_suffix = emailSuffix;
         if (plan) filters.plan = plan;
         if (totp) filters.totp_status = totp;
+        if (otpLink) filters.otp_link_status = otpLink;
         if (extractLink) filters.extract_link_status = extractLink;
         if (dateFrom) filters.date_from = dateFrom;
         if (dateTo) filters.date_to = dateTo;
@@ -428,7 +439,7 @@
         return Number(val);
       }
 
-      async function doPreview() {
+      async function doPreview({ keepMsg = false } = {}) {
         const seq = ++previewSeq;
         const btnGen = document.getElementById('btnGenerate');
         btnGen.disabled = true;
@@ -452,15 +463,17 @@
           if (reasons.length) {
             notices.push('自动跳过原因：' + reasons.map(([k, v]) => `${k}（${v}）`).join('；'));
           }
-          if (notices.length) {
-            showBox('genMsg', notices.join(' ｜ '), 'warn');
-          } else {
-            showBox('genMsg', '', '');
+          if (!keepMsg) {
+            if (notices.length) {
+              showBox('genMsg', notices.join(' ｜ '), 'warn');
+            } else {
+              showBox('genMsg', '', '');
+            }
           }
           btnGen.disabled = !(currentStatus?.configured && Number(res.eligible_count || 0) > 0);
         } catch (err) {
           if (seq !== previewSeq) return;
-          showBox('genMsg', '预览失败：' + err.message, 'err');
+          if (!keepMsg) showBox('genMsg', '预览失败：' + err.message, 'err');
         }
       }
 
@@ -552,7 +565,7 @@
       ['genEndpoint', 'genFormat', 'genCustomDays'].forEach(id => {
         document.getElementById(id).addEventListener('change', clearOutput);
       });
-      ['genArchived', 'genPlan', 'genTotp', 'genExtractLink', 'genDateFrom', 'genDateTo', 'genSkipDeactivated'].forEach(id => {
+      ['genArchived', 'genPlan', 'genTotp', 'genOtpLink', 'genExtractLink', 'genDateFrom', 'genDateTo', 'genSkipDeactivated'].forEach(id => {
         document.getElementById(id).addEventListener('change', () => { clearOutput(); doPreview(); });
       });
       ['genSuffix', 'genQuery'].forEach(id => {
@@ -560,11 +573,12 @@
           if (e.key === 'Enter') { e.preventDefault(); doPreview(); }
         });
       });
-      document.getElementById('btnPreview').addEventListener('click', doPreview);
+      document.getElementById('btnPreview').addEventListener('click', () => doPreview());
 
       document.getElementById('btnGenerate').addEventListener('click', async () => {
         const btn = document.getElementById('btnGenerate');
         btn.disabled = true;
+        let shouldRefreshPreview = false;
         try {
           const res = await apiReq('/api/otp-gateway/generate', {
             method: 'POST',
@@ -580,11 +594,15 @@
           document.getElementById('outText').value = res.text || '';
           document.getElementById('btnCopyOut').disabled = !(res.text || '');
           document.getElementById('btnDownloadOut').disabled = !(res.text || '');
+          const savedCount = Number(res.saved_count || 0);
+          const genCount = Number(res.generated_count || 0);
+          const unsavedCount = Math.max(0, genCount - savedCount);
           showBox(
             'genMsg',
-            `✅ 已生成 ${res.generated_count} 条链接` + (res.expires_at ? `（有效至 ${res.expires_at}）` : '') + (res.skipped_count ? `，跳过 ${res.skipped_count} 个账号` : ''),
-            'good'
+            `✅ 已生成 ${genCount} 条链接` + (res.expires_at ? `（有效至 ${res.expires_at}）` : '') + (savedCount ? `，已保存 ${savedCount} 个为已设` : '') + (unsavedCount > 0 ? `，⚠️ ${unsavedCount} 个因并发换绑/删除未保存` : '') + (res.skipped_count ? `，跳过 ${res.skipped_count} 个账号` : ''),
+            unsavedCount > 0 ? 'warn' : 'good'
           );
+          shouldRefreshPreview = savedCount > 0;
           const list = document.getElementById('outList');
           if ((res.items || []).length && res.items.length <= 200) {
             list.hidden = false;
@@ -604,7 +622,11 @@
         } catch (err) {
           showBox('genMsg', '❌ 生成失败：' + err.message, 'err');
         } finally {
-          btn.disabled = false;
+          if (shouldRefreshPreview) {
+            await doPreview({ keepMsg: true });
+          } else {
+            btn.disabled = false;
+          }
         }
       });
 
@@ -629,7 +651,7 @@
         showBox('genMsg', '✅ 链接已复制', 'good');
       });
 
-      loadStatus().then(doPreview).catch(err => showBox('cfgMsg', '加载失败：' + err.message, 'err'));
+      loadStatus().then(() => doPreview()).catch(err => showBox('cfgMsg', '加载失败：' + err.message, 'err'));
     })();
   </script>
 </body>

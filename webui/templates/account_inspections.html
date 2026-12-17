@@ -383,6 +383,10 @@ function startAccountInspection(mode = 'inspection', retry = null) {
     const extractLinkStatus = getAccountsExtractLinkFilter();
     if (extractLinkStatus) inspectionFilters.extract_link_status = extractLinkStatus;
   }
+  if (typeof getAccountsOtpLinkFilter === 'function') {
+    const otpLinkStatus = getAccountsOtpLinkFilter();
+    if (otpLinkStatus) inspectionFilters.otp_link_status = otpLinkStatus;
+  }
   document.getElementById('inspectionFailedOption').hidden = mode === 'inspection';
   document.getElementById('inspectionFailedOption').textContent = `最近一次${inspectionStageName(mode)}失败`;
   document.getElementById('inspectionHistoryFailedOption').hidden = !retry;
