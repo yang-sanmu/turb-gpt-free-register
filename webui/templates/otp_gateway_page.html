@@ -1,0 +1,636 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OTP 接码网关管理 · CloudMail OTP Gateway</title>
+  <style>
+    :root {
+      --bg: #f4f7fb;
+      --surface: #ffffff;
+      --soft: #f8fafc;
+      --line: #d9e2ec;
+      --text: #172033;
+      --muted: #64748b;
+      --blue: #2563eb;
+      --good: #16a34a;
+      --warn: #d97706;
+      --danger: #dc2626;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; }
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; flex-wrap: wrap; }
+    .topbar h1 { margin: 0; font-size: 20px; font-weight: 750; display: flex; align-items: center; gap: 10px; }
+    .pill { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #eef2ff; color: #3730a3; }
+    .pill--good { background: #dcfce7; color: #166534; }
+    .pill--warn { background: #fef3c7; color: #92400e; }
+    .layout { display: grid; grid-template-columns: 420px 1fr; gap: 18px; align-items: start; }
+    .card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; box-shadow: 0 4px 18px rgba(15, 23, 42, .04); }
+    .card h2 { margin: 0 0 4px; font-size: 16px; }
+    .sub { margin: 0 0 14px; font-size: 12px; color: var(--muted); line-height: 1.55; }
+    .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; font-size: 12px; font-weight: 600; }
+    .hint { font-weight: 400; color: var(--muted); font-size: 11px; line-height: 1.45; }
+    input[type="text"], input[type="password"], input[type="number"], input[type="date"], select, textarea {
+      width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+      background: #fff; color: var(--text); font: inherit; font-size: 13px;
+    }
+    textarea { min-height: 76px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+    .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+    .check { display: flex; align-items: center; gap: 8px; font-size: 12px; margin-bottom: 10px; cursor: pointer; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      min-height: 36px; padding: 0 14px; border: 1px solid var(--line); border-radius: 8px;
+      background: #fff; color: var(--text); font: inherit; font-size: 13px; font-weight: 600;
+      cursor: pointer; text-decoration: none;
+    }
+    .btn:hover:not(:disabled) { background: var(--soft); }
+    .btn:disabled { opacity: .55; cursor: not-allowed; }
+    .btn--primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+    .btn--primary:hover:not(:disabled) { background: #1d4ed8; }
+    .btn--good { background: var(--good); border-color: var(--good); color: #fff; }
+    .btn--good:hover:not(:disabled) { background: #15803d; }
+    .btn--sm { min-height: 28px; padding: 0 10px; font-size: 12px; }
+    .notice { padding: 10px 12px; border-radius: 9px; font-size: 12px; line-height: 1.55; margin-top: 10px; border: 1px solid #dbeafe; background: #f4f8ff; color: #1e3a8a; }
+    .notice--good { border-color: #bbf7d0; background: #f0fdf4; color: #166534; }
+    .notice--warn { border-color: #fed7aa; background: #fff7ed; color: #9a3412; }
+    .notice--err { border-color: #fecdd3; background: #fff1f2; color: #9f1239; }
+    .kpis { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin: 12px 0; }
+    .kpi { padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--soft); }
+    .kpi .k { font-size: 11px; color: var(--muted); }
+    .kpi .v { font-size: 20px; font-weight: 750; margin-top: 2px; font-variant-numeric: tabular-nums; }
+    .out-area { min-height: 180px; }
+    .list { max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; margin-top: 10px; }
+    .list-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-bottom: 1px solid #eef2f6; font-size: 12px; }
+    .list-row:last-child { border-bottom: 0; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; word-break: break-all; }
+    @media (max-width: 920px) {
+      .layout { grid-template-columns: 1fr; }
+      .row2, .row3, .kpis { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <h1>
+        CloudMail OTP 接码网关
+        <span class="pill" id="topBadge">加载中…</span>
+      </h1>
+      <div class="actions">
+        <a class="btn" href="/">← 返回主控制台</a>
+      </div>
+    </div>
+
+    <div class="layout">
+      <!-- 左侧：独立安全配置 -->
+      <section class="card">
+        <h2>网关安全配置</h2>
+        <p class="sub">所有配置写入本地 <code>.env</code>；<code>SIGNING_SECRET</code> 仅在后端参与 HMAC 签名，永不回显到浏览器。</p>
+
+        <label class="field">
+          网关根地址（OTP_GATEWAY_BASE_URL）
+          <input type="text" id="cfgBaseUrl" placeholder="https://cloudmail-otp-gateway.xxx.workers.dev">
+        </label>
+
+        <label class="field">
+          签名主密钥（SIGNING_SECRET，只写不回显）
+          <input type="password" id="cfgSecret" autocomplete="new-password" placeholder="粘贴与 CF Worker 一致的 SIGNING_SECRET；留空保持不变">
+          <span class="hint" id="cfgSecretHint">正在检查密钥状态…</span>
+        </label>
+
+        <div class="row2">
+          <label class="field">
+            默认链接有效期
+            <select id="cfgDefaultTtlPreset">
+              <option value="1800">30 分钟</option>
+              <option value="7200">2 小时</option>
+              <option value="86400">24 小时（1 天）</option>
+              <option value="604800" selected>7 天</option>
+              <option value="2592000">30 天</option>
+              <option value="7776000">90 天</option>
+              <option value="custom">自定义秒数…</option>
+            </select>
+          </label>
+          <label class="field" id="cfgDefaultCustomWrap" hidden>
+            自定义默认有效期（秒）
+            <input type="number" id="cfgDefaultCustomSec" min="60" max="315360000" value="604800">
+          </label>
+          <label class="field">
+            最大允许有效期（天，0=不限）
+            <input type="number" id="cfgMaxDays" min="0" max="3650" value="90">
+          </label>
+        </div>
+
+        <div class="row2">
+          <label class="field">
+            默认链接类型
+            <select id="cfgDefaultEndpoint">
+              <option value="view">网页接码页（/view）</option>
+              <option value="code">API 取码接口（/code）</option>
+              <option value="both">两者都生成</option>
+            </select>
+          </label>
+          <label class="field">
+            连通探测代理（可选）
+            <input type="text" id="cfgProxy" placeholder="留空回退 GENERIC_API_PROXY">
+          </label>
+        </div>
+
+        <label class="check">
+          <input type="checkbox" id="cfgRequireExp" checked>
+          强制每条签名链接必须带过期时间（禁止永久链接）
+        </label>
+        <label class="check">
+          <input type="checkbox" id="cfgAllowIcloud" checked>
+          允许为 iCloud 转发邮箱（@icloud.com / @me.com / @mac.com）签发链接
+        </label>
+
+        <label class="field">
+          允许的直收邮箱域名（每行一个；留空自动继承 CLOUDMAIL_DOMAINS）
+          <textarea id="cfgAllowedDomains" placeholder="example.com&#10;mail.example.org"></textarea>
+        </label>
+
+        <label class="field">
+          额外拉黑邮箱 / 通配符（每行一个；自动屏蔽管理员邮箱与 icloud-*@*）
+          <textarea id="cfgBlockedEmails" placeholder="admin@example.com"></textarea>
+        </label>
+
+        <div class="actions">
+          <button type="button" class="btn btn--primary" id="btnSaveCfg">保存配置</button>
+          <button type="button" class="btn" id="btnTestHealth">测试连通 (/health)</button>
+        </div>
+        <div id="cfgMsg" class="notice" hidden></div>
+      </section>
+
+      <!-- 右侧：按归档/筛选范围批量生成 -->
+      <section class="card">
+        <h2>按范围一键生成取码链接</h2>
+        <p class="sub">仅对 SQLite <code>accounts</code> 中符合网关白名单的托管邮箱签发，非托管邮箱（如外购 Outlook）与黑名单邮箱自动跳过。</p>
+
+        <div class="row3">
+          <label class="field">
+            归档范围
+            <select id="genArchived">
+              <option value="0">未归档账号</option>
+              <option value="only">已归档账号</option>
+              <option value="all">全部账号（含已归档）</option>
+            </select>
+          </label>
+          <label class="field">
+            邮箱后缀筛选（可选）
+            <input type="text" id="genSuffix" placeholder="如 example.com 或 icloud.com">
+          </label>
+          <label class="field">
+            关键词搜索（可选）
+            <input type="text" id="genQuery" placeholder="邮箱/备注模糊搜索">
+          </label>
+        </div>
+
+        <div class="row3">
+          <label class="field">
+            套餐筛选
+            <select id="genPlan">
+              <option value="">全部套餐</option>
+              <option value="free">free</option>
+              <option value="plus">plus</option>
+              <option value="team">team</option>
+              <option value="pro">pro</option>
+            </select>
+          </label>
+          <label class="field">
+            2FA 状态
+            <select id="genTotp">
+              <option value="">全部</option>
+              <option value="enabled">已开 2FA</option>
+              <option value="disabled">未开 2FA</option>
+            </select>
+          </label>
+          <label class="field">
+            提链状态
+            <select id="genExtractLink">
+              <option value="">全部</option>
+              <option value="success">提链成功</option>
+              <option value="failed">提链失败</option>
+              <option value="none">未提链</option>
+            </select>
+          </label>
+          <label class="field">
+            创建起始日期（可选）
+            <input type="date" id="genDateFrom">
+          </label>
+          <label class="field">
+            创建截止日期（可选）
+            <input type="date" id="genDateTo">
+          </label>
+        </div>
+
+        <div class="row3">
+          <label class="field">
+            链接有效期
+            <select id="genTtlPreset">
+              <option value="1800">30 分钟</option>
+              <option value="7200">2 小时</option>
+              <option value="86400">24 小时（1 天）</option>
+              <option value="604800" selected>7 天</option>
+              <option value="2592000">30 天</option>
+              <option value="7776000">90 天</option>
+              <option value="custom">自定义天数…</option>
+              <option value="0" id="genTtlPermOption" hidden>永久（不设 exp）</option>
+            </select>
+          </label>
+          <label class="field" id="genCustomDaysWrap" hidden>
+            自定义天数（天）
+            <input type="number" id="genCustomDays" min="1" max="3650" value="14">
+          </label>
+          <label class="field">
+            链接类型
+            <select id="genEndpoint">
+              <option value="view">网页接码页（/view）</option>
+              <option value="code">API 取码接口（/code）</option>
+              <option value="both">同时生成 /view 与 /code</option>
+            </select>
+          </label>
+          <label class="field">
+            导出格式
+            <select id="genFormat">
+              <option value="email_url">邮箱----取码链接</option>
+              <option value="delivery">完整交付（含密码与2FA，优先网页链接）</option>
+              <option value="login_with_otp">邮箱---密码---2FA---取码链接</option>
+              <option value="url_only">仅链接</option>
+            </select>
+          </label>
+        </div>
+
+        <label class="check">
+          <input type="checkbox" id="genSkipDeactivated" checked>
+          自动跳过已废账号（deactivated）
+        </label>
+
+        <div class="actions">
+          <button type="button" class="btn" id="btnPreview">刷新预览</button>
+          <button type="button" class="btn btn--primary" id="btnGenerate">一键生成取码链接</button>
+          <button type="button" class="btn btn--good" id="btnCopyOut" disabled>复制全部</button>
+          <button type="button" class="btn" id="btnDownloadOut" disabled>下载 TXT</button>
+        </div>
+
+        <div class="kpis">
+          <div class="kpi"><div class="k">范围内总数</div><div class="v" id="kTotal">-</div></div>
+          <div class="kpi"><div class="k">可签发</div><div class="v" style="color:var(--good);" id="kEligible">-</div></div>
+          <div class="kpi"><div class="k">直收邮箱</div><div class="v" id="kDirect">-</div></div>
+          <div class="kpi"><div class="k">iCloud 转发</div><div class="v" id="kIcloud">-</div></div>
+          <div class="kpi"><div class="k">自动跳过</div><div class="v" style="color:var(--warn);" id="kSkipped">-</div></div>
+        </div>
+        <div id="genMsg" class="notice" hidden></div>
+
+        <div id="outWrap" hidden style="margin-top:12px;">
+          <textarea id="outText" class="out-area" readonly></textarea>
+          <div id="outList" class="list" hidden></div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      async function apiReq(url, opts) {
+        const resp = await fetch(url, opts);
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || data.ok === false) {
+          throw new Error(data.error || ('HTTP ' + resp.status));
+        }
+        return data;
+      }
+      function esc(s) {
+        return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+      }
+      function showBox(id, text, kind) {
+        const el = document.getElementById(id);
+        el.hidden = !text;
+        el.className = 'notice' + (kind ? ' notice--' + kind : '');
+        el.textContent = text || '';
+      }
+      async function copyTextSafe(text) {
+        if (!text) return;
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+            return;
+          }
+        } catch {}
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      function syncTtlSelect(selectId, customWrapId, customInputId, seconds, customIsDays) {
+        const sel = document.getElementById(selectId);
+        const valStr = String(seconds || 604800);
+        if (Array.from(sel.options).some(o => o.value === valStr)) {
+          sel.value = valStr;
+          document.getElementById(customWrapId).hidden = true;
+        } else {
+          sel.value = 'custom';
+          document.getElementById(customWrapId).hidden = false;
+          document.getElementById(customInputId).value = customIsDays
+            ? String(Math.max(1, Math.round((Number(seconds) || 604800) / 86400)))
+            : String(Math.max(60, Math.floor(Number(seconds) || 604800)));
+        }
+      }
+
+      let currentStatus = null;
+      let loadedMaxTtlSeconds = 7776000;
+      let loadedMaxDaysText = '90';
+      let previewSeq = 0;
+
+      function clearOutput() {
+        document.getElementById('outWrap').hidden = true;
+        document.getElementById('outText').value = '';
+        document.getElementById('outList').hidden = true;
+        document.getElementById('outList').innerHTML = '';
+        document.getElementById('btnCopyOut').disabled = true;
+        document.getElementById('btnDownloadOut').disabled = true;
+      }
+
+      async function loadStatus() {
+        const st = await apiReq('/api/otp-gateway/status');
+        currentStatus = st;
+        const badge = document.getElementById('topBadge');
+        badge.textContent = st.configured ? '已配置就绪' : '待配置';
+        badge.className = 'pill ' + (st.configured ? 'pill--good' : 'pill--warn');
+
+        document.getElementById('cfgBaseUrl').value = st.base_url || '';
+        document.getElementById('cfgSecretHint').textContent = st.has_secret
+          ? `✅ 密钥已安全保存在 .env（长度 ${st.secret_length} 位，永不回显）；留空保存将保留原密钥`
+          : '⚠️ 尚未配置签名密钥，请填入与 Cloudflare Worker Secrets 一致的 SIGNING_SECRET';
+        syncTtlSelect('cfgDefaultTtlPreset', 'cfgDefaultCustomWrap', 'cfgDefaultCustomSec', st.default_ttl_seconds || 604800, false);
+        syncTtlSelect('genTtlPreset', 'genCustomDaysWrap', 'genCustomDays', st.default_ttl_seconds || 604800, true);
+        document.getElementById('genTtlPermOption').hidden = !!st.require_exp;
+        loadedMaxTtlSeconds = Number(st.max_ttl_seconds || 0);
+        loadedMaxDaysText = String(loadedMaxTtlSeconds > 0 ? Math.max(1, Math.round(loadedMaxTtlSeconds / 86400)) : 0);
+        document.getElementById('cfgMaxDays').value = loadedMaxDaysText;
+        document.getElementById('cfgDefaultEndpoint').value = st.default_endpoint || 'view';
+        document.getElementById('cfgProxy').value = st.explicit_proxy_url || '';
+        document.getElementById('cfgRequireExp').checked = !!st.require_exp;
+        document.getElementById('cfgAllowIcloud').checked = !!st.allow_icloud;
+        document.getElementById('cfgAllowedDomains').value = (st.allowed_direct_domains_explicit || []).join('\n');
+        document.getElementById('cfgBlockedEmails').value = (st.blocked_emails || []).join('\n');
+        document.getElementById('genEndpoint').value = st.default_endpoint || 'view';
+        return st;
+      }
+
+      function buildFilterPayload() {
+        const filters = {};
+        const q = document.getElementById('genQuery').value.trim();
+        const emailSuffix = document.getElementById('genSuffix').value.trim();
+        const plan = document.getElementById('genPlan').value;
+        const totp = document.getElementById('genTotp').value;
+        const extractLink = document.getElementById('genExtractLink').value;
+        const dateFrom = document.getElementById('genDateFrom').value;
+        const dateTo = document.getElementById('genDateTo').value;
+        if (q) filters.q = q;
+        if (emailSuffix) filters.email_suffix = emailSuffix;
+        if (plan) filters.plan = plan;
+        if (totp) filters.totp_status = totp;
+        if (extractLink) filters.extract_link_status = extractLink;
+        if (dateFrom) filters.date_from = dateFrom;
+        if (dateTo) filters.date_to = dateTo;
+        const hasFilters = Object.keys(filters).length > 0;
+        return {
+          scope: hasFilters ? 'filtered' : 'all',
+          archived: document.getElementById('genArchived').value,
+          filters: hasFilters ? filters : undefined,
+          skip_deactivated: document.getElementById('genSkipDeactivated').checked,
+        };
+      }
+
+      function readGenTtlSeconds() {
+        const val = document.getElementById('genTtlPreset').value;
+        if (val === 'custom') {
+          const raw = String(document.getElementById('genCustomDays').value ?? '').trim();
+          if (!raw) throw new Error('请输入自定义天数');
+          const days = Number(raw);
+          if (!Number.isFinite(days) || days <= 0) throw new Error('自定义天数必须大于 0');
+          return Math.floor(days * 86400);
+        }
+        return Number(val);
+      }
+
+      async function doPreview() {
+        const seq = ++previewSeq;
+        const btnGen = document.getElementById('btnGenerate');
+        btnGen.disabled = true;
+        try {
+          const res = await apiReq('/api/otp-gateway/preview', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(buildFilterPayload()),
+          });
+          if (seq !== previewSeq) return;
+          document.getElementById('kTotal').textContent = String(res.total_count ?? 0);
+          document.getElementById('kEligible').textContent = String(res.eligible_count ?? 0);
+          document.getElementById('kDirect').textContent = String(res.direct_count ?? 0);
+          document.getElementById('kIcloud').textContent = String(res.icloud_count ?? 0);
+          document.getElementById('kSkipped').textContent = String(res.skipped_count ?? 0);
+          const reasons = Object.entries(res.skipped_reasons || {});
+          const notices = [];
+          if (res.truncated) {
+            notices.push(`⚠️ 匹配账号超过单次上限（${res.max_batch_accounts || 10000} 条），仅统计并签发最新 ${res.max_batch_accounts || 10000} 条`);
+          }
+          if (reasons.length) {
+            notices.push('自动跳过原因：' + reasons.map(([k, v]) => `${k}（${v}）`).join('；'));
+          }
+          if (notices.length) {
+            showBox('genMsg', notices.join(' ｜ '), 'warn');
+          } else {
+            showBox('genMsg', '', '');
+          }
+          btnGen.disabled = !(currentStatus?.configured && Number(res.eligible_count || 0) > 0);
+        } catch (err) {
+          if (seq !== previewSeq) return;
+          showBox('genMsg', '预览失败：' + err.message, 'err');
+        }
+      }
+
+      document.getElementById('btnSaveCfg').addEventListener('click', async () => {
+        const btn = document.getElementById('btnSaveCfg');
+        btn.disabled = true;
+        try {
+          const ttlPreset = document.getElementById('cfgDefaultTtlPreset').value;
+          let defaultTtlSeconds;
+          if (ttlPreset === 'custom') {
+            const rawSec = String(document.getElementById('cfgDefaultCustomSec').value ?? '').trim();
+            const parsedSec = Number(rawSec);
+            if (!rawSec || !Number.isFinite(parsedSec) || parsedSec < 60) {
+              throw new Error('自定义默认有效期必须是不少于 60 的整数秒');
+            }
+            defaultTtlSeconds = Math.floor(parsedSec);
+          } else {
+            defaultTtlSeconds = Number(ttlPreset);
+          }
+          const rawMaxDays = String(document.getElementById('cfgMaxDays').value ?? '').trim();
+          let maxTtlSeconds = loadedMaxTtlSeconds;
+          // 仅当用户确实修改了天数输入框时才重新按天换算，避免静默覆盖主配置页保存的子天级上限（如 2 小时）
+          if (rawMaxDays !== loadedMaxDaysText) {
+            const maxDays = Number(rawMaxDays);
+            if (rawMaxDays === '' || !Number.isFinite(maxDays) || maxDays < 0) {
+              throw new Error('最大允许有效期必须是大于等于 0 的数字（0 表示不限）');
+            }
+            maxTtlSeconds = Math.floor(maxDays * 86400);
+          }
+          const body = {
+            base_url: document.getElementById('cfgBaseUrl').value.trim(),
+            default_ttl_seconds: defaultTtlSeconds,
+            max_ttl_seconds: maxTtlSeconds,
+            default_endpoint: document.getElementById('cfgDefaultEndpoint').value,
+            proxy_url: document.getElementById('cfgProxy').value.trim(),
+            require_exp: document.getElementById('cfgRequireExp').checked,
+            allow_icloud: document.getElementById('cfgAllowIcloud').checked,
+            allowed_domains: document.getElementById('cfgAllowedDomains').value,
+            blocked_emails: document.getElementById('cfgBlockedEmails').value,
+          };
+          const secret = document.getElementById('cfgSecret').value.trim();
+          if (secret) body.signing_secret = secret;
+          await apiReq('/api/otp-gateway/config', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          document.getElementById('cfgSecret').value = '';
+          showBox('cfgMsg', '✅ 配置已保存到 .env 并即时生效', 'good');
+          await loadStatus();
+          await doPreview();
+        } catch (err) {
+          showBox('cfgMsg', '❌ 保存失败：' + err.message, 'err');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      document.getElementById('btnTestHealth').addEventListener('click', async () => {
+        const btn = document.getElementById('btnTestHealth');
+        btn.disabled = true;
+        showBox('cfgMsg', '正在请求 /health…', '');
+        try {
+          const baseVal = document.getElementById('cfgBaseUrl').value.trim();
+          const proxyVal = document.getElementById('cfgProxy').value.trim();
+          const payload = {};
+          if (baseVal) payload.base_url = baseVal;
+          if (proxyVal) payload.proxy_url = proxyVal;
+          const res = await apiReq('/api/otp-gateway/health', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          showBox('cfgMsg', `✅ 网关连通正常：${res.url}（延迟 ${res.latency_ms}ms${res.used_proxy ? '，经代理' : '，直连'}）`, 'good');
+        } catch (err) {
+          showBox('cfgMsg', '❌ 连通失败：' + err.message, 'err');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      document.getElementById('cfgDefaultTtlPreset').addEventListener('change', (e) => {
+        document.getElementById('cfgDefaultCustomWrap').hidden = e.target.value !== 'custom';
+      });
+      document.getElementById('genTtlPreset').addEventListener('change', (e) => {
+        document.getElementById('genCustomDaysWrap').hidden = e.target.value !== 'custom';
+        clearOutput();
+      });
+      ['genEndpoint', 'genFormat', 'genCustomDays'].forEach(id => {
+        document.getElementById(id).addEventListener('change', clearOutput);
+      });
+      ['genArchived', 'genPlan', 'genTotp', 'genExtractLink', 'genDateFrom', 'genDateTo', 'genSkipDeactivated'].forEach(id => {
+        document.getElementById(id).addEventListener('change', () => { clearOutput(); doPreview(); });
+      });
+      ['genSuffix', 'genQuery'].forEach(id => {
+        document.getElementById(id).addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') { e.preventDefault(); doPreview(); }
+        });
+      });
+      document.getElementById('btnPreview').addEventListener('click', doPreview);
+
+      document.getElementById('btnGenerate').addEventListener('click', async () => {
+        const btn = document.getElementById('btnGenerate');
+        btn.disabled = true;
+        try {
+          const res = await apiReq('/api/otp-gateway/generate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              ...buildFilterPayload(),
+              ttl_seconds: readGenTtlSeconds(),
+              endpoint: document.getElementById('genEndpoint').value,
+              export_format: document.getElementById('genFormat').value,
+            }),
+          });
+          document.getElementById('outWrap').hidden = false;
+          document.getElementById('outText').value = res.text || '';
+          document.getElementById('btnCopyOut').disabled = !(res.text || '');
+          document.getElementById('btnDownloadOut').disabled = !(res.text || '');
+          showBox(
+            'genMsg',
+            `✅ 已生成 ${res.generated_count} 条链接` + (res.expires_at ? `（有效至 ${res.expires_at}）` : '') + (res.skipped_count ? `，跳过 ${res.skipped_count} 个账号` : ''),
+            'good'
+          );
+          const list = document.getElementById('outList');
+          if ((res.items || []).length && res.items.length <= 200) {
+            list.hidden = false;
+            list.innerHTML = res.items.map(item => {
+              const primary = item.view_url || item.code_url;
+              return `<div class="list-row">
+                <span class="mono">${esc(item.email)}</span>
+                <div class="actions">
+                  <button type="button" class="btn btn--sm" data-copy-url="${esc(primary)}">复制</button>
+                  ${item.view_url ? `<a class="btn btn--sm" href="${esc(item.view_url)}" target="_blank" rel="noopener noreferrer">打开</a>` : ''}
+                </div>
+              </div>`;
+            }).join('');
+          } else {
+            list.hidden = true;
+          }
+        } catch (err) {
+          showBox('genMsg', '❌ 生成失败：' + err.message, 'err');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      document.getElementById('btnCopyOut').addEventListener('click', async () => {
+        await copyTextSafe(document.getElementById('outText').value || '');
+        showBox('genMsg', '✅ 已复制到剪贴板', 'good');
+      });
+      document.getElementById('btnDownloadOut').addEventListener('click', () => {
+        const text = document.getElementById('outText').value || '';
+        if (!text) return;
+        const blob = new Blob([text + '\n'], { type: 'text/plain;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `otp-links-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.txt`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      });
+      document.getElementById('outList').addEventListener('click', async (e) => {
+        const btn = e.target.closest('[data-copy-url]');
+        if (!btn) return;
+        await copyTextSafe(btn.dataset.copyUrl || '');
+        showBox('genMsg', '✅ 链接已复制', 'good');
+      });
+
+      loadStatus().then(doPreview).catch(err => showBox('cfgMsg', '加载失败：' + err.message, 'err'));
+    })();
+  </script>
+</body>
+</html>

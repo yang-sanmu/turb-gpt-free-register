@@ -2367,6 +2367,7 @@
           <button type="button" class="jobs-tb-btn jobs-tb-btn--primary" id="btnCheckSelectedPlansV2" disabled title="查询选中账号当前套餐；free 账号会检查 Plus 试用资格">查套餐</button>
           <button type="button" class="jobs-tb-btn jobs-tb-btn--primary" id="btnCheckSelectedQuotasV2" disabled title="通过通用代理池查询选中账号的限额类型。AT 失效时自动查活，刷新后重查一次">查限额</button>
           <button type="button" class="jobs-tb-btn jobs-tb-btn--good" id="btnBatchExtractLinks" onclick="openBatchExtractDialog()" title="一键批量提链，支持选择所有/可Plus试用并实时查看成功链接">一键提链</button>
+          <button type="button" class="jobs-tb-btn jobs-tb-btn--good" id="btnBatchOtpLinks" onclick="openOtpGatewayBatchDialog()" title="按当前筛选范围、归档范围或已勾选账号一键生成限时接码链接">一键取码链接</button>
           <button type="button" class="jobs-tb-btn jobs-tb-btn--good" id="btnExtractSelectedLinksV2" disabled title="给选中的账号批量提链（有 AT 且未废即可提链）">提链</button>
         </div>
         <div class="acc-v2-btn-group">
@@ -3963,6 +3964,7 @@ function _accountsV2MoreMenu(r) {
   const parts = [
     `<button type="button" data-account-copy-secret="copy_line" data-account-id="${esc(r.id)}">复制整行</button>`,
     `<button type="button" data-account-copy-secret="login_credentials" data-account-id="${esc(r.id)}" title="复制邮箱、注册密码和 2FA 密钥">复制登录凭据</button>`,
+    `<button type="button" onclick="openOtpGatewaySingleDialog(Number('${esc(r.id)}')); closeAccountsV2MoreMenus(); return false;" title="为该账号生成限时签名取码链接（/view 与 /code）">取码链接</button>`,
     `<button type="button" data-account-note="${esc(r.id)}" title="设置/清空该账号备注">备注</button>`,
     `<button type="button" data-account-change-email="${esc(r.id)}" title="从指定邮箱来源领取新邮箱并换绑">换绑邮箱</button>`,
     `<button type="button" data-account-change-email-log="${esc(r.id)}" title="查看最近一次邮箱换绑日志">换绑日志</button>`,
@@ -7190,6 +7192,7 @@ function emailConfigSectionForKey(key) {
   if (key.startsWith('GPTMAIL_')) return ['GPTMail', 'GPTMail 临时邮箱 API 配置'];
   if (key.startsWith('MAIL_NEST_')) return ['MailNest', 'MailNest / 迈巢临时邮箱 API 配置'];
   if (key.startsWith('CLOUDMAIL_')) return ['CloudMail', 'CloudMail 域名随机邮箱、Token 和收信 API 配置'];
+  if (key.startsWith('OTP_GATEWAY_')) return ['OTP 接码网关', 'CloudMail OTP Gateway 独立接码服务配置（支持直收与 iCloud 转发，签名密钥后端只写不回显）'];
   if (key.startsWith('MAILCODE_')) return ['域名邮箱 MailCode', '官方服务、商品购买与自动取码'];
   if (key.startsWith('REMAIL_')) return ['Remail', 'Remail 开放 API、项目下单和取件配置'];
   if (key.startsWith('XIGUA_')) return ['西瓜', '西瓜邮箱接码 API、项目方案和取件配置'];
@@ -7417,6 +7420,7 @@ function setRegistrationDriverValue(value) {
   if (sectionMount) renderRegistrationEpSelect(sectionMount, 'configRegistrationSelectV2');
   bindRoxyWorkspaceToolsV2();
   bindCloudMailToolsV2();
+  if (typeof bindOtpGatewayConfigToolsV2 === 'function') bindOtpGatewayConfigToolsV2();
 }
 function renderRegistrationEpSelect(mount, wrapId) {
   if (!mount) return;
@@ -7656,6 +7660,8 @@ function renderSectionedConfigSectionV2(name, fields, sectionForKey, preferred, 
   let extra = '';
   if (name === '邮箱 / OTP' && active === 'CloudMail') {
     extra = renderCloudMailTokenToolsV2();
+  } else if (name === '邮箱 / OTP' && active === 'OTP 接码网关' && typeof renderOtpGatewayConfigToolsV2 === 'function') {
+    extra = renderOtpGatewayConfigToolsV2();
   }
   return `
     <section class="config-section-v2" id="${esc(slug)}" data-config-section="${esc(name)}">
@@ -7908,6 +7914,7 @@ function renderConfigLayoutV2() {
   if (sectionMount) renderRegistrationEpSelect(sectionMount, 'configRegistrationSelectV2');
   bindRoxyWorkspaceToolsV2();
   bindCloudMailToolsV2();
+  if (typeof bindOtpGatewayConfigToolsV2 === 'function') bindOtpGatewayConfigToolsV2();
 }
 function scrollToConfigSection(slug) {
   const el = document.getElementById(slug);
@@ -8138,5 +8145,6 @@ setInterval(() => { if (!$('#tab-accounts').classList.contains('hidden')) pollAc
 {% include 'promo_details.html' %}
 {% include 'account_inspections.html' %}
 {% include 'extract_link_batch.html' %}
+{% include 'otp_gateway_dialog.html' %}
 </body>
 </html>

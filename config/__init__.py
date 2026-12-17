@@ -218,6 +218,7 @@ _RELOADABLE_SUBMODULES = (
     "config.extract_link",
     "config.link_providers",
     "config.icloud",
+    "config.otp_gateway",
     "config.sub2api",
     "config.humanize",
 )

@@ -1,0 +1,760 @@
+<style>
+  .og-dialog {
+    width: min(980px, calc(100vw - 36px)); max-width: none; max-height: 90vh; max-height: 90dvh;
+    margin: auto; padding: 0; border: 1px solid var(--line, #d9e2ec); border-radius: 16px;
+    background: var(--surface, #fff); color: var(--text, #172033);
+    box-shadow: 0 24px 80px rgba(15, 23, 42, .22); font: inherit;
+  }
+  .og-dialog--single { width: min(640px, calc(100vw - 32px)); }
+  .og-dialog::backdrop { background: rgba(15, 23, 42, .42); backdrop-filter: blur(3px); }
+  .og-dialog[open] { display: flex; flex-direction: column; }
+  .og-header { display: flex; align-items: center; gap: 12px; padding: 16px 22px; border-bottom: 1px solid var(--line, #d9e2ec); flex-shrink: 0; }
+  .og-heading { flex: 1; min-width: 0; }
+  .og-heading h3 { margin: 0; font-size: 17px; font-weight: 750; line-height: 1.4; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .og-heading p { margin: 3px 0 0; font-size: 12px; color: var(--muted, #667085); line-height: 1.5; }
+  .og-body { padding: 18px 22px; overflow: auto; min-height: 0; flex: 1; }
+  .og-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 22px; border-top: 1px solid var(--line, #d9e2ec); background: var(--soft, #f7f9fc); font-size: 12px; color: var(--muted, #667085); flex-shrink: 0; flex-wrap: wrap; }
+  .og-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .og-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 0 12px; border: 1px solid var(--line, #d9e2ec); border-radius: 8px; background: var(--surface, #fff); color: var(--text, #172033); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; text-decoration: none; }
+  .og-btn:hover:not(:disabled) { background: var(--soft, #f7f9fc); border-color: #aebed0; }
+  .og-btn:disabled { opacity: .55; cursor: not-allowed; }
+  .og-btn--primary { background: var(--blue, #2563eb); border-color: var(--blue, #2563eb); color: #fff; }
+  .og-btn--primary:hover:not(:disabled) { background: #1d4ed8; border-color: #1d4ed8; }
+  .og-btn--good { background: #16a34a; border-color: #16a34a; color: #fff; }
+  .og-btn--good:hover:not(:disabled) { background: #15803d; border-color: #15803d; }
+  .og-btn--sm { min-height: 28px; padding: 0 9px; font-size: 12px; border-radius: 6px; }
+  .og-close { width: 34px; padding: 0; color: var(--muted, #667085); font-size: 20px; font-weight: 400; }
+  .og-notice { padding: 10px 14px; border: 1px solid #dbeafe; border-radius: 10px; background: #f4f8ff; color: #334155; font-size: 12px; line-height: 1.6; margin-bottom: 14px; }
+  .og-notice--warn { border-color: #fed7aa; background: #fff7ed; color: #9a3412; }
+  .og-notice--err { border-color: #fecdd3; background: #fff1f2; color: #9f1239; }
+  .og-notice--good { border-color: #bbf7d0; background: #f0fdf4; color: #166534; }
+  .og-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 14px; margin-bottom: 14px; }
+  .og-grid--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .og-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 600; color: var(--text, #172033); }
+  .og-input, .og-select, .og-textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--line, #d9e2ec); border-radius: 8px; background: var(--surface, #fff); color: var(--text, #172033); font: inherit; font-size: 13px; box-sizing: border-box; }
+  .og-textarea { min-height: 150px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.5; resize: vertical; }
+  .og-kpi-row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-bottom: 14px; }
+  .og-kpi { padding: 9px 11px; border: 1px solid var(--line, #d9e2ec); border-radius: 10px; background: var(--soft, #f7f9fc); }
+  .og-kpi-label { font-size: 11px; color: var(--muted, #667085); }
+  .og-kpi-val { font-size: 19px; font-weight: 750; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .og-kpi--good .og-kpi-val { color: #15803d; }
+  .og-kpi--warn .og-kpi-val { color: #b45309; }
+  .og-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #eef2ff; color: #3730a3; }
+  .og-pill--good { background: #edf9f0; color: #15803d; }
+  .og-pill--warn { background: #fff7ed; color: #b45309; }
+  .og-list { max-height: 220px; overflow: auto; border: 1px solid var(--line, #d9e2ec); border-radius: 10px; margin-top: 10px; }
+  .og-list-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--line, #eef2f6); font-size: 12px; }
+  .og-list-row:last-child { border-bottom: 0; }
+  .og-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; word-break: break-all; }
+  .og-url-box { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line, #d9e2ec); border-radius: 8px; background: var(--soft, #f7f9fc); margin-top: 6px; }
+  .og-url-box input { flex: 1; border: 0; background: transparent; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: var(--text, #172033); min-width: 0; outline: none; }
+  .og-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; cursor: pointer; }
+  @media (max-width: 720px) {
+    .og-grid, .og-grid--3, .og-kpi-row { grid-template-columns: 1fr; }
+  }
+</style>
+
+<!-- 批量按筛选/归档范围一键生成取码链接弹窗 -->
+<dialog id="otpGatewayBatchDialog" class="og-dialog" aria-labelledby="ogBatchTitle">
+  <div class="og-header">
+    <div class="og-heading">
+      <h3 id="ogBatchTitle">
+        一键生成取码链接
+        <span class="og-pill" id="ogBatchConfigBadge">检查中…</span>
+      </h3>
+      <p>后端使用本地 HMAC 密钥签发单邮箱限时链接（密钥绝不下发到前端），自动跳过非托管邮箱与管理员黑名单。</p>
+    </div>
+    <a class="og-btn og-btn--sm" href="/otp-gateway" target="_blank" rel="noopener noreferrer">独立配置 / 工具页 ↗</a>
+    <button type="button" class="og-btn og-close" onclick="document.getElementById('otpGatewayBatchDialog').close()" aria-label="关闭">×</button>
+  </div>
+  <div class="og-body">
+    <div id="ogBatchBanner" class="og-notice" hidden></div>
+
+    <div class="og-grid og-grid--3">
+      <label class="og-field">
+        账号范围
+        <select id="ogBatchScope" class="og-select">
+          <option value="filtered">当前筛选范围（含全部过滤条件）</option>
+          <option value="all">当前归档范围全部账号</option>
+          <option value="selected">仅当前已勾选账号</option>
+        </select>
+      </label>
+      <label class="og-field">
+        归档范围
+        <select id="ogBatchArchived" class="og-select">
+          <option value="0">未归档账号</option>
+          <option value="only">已归档账号</option>
+          <option value="all">全部账号（含已归档）</option>
+        </select>
+      </label>
+      <label class="og-field">
+        链接类型
+        <select id="ogBatchEndpoint" class="og-select">
+          <option value="view">网页接码页（/view）</option>
+          <option value="code">API 取码接口（/code）</option>
+          <option value="both">同时生成 /view 与 /code</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="og-grid og-grid--3">
+      <label class="og-field">
+        链接有效期
+        <select id="ogBatchTtlPreset" class="og-select">
+          <option value="1800">30 分钟（临时登录推荐）</option>
+          <option value="7200">2 小时</option>
+          <option value="86400">24 小时（1 天）</option>
+          <option value="604800" selected>7 天（默认）</option>
+          <option value="2592000">30 天</option>
+          <option value="7776000">90 天</option>
+          <option value="custom">自定义天数…</option>
+          <option value="0" id="ogBatchTtlPermOption" hidden>永久（不设 exp）</option>
+        </select>
+      </label>
+      <label class="og-field" id="ogBatchCustomDaysWrap" hidden>
+        自定义天数（天）
+        <input id="ogBatchCustomDays" class="og-input" type="number" min="1" max="3650" value="14">
+      </label>
+      <label class="og-field">
+        导出文本格式
+        <select id="ogBatchFormat" class="og-select">
+          <option value="email_url">邮箱----取码链接（兼容 generic_api）</option>
+          <option value="delivery">完整交付（含密码和2FA，优先网页链接）</option>
+          <option value="login_with_otp">邮箱---密码---2FA密钥---取码链接</option>
+          <option value="url_only">仅链接（每行一个 URL）</option>
+        </select>
+      </label>
+    </div>
+
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;flex-wrap:wrap;">
+      <label class="og-check">
+        <input type="checkbox" id="ogBatchSkipDeactivated" checked>
+        自动跳过已废账号（live_check_status = deactivated）
+      </label>
+      <span id="ogBatchFilterSummary" style="font-size:12px;color:var(--muted,#667085);"></span>
+    </div>
+
+    <div class="og-kpi-row">
+      <div class="og-kpi"><div class="og-kpi-label">范围内总数</div><div class="og-kpi-val" id="ogKpiTotal">-</div></div>
+      <div class="og-kpi og-kpi--good"><div class="og-kpi-label">可签发总数</div><div class="og-kpi-val" id="ogKpiEligible">-</div></div>
+      <div class="og-kpi"><div class="og-kpi-label">直收域名</div><div class="og-kpi-val" id="ogKpiDirect">-</div></div>
+      <div class="og-kpi"><div class="og-kpi-label">iCloud 转发</div><div class="og-kpi-val" id="ogKpiIcloud">-</div></div>
+      <div class="og-kpi og-kpi--warn"><div class="og-kpi-label">自动跳过</div><div class="og-kpi-val" id="ogKpiSkipped">-</div></div>
+    </div>
+    <div id="ogSkippedDetail" class="og-notice og-notice--warn" hidden></div>
+
+    <div id="ogBatchResultWrap" hidden>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+        <strong style="font-size:13px;" id="ogResultHeading">生成结果</strong>
+        <div class="og-actions">
+          <button type="button" class="og-btn og-btn--sm og-btn--good" id="ogBtnCopyAll">复制全部</button>
+          <button type="button" class="og-btn og-btn--sm" id="ogBtnDownloadTxt">下载 TXT</button>
+        </div>
+      </div>
+      <textarea id="ogBatchOutput" class="og-textarea" readonly></textarea>
+      <div id="ogBatchItemsList" class="og-list" hidden></div>
+    </div>
+  </div>
+  <div class="og-footer">
+    <span id="ogBatchFooterHint">预览完成后点击「生成取码链接」</span>
+    <div class="og-actions">
+      <button type="button" class="og-btn" id="ogBtnRefreshPreview">刷新预览</button>
+      <button type="button" class="og-btn og-btn--primary" id="ogBtnGenerateBatch" disabled>一键生成取码链接</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- 单账号快速生成取码链接弹窗 -->
+<dialog id="otpGatewaySingleDialog" class="og-dialog og-dialog--single" aria-labelledby="ogSingleTitle">
+  <div class="og-header">
+    <div class="og-heading">
+      <h3 id="ogSingleTitle">单账号取码链接 <span class="og-pill" id="ogSingleMode">-</span></h3>
+      <p id="ogSingleEmail" class="og-mono">-</p>
+    </div>
+    <button type="button" class="og-btn og-close" onclick="document.getElementById('otpGatewaySingleDialog').close()" aria-label="关闭">×</button>
+  </div>
+  <div class="og-body">
+    <div id="ogSingleBanner" class="og-notice" hidden></div>
+    <div class="og-grid">
+      <label class="og-field">
+        链接有效期
+        <select id="ogSingleTtlPreset" class="og-select">
+          <option value="1800">30 分钟</option>
+          <option value="7200">2 小时</option>
+          <option value="86400">24 小时</option>
+          <option value="604800" selected>7 天（默认）</option>
+          <option value="2592000">30 天</option>
+          <option value="7776000">90 天</option>
+          <option value="custom">自定义天数…</option>
+          <option value="0" id="ogSingleTtlPermOption" hidden>永久（不设 exp）</option>
+        </select>
+      </label>
+      <label class="og-field" id="ogSingleCustomDaysWrap" hidden>
+        自定义天数（天）
+        <input id="ogSingleCustomDays" class="og-input" type="number" min="1" max="3650" value="14">
+      </label>
+    </div>
+
+    <div id="ogSingleResultBox" hidden>
+      <div class="og-field">
+        网页接码链接（/view，打开可一键等新码）
+        <div class="og-url-box">
+          <input id="ogSingleViewUrl" type="text" readonly>
+          <button type="button" class="og-btn og-btn--sm og-btn--good" id="ogSingleCopyView">复制</button>
+          <a class="og-btn og-btn--sm" id="ogSingleOpenView" href="#" target="_blank" rel="noopener noreferrer">打开</a>
+        </div>
+      </div>
+      <div class="og-field" style="margin-top:10px;">
+        API 取码链接（/code，兼容 generic_api 轮询）
+        <div class="og-url-box">
+          <input id="ogSingleCodeUrl" type="text" readonly>
+          <button type="button" class="og-btn og-btn--sm" id="ogSingleCopyCode">复制</button>
+        </div>
+      </div>
+      <div class="og-actions" style="margin-top:12px;">
+        <button type="button" class="og-btn og-btn--sm" id="ogSingleCopyPair">复制 邮箱----API链接</button>
+        <button type="button" class="og-btn og-btn--sm" id="ogSingleCopyDelivery">复制完整交付行</button>
+      </div>
+      <div id="ogSingleExpInfo" style="margin-top:10px;font-size:12px;color:var(--muted,#667085);"></div>
+    </div>
+  </div>
+  <div class="og-footer">
+    <a href="/otp-gateway" target="_blank" rel="noopener noreferrer" style="color:var(--blue,#2563eb);text-decoration:none;">打开独立网关配置页 ↗</a>
+    <div class="og-actions">
+      <button type="button" class="og-btn og-btn--primary" id="ogSingleRegenBtn">重新生成</button>
+    </div>
+  </div>
+</dialog>
+
+<script>
+(() => {
+  let ogStatus = null;
+  let ogActiveFilters = {};
+  let ogSelectedIds = [];
+  let ogLastBatchResult = null;
+  let ogSingleAccountId = null;
+  let ogSingleLastData = null;
+  let ogPreviewSeq = 0;
+  let ogSingleSeq = 0;
+
+  function _esc(s) {
+    return typeof esc === 'function' ? esc(s) : String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+  function _toast(msg) {
+    if (typeof showToast === 'function') showToast(msg);
+  }
+  async function _copy(text, msg) {
+    if (!text) return;
+    if (typeof copyText === 'function') {
+      await copyText(text);
+      if (msg) _toast(msg);
+      return;
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        throw new Error('clipboard unavailable');
+      }
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      // 顶层 <dialog open> 打开时 document.body 为 inert，必须挂载到当前打开的 dialog 内才能复制
+      const host = document.querySelector('dialog[open]') || document.body;
+      host.appendChild(ta);
+      ta.focus();
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    if (msg) _toast(msg);
+  }
+  function formatTtlLabel(seconds) {
+    const s = Number(seconds) || 0;
+    if (s <= 0) return '不限';
+    if (s < 3600) return `${Math.max(1, Math.round(s / 60))} 分钟`;
+    if (s < 86400) return `${+(s / 3600).toFixed(1)} 小时`;
+    return `${+(s / 86400).toFixed(1)} 天`;
+  }
+
+  function collectActiveAccountsFilters() {
+    const val = id => document.getElementById(id)?.value || '';
+    const flt = {
+      q: typeof getAccountsQuery === 'function' ? getAccountsQuery() : val('qAccounts'),
+      plan: typeof getAccountsPlanFilter === 'function' ? getAccountsPlanFilter() : '',
+      codex_status: typeof getAccountsCodexFilter === 'function' ? getAccountsCodexFilter() : '',
+      totp_status: typeof getAccountsTotpFilter === 'function' ? getAccountsTotpFilter() : '',
+      date_from: val('dateFromAccountsV2'),
+      date_to: val('dateToAccountsV2'),
+    };
+    if (typeof getAccountsPaidDateFilter === 'function') {
+      const paid = getAccountsPaidDateFilter() || {};
+      if (paid.paid_from) flt.paid_from = paid.paid_from;
+      if (paid.paid_to) flt.paid_to = paid.paid_to;
+    }
+    if (typeof getAccountsEmailSuffixFilter === 'function') {
+      const suffix = getAccountsEmailSuffixFilter();
+      if (suffix) flt.email_suffix = suffix;
+    }
+    if (typeof getAccountsExtractLinkFilter === 'function') {
+      const ext = getAccountsExtractLinkFilter();
+      if (ext) flt.extract_link_status = ext;
+    }
+    const clean = {};
+    for (const [k, v] of Object.entries(flt)) {
+      if (String(v || '').trim()) clean[k] = String(v).trim();
+    }
+    return clean;
+  }
+
+  function describeFilters(flt) {
+    const labels = {
+      q: '搜索', plan: '套餐', codex_status: 'Codex', totp_status: '2FA',
+      date_from: '创建起', date_to: '创建止', paid_from: '支付起', paid_to: '支付止',
+      email_suffix: '后缀', extract_link_status: '提链',
+    };
+    const parts = Object.entries(flt || {}).map(([k, v]) => `${labels[k] || k}=${v}`);
+    return parts.length ? `当前筛选：${parts.join(' · ')}` : '当前筛选：无附加条件（等同归档范围内全部）';
+  }
+
+  function readTtlSeconds(presetElId, customInputId) {
+    const preset = document.getElementById(presetElId)?.value ?? '604800';
+    if (preset === 'custom') {
+      const raw = String(document.getElementById(customInputId)?.value ?? '').trim();
+      if (!raw) throw new Error('请输入自定义天数');
+      const days = Number(raw);
+      if (!Number.isFinite(days) || days <= 0) throw new Error('自定义天数必须大于 0');
+      return Math.floor(days * 86400);
+    }
+    return Number(preset);
+  }
+
+  function setDefaultTtlSelect(selectId, customWrapId, customInputId, defaultSec) {
+    const sel = document.getElementById(selectId);
+    if (!sel) return;
+    const str = String(defaultSec || 604800);
+    const hasExact = Array.from(sel.options).some(opt => opt.value === str);
+    if (hasExact) {
+      sel.value = str;
+      document.getElementById(customWrapId).hidden = true;
+    } else {
+      sel.value = 'custom';
+      document.getElementById(customWrapId).hidden = false;
+      const days = Math.max(1, Math.round((Number(defaultSec) || 604800) / 86400));
+      document.getElementById(customInputId).value = String(days);
+    }
+  }
+
+  async function loadOtpGatewayStatus() {
+    ogStatus = await api('/api/otp-gateway/status');
+    const badge = document.getElementById('ogBatchConfigBadge');
+    const banner = document.getElementById('ogBatchBanner');
+    const permOpt = document.getElementById('ogBatchTtlPermOption');
+    if (permOpt) permOpt.hidden = !!ogStatus.require_exp;
+    const singlePermOpt = document.getElementById('ogSingleTtlPermOption');
+    if (singlePermOpt) singlePermOpt.hidden = !!ogStatus.require_exp;
+
+    if (badge) {
+      badge.textContent = ogStatus.configured ? '网关已就绪' : '未完成配置';
+      badge.className = 'og-pill ' + (ogStatus.configured ? 'og-pill--good' : 'og-pill--warn');
+    }
+    if (banner) {
+      if (!ogStatus.configured) {
+        banner.hidden = false;
+        banner.className = 'og-notice og-notice--warn';
+        banner.innerHTML = '尚未完成接码网关配置（缺少网关地址或签名密钥）。请先打开 <a href="/otp-gateway" target="_blank" rel="noopener noreferrer">独立接码网关配置页 ↗</a> 或前往「配置 → 邮箱 / OTP → OTP 接码网关」填写。';
+      } else {
+        banner.hidden = false;
+        banner.className = 'og-notice';
+        const maxDesc = ogStatus.max_ttl_seconds > 0 ? `最大有效期 ${formatTtlLabel(ogStatus.max_ttl_seconds)}` : '有效期上限不限';
+        const domainsDesc = (ogStatus.allowed_direct_domains || []).join(', ') || '仅 iCloud';
+        banner.textContent = `当前网关：${ogStatus.base_url} ｜ 允许直收域名：${domainsDesc} ｜ iCloud：${ogStatus.allow_icloud ? '开启' : '关闭'} ｜ ${maxDesc}`;
+      }
+    }
+    return ogStatus;
+  }
+
+  function buildScopePayload() {
+    const scope = document.getElementById('ogBatchScope').value;
+    const archived = document.getElementById('ogBatchArchived').value;
+    const skipDeactivated = !!document.getElementById('ogBatchSkipDeactivated').checked;
+    const payload = { scope, archived, skip_deactivated: skipDeactivated };
+    if (scope === 'selected') payload.account_ids = ogSelectedIds;
+    if (scope === 'filtered') payload.filters = ogActiveFilters;
+    return payload;
+  }
+
+  function clearBatchResult() {
+    ogLastBatchResult = null;
+    const wrap = document.getElementById('ogBatchResultWrap');
+    if (wrap) wrap.hidden = true;
+    const out = document.getElementById('ogBatchOutput');
+    if (out) out.value = '';
+    const listEl = document.getElementById('ogBatchItemsList');
+    if (listEl) { listEl.hidden = true; listEl.innerHTML = ''; }
+  }
+
+  async function refreshOtpBatchPreview() {
+    const seq = ++ogPreviewSeq;
+    const btnGen = document.getElementById('ogBtnGenerateBatch');
+    const footer = document.getElementById('ogBatchFooterHint');
+    const skippedBox = document.getElementById('ogSkippedDetail');
+    const scope = document.getElementById('ogBatchScope').value;
+
+    document.getElementById('ogBatchArchived').disabled = scope === 'selected';
+    document.getElementById('ogBatchFilterSummary').textContent =
+      scope === 'filtered' ? describeFilters(ogActiveFilters)
+      : scope === 'selected' ? `已勾选 ${ogSelectedIds.length} 个账号`
+      : '范围：按所选归档状态包含全部账号（忽略搜索/筛选条件）';
+
+    if (scope === 'selected' && ogSelectedIds.length === 0) {
+      ['ogKpiTotal', 'ogKpiEligible', 'ogKpiDirect', 'ogKpiIcloud', 'ogKpiSkipped'].forEach(id => {
+        document.getElementById(id).textContent = '0';
+      });
+      skippedBox.hidden = true;
+      btnGen.disabled = true;
+      footer.textContent = '请先在账号列表勾选账号，或切换为「当前筛选范围」/「当前归档范围全部」';
+      return;
+    }
+
+    footer.textContent = '正在统计范围内可签发账号…';
+    btnGen.disabled = true;
+    try {
+      const res = await api('/api/otp-gateway/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildScopePayload()),
+      });
+      if (seq !== ogPreviewSeq) return;
+      document.getElementById('ogKpiTotal').textContent = String(res.total_count ?? 0);
+      document.getElementById('ogKpiEligible').textContent = String(res.eligible_count ?? 0);
+      document.getElementById('ogKpiDirect').textContent = String(res.direct_count ?? 0);
+      document.getElementById('ogKpiIcloud').textContent = String(res.icloud_count ?? 0);
+      document.getElementById('ogKpiSkipped').textContent = String(res.skipped_count ?? 0);
+
+      const reasons = Object.entries(res.skipped_reasons || {});
+      const notices = [];
+      if (res.truncated) {
+        notices.push(`⚠️ 匹配账号超过单次上限（${res.max_batch_accounts || 10000} 条），仅统计并签发最新 ${res.max_batch_accounts || 10000} 条，建议按日期或后缀分批导出`);
+      }
+      if (reasons.length) {
+        notices.push('自动跳过原因：' + reasons.map(([k, v]) => `${k}（${v} 个）`).join('；'));
+      }
+      if (notices.length) {
+        skippedBox.hidden = false;
+        skippedBox.textContent = notices.join(' ｜ ');
+      } else {
+        skippedBox.hidden = true;
+      }
+
+      const canGen = !!(ogStatus?.configured && Number(res.eligible_count || 0) > 0);
+      btnGen.disabled = !canGen;
+      footer.textContent = canGen
+        ? `可签发 ${res.eligible_count} 个账号，点击右侧按钮立即生成`
+        : (!ogStatus?.configured ? '请先完成网关地址与签名密钥配置' : '当前范围内没有符合条件的可签发账号');
+    } catch (err) {
+      if (seq !== ogPreviewSeq) return;
+      footer.textContent = '预览失败：' + err.message;
+    }
+  }
+
+  async function runOtpBatchGenerate() {
+    const btn = document.getElementById('ogBtnGenerateBatch');
+    const oldText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '生成中…';
+    try {
+      const ttlSeconds = readTtlSeconds('ogBatchTtlPreset', 'ogBatchCustomDays');
+      const endpoint = document.getElementById('ogBatchEndpoint').value;
+      const exportFormat = document.getElementById('ogBatchFormat').value;
+      const res = await api('/api/otp-gateway/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...buildScopePayload(),
+          ttl_seconds: ttlSeconds,
+          endpoint,
+          export_format: exportFormat,
+        }),
+      });
+      ogLastBatchResult = res;
+      document.getElementById('ogBatchResultWrap').hidden = false;
+      document.getElementById('ogResultHeading').textContent =
+        `已生成 ${res.generated_count} 个账号` + (res.expires_at ? `（有效至 ${res.expires_at}）` : '（永久）');
+      document.getElementById('ogBatchOutput').value = res.text || '';
+
+      const listEl = document.getElementById('ogBatchItemsList');
+      const items = res.items || [];
+      if (items.length > 0 && items.length <= 200) {
+        listEl.hidden = false;
+        listEl.innerHTML = items.map(item => {
+          const viewBtn = item.view_url
+            ? `<a class="og-btn og-btn--sm" href="${_esc(item.view_url)}" target="_blank" rel="noopener noreferrer">打开网页</a>`
+            : '';
+          const copyUrl = item.view_url || item.code_url;
+          return `<div class="og-list-row">
+            <div style="min-width:0;flex:1;">
+              <div class="og-mono" style="font-weight:600;">${_esc(item.email)}</div>
+              <div style="font-size:11px;color:var(--muted,#667085);">${item.mode === 'icloud' ? 'iCloud 转发' : 'CloudMail 直收'}</div>
+            </div>
+            <div class="og-actions">
+              <button type="button" class="og-btn og-btn--sm" data-og-copy="${_esc(copyUrl)}">复制链接</button>
+              ${viewBtn}
+            </div>
+          </div>`;
+        }).join('');
+      } else {
+        listEl.hidden = true;
+        listEl.innerHTML = '';
+      }
+      _toast(`已生成 ${res.generated_count} 条取码链接`);
+    } catch (err) {
+      _toast('生成失败: ' + err.message);
+    } finally {
+      btn.textContent = oldText;
+      btn.disabled = false;
+    }
+  }
+
+  window.openOtpGatewayBatchDialog = async function openOtpGatewayBatchDialog() {
+    ogSelectedIds = typeof ACCOUNT_SELECTED === 'undefined'
+      ? []
+      : Array.from(ACCOUNT_SELECTED).map(Number).filter(n => Number.isInteger(n) && n > 0);
+    ogActiveFilters = collectActiveAccountsFilters();
+    ogLastBatchResult = null;
+    document.getElementById('ogBatchResultWrap').hidden = true;
+
+    const currentArchived = (typeof SHOW_ARCHIVED_ACCOUNTS !== 'undefined' && SHOW_ARCHIVED_ACCOUNTS) ? 'only' : '0';
+    document.getElementById('ogBatchArchived').value = currentArchived;
+    document.getElementById('ogBatchScope').value =
+      ogSelectedIds.length > 0 ? 'selected'
+      : Object.keys(ogActiveFilters).length > 0 ? 'filtered'
+      : 'all';
+
+    document.getElementById('otpGatewayBatchDialog').showModal();
+    clearBatchResult();
+    try {
+      await loadOtpGatewayStatus();
+      if (ogStatus) {
+        setDefaultTtlSelect('ogBatchTtlPreset', 'ogBatchCustomDaysWrap', 'ogBatchCustomDays', ogStatus.default_ttl_seconds);
+        document.getElementById('ogBatchEndpoint').value = ogStatus.default_endpoint || 'view';
+      }
+    } catch (err) {
+      ogStatus = null;
+      const badge = document.getElementById('ogBatchConfigBadge');
+      const banner = document.getElementById('ogBatchBanner');
+      if (badge) { badge.textContent = '加载失败'; badge.className = 'og-pill og-pill--warn'; }
+      if (banner) { banner.hidden = false; banner.className = 'og-notice og-notice--err'; banner.textContent = '读取网关状态失败：' + err.message; }
+    }
+    await refreshOtpBatchPreview();
+  };
+
+  async function fetchSingleOtpLink() {
+    if (!ogSingleAccountId) return;
+    const seq = ++ogSingleSeq;
+    const targetId = ogSingleAccountId;
+    const banner = document.getElementById('ogSingleBanner');
+    const resultBox = document.getElementById('ogSingleResultBox');
+    const btn = document.getElementById('ogSingleRegenBtn');
+    btn.disabled = true;
+    banner.hidden = true;
+    try {
+      const ttlSeconds = readTtlSeconds('ogSingleTtlPreset', 'ogSingleCustomDays');
+      const res = await api(`/api/accounts/${encodeURIComponent(targetId)}/otp-link`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ttl_seconds: ttlSeconds, endpoint: 'both' }),
+      });
+      if (seq !== ogSingleSeq || targetId !== ogSingleAccountId) return;
+      ogSingleLastData = res;
+      document.getElementById('ogSingleEmail').textContent = res.email || '-';
+      document.getElementById('ogSingleMode').textContent = res.mode === 'icloud' ? 'iCloud 转发' : 'CloudMail 直收';
+      document.getElementById('ogSingleViewUrl').value = res.view_url || '';
+      document.getElementById('ogSingleCodeUrl').value = res.code_url || '';
+      document.getElementById('ogSingleOpenView').href = res.view_url || '#';
+      document.getElementById('ogSingleExpInfo').textContent = res.expires_at
+        ? `有效期至：${res.expires_at}（到期自动失效）`
+        : '当前链接无过期时间（永久有效）';
+      resultBox.hidden = false;
+    } catch (err) {
+      if (seq !== ogSingleSeq || targetId !== ogSingleAccountId) return;
+      resultBox.hidden = true;
+      banner.hidden = false;
+      banner.className = 'og-notice og-notice--err';
+      banner.textContent = err.message;
+    } finally {
+      if (seq === ogSingleSeq) btn.disabled = false;
+    }
+  }
+
+  window.openOtpGatewaySingleDialog = async function openOtpGatewaySingleDialog(accId) {
+    ogSingleAccountId = Number(accId);
+    ogSingleLastData = null;
+    document.getElementById('ogSingleResultBox').hidden = true;
+    document.getElementById('ogSingleBanner').hidden = true;
+    const acc = (typeof ACCOUNTS !== 'undefined' ? ACCOUNTS : []).find(x => Number(x.id) === ogSingleAccountId);
+    document.getElementById('ogSingleEmail').textContent = acc?.email || `账号 #${ogSingleAccountId}`;
+    document.getElementById('ogSingleMode').textContent = '签发中…';
+    document.getElementById('otpGatewaySingleDialog').showModal();
+    try {
+      await loadOtpGatewayStatus();
+      if (ogStatus) {
+        setDefaultTtlSelect('ogSingleTtlPreset', 'ogSingleCustomDaysWrap', 'ogSingleCustomDays', ogStatus.default_ttl_seconds);
+      }
+    } catch {}
+    await fetchSingleOtpLink();
+  };
+
+  // 供「配置 → 邮箱 / OTP → OTP 接码网关」子页签调用的只写密钥设置与连通测试面板
+  window.renderOtpGatewayConfigToolsV2 = function renderOtpGatewayConfigToolsV2() {
+    return `
+      <div class="roxy-workspace-box" style="margin-top:18px;">
+        <div>
+          <b>SIGNING_SECRET（后端只写不回显）& 连通性测试</b>
+          <div class="hint">签名主密钥只保存在本地 .env 且绝不通过 API 回显到前端。粘贴后请点击下方「写入签名密钥」（底部「保存」按钮不会提交此输入框）。</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;">
+          <input type="password" id="ogCfgSecretInputV2" autocomplete="new-password" placeholder="粘贴 SIGNING_SECRET（至少 16 位；已配置则留空）" style="flex:1;min-width:240px;">
+          <button class="btn primary" type="button" id="btnSaveOtpGatewaySecretV2">写入签名密钥</button>
+          <button class="btn" type="button" id="btnTestOtpGatewayHealthV2">测试网关连通</button>
+          <a class="btn" href="/otp-gateway" target="_blank" rel="noopener noreferrer">独立管理页 ↗</a>
+        </div>
+        <div id="ogCfgStatusV2" class="muted" style="font-size:12px;margin-top:6px;">正在读取密钥状态…</div>
+      </div>
+    `;
+  };
+
+  window.bindOtpGatewayConfigToolsV2 = function bindOtpGatewayConfigToolsV2() {
+    const statusEl = document.getElementById('ogCfgStatusV2');
+    const saveSecretBtn = document.getElementById('btnSaveOtpGatewaySecretV2');
+    const testBtn = document.getElementById('btnTestOtpGatewayHealthV2');
+    if (statusEl && !statusEl.dataset.loaded) {
+      statusEl.dataset.loaded = '1';
+      api('/api/otp-gateway/status').then(st => {
+        statusEl.textContent = st.has_secret
+          ? `✅ 签名密钥已安全保存在 .env（长度 ${st.secret_length} 位，永不回显）`
+          : '⚠️ 尚未写入 SIGNING_SECRET，请粘贴与 Cloudflare Worker 一致的密钥并点击「写入签名密钥」';
+      }).catch(err => {
+        statusEl.textContent = '状态读取失败：' + err.message;
+      });
+    }
+    const secretInput = document.getElementById('ogCfgSecretInputV2');
+    if (secretInput && !secretInput.dataset.bound) {
+      secretInput.dataset.bound = '1';
+      secretInput.addEventListener('input', () => {
+        const hasVal = !!secretInput.value.trim();
+        secretInput.style.borderColor = hasVal ? '#f59e0b' : '';
+        if (hasVal && statusEl) {
+          statusEl.textContent = '⚠️ 检测到已输入新密钥，请点击右侧「写入签名密钥」保存（点底部「保存」不会提交此框）';
+        }
+      });
+    }
+    if (saveSecretBtn && !saveSecretBtn.dataset.bound) {
+      saveSecretBtn.dataset.bound = '1';
+      saveSecretBtn.addEventListener('click', async () => {
+        const input = document.getElementById('ogCfgSecretInputV2');
+        const secret = (input?.value || '').trim();
+        if (!secret) { _toast('请先粘贴 SIGNING_SECRET'); return; }
+        saveSecretBtn.disabled = true;
+        try {
+          const r = await api('/api/otp-gateway/config', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ signing_secret: secret }),
+          });
+          input.value = '';
+          input.style.borderColor = '';
+          if (statusEl) statusEl.textContent = `✅ 签名密钥已安全写入 .env（长度 ${r.status.secret_length} 位，永不回显）`;
+          _toast('OTP 接码网关签名密钥已保存');
+        } catch (err) {
+          if (statusEl) statusEl.textContent = '保存密钥失败：' + err.message;
+          _toast('保存密钥失败: ' + err.message);
+        } finally {
+          saveSecretBtn.disabled = false;
+        }
+      });
+    }
+    if (testBtn && !testBtn.dataset.bound) {
+      testBtn.dataset.bound = '1';
+      testBtn.addEventListener('click', async () => {
+        testBtn.disabled = true;
+        if (statusEl) statusEl.textContent = '正在探测网关 /health…';
+        try {
+          const baseEl = document.querySelector('#configSectionsV2 [data-key="OTP_GATEWAY_BASE_URL"]');
+          const proxyEl = document.querySelector('#configSectionsV2 [data-key="OTP_GATEWAY_PROXY"]');
+          const baseVal = baseEl ? baseEl.value.trim() : '';
+          const proxyVal = proxyEl ? proxyEl.value.trim() : '';
+          const payload = {};
+          if (baseVal) payload.base_url = baseVal;
+          if (proxyVal) payload.proxy_url = proxyVal;
+          const r = await api('/api/otp-gateway/health', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          if (statusEl) statusEl.textContent = `✅ 网关连通正常：${r.url}（${r.latency_ms}ms${r.used_proxy ? '，经代理' : '，直连'}）`;
+          _toast('接码网关连通正常');
+        } catch (err) {
+          if (statusEl) statusEl.textContent = '❌ 连通失败：' + err.message;
+        } finally {
+          testBtn.disabled = false;
+        }
+      });
+    }
+  };
+
+  // 事件绑定
+  ['ogBatchScope', 'ogBatchArchived', 'ogBatchSkipDeactivated'].forEach(id => {
+    document.getElementById(id)?.addEventListener('change', () => {
+      clearBatchResult();
+      refreshOtpBatchPreview();
+    });
+  });
+  ['ogBatchEndpoint', 'ogBatchFormat', 'ogBatchCustomDays'].forEach(id => {
+    document.getElementById(id)?.addEventListener('change', clearBatchResult);
+  });
+  document.getElementById('ogBatchTtlPreset')?.addEventListener('change', (e) => {
+    document.getElementById('ogBatchCustomDaysWrap').hidden = e.target.value !== 'custom';
+    clearBatchResult();
+  });
+  document.getElementById('ogSingleTtlPreset')?.addEventListener('change', (e) => {
+    const isCustom = e.target.value === 'custom';
+    document.getElementById('ogSingleCustomDaysWrap').hidden = !isCustom;
+    if (!isCustom) fetchSingleOtpLink();
+  });
+  document.getElementById('ogBtnRefreshPreview')?.addEventListener('click', refreshOtpBatchPreview);
+  document.getElementById('ogBtnGenerateBatch')?.addEventListener('click', runOtpBatchGenerate);
+  document.getElementById('ogBtnCopyAll')?.addEventListener('click', () => {
+    _copy(document.getElementById('ogBatchOutput').value, '已复制全部取码链接');
+  });
+  document.getElementById('ogBtnDownloadTxt')?.addEventListener('click', () => {
+    const text = document.getElementById('ogBatchOutput').value || '';
+    if (!text) return;
+    const blob = new Blob([text + '\n'], { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `otp-links-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.txt`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  });
+  document.getElementById('ogBatchItemsList')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-og-copy]');
+    if (btn) _copy(btn.dataset.ogCopy, '链接已复制');
+  });
+  document.getElementById('ogSingleRegenBtn')?.addEventListener('click', fetchSingleOtpLink);
+  document.getElementById('ogSingleCopyView')?.addEventListener('click', () => {
+    _copy(document.getElementById('ogSingleViewUrl').value, '网页接码链接已复制');
+  });
+  document.getElementById('ogSingleCopyCode')?.addEventListener('click', () => {
+    _copy(document.getElementById('ogSingleCodeUrl').value, 'API 取码链接已复制');
+  });
+  document.getElementById('ogSingleCopyPair')?.addEventListener('click', () => {
+    _copy(ogSingleLastData?.email_code_pair || ogSingleLastData?.email_view_pair || '', '已复制邮箱与取码链接');
+  });
+  document.getElementById('ogSingleCopyDelivery')?.addEventListener('click', () => {
+    _copy(ogSingleLastData?.delivery_line || '', '完整交付行已复制');
+  });
+})();
+</script>

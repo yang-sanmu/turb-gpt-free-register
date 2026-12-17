@@ -1220,6 +1220,8 @@ def create_app(auth_code: str | None = None) -> Flask:
     register_quota_check_routes(app)
     from webui.password_setup_routes import register_routes as register_password_setup_routes
     register_password_setup_routes(app)
+    from webui.otp_gateway_routes import register_routes as register_otp_gateway_routes
+    register_otp_gateway_routes(app)
 
     @app.post("/api/accounts/codex-agent")
     def api_account_codex_agent():

@@ -535,6 +535,48 @@ EDITABLE_FIELDS = [
         "key": "CLOUDMAIL_RANDOM_LOCAL_LENGTH", "file": "email.py", "type": "int", "group": "邮箱 / OTP",
         "label": "CloudMail随机名前缀长度", "help": "生成邮箱 local-part 的长度，建议 10-16",
     },
+    # ---- OTP 接码网关（SIGNING_SECRET 走独立只写接口，绝不通过 /api/config 回显）----
+    {
+        "key": "OTP_GATEWAY_BASE_URL", "file": "otp_gateway.py", "type": "str", "group": "邮箱 / OTP",
+        "label": "接码网关地址", "help": "CloudMail OTP Gateway 地址，例如 https://cloudmail-otp-gateway.xxx.workers.dev 或 https://otp.example.com",
+    },
+    {
+        "key": "OTP_GATEWAY_DEFAULT_TTL_SECONDS", "file": "otp_gateway.py", "type": "int", "group": "邮箱 / OTP",
+        "label": "默认链接有效期(秒)", "help": "默认 604800（7天）；常用：1800=30分钟，7200=2小时，86400=1天，604800=7天，2592000=30天",
+    },
+    {
+        "key": "OTP_GATEWAY_MAX_TTL_SECONDS", "file": "otp_gateway.py", "type": "int", "group": "邮箱 / OTP",
+        "label": "最大允许有效期(秒)", "help": "默认 7776000（90天，需不超过网关 MAX_LINK_TTL_SECONDS）；0 表示不限",
+    },
+    {
+        "key": "OTP_GATEWAY_REQUIRE_EXP", "file": "otp_gateway.py", "type": "bool", "group": "邮箱 / OTP",
+        "label": "强制签名链接带过期时间", "help": "开启后禁止生成永久无过期链接，降低链接外传滥用风险",
+    },
+    {
+        "key": "OTP_GATEWAY_DEFAULT_ENDPOINT", "file": "otp_gateway.py", "type": "str", "group": "邮箱 / OTP",
+        "label": "默认链接类型", "help": "一键生成时默认输出网页接码页（/view）、API 接口（/code）或两者都生成",
+        "choices": [
+            {"value": "view", "label": "网页接码页（/view）"},
+            {"value": "code", "label": "API 取码接口（/code）"},
+            {"value": "both", "label": "同时生成 /view 与 /code"},
+        ],
+    },
+    {
+        "key": "OTP_GATEWAY_ALLOW_ICLOUD", "file": "otp_gateway.py", "type": "bool", "group": "邮箱 / OTP",
+        "label": "允许 iCloud 转发签发", "help": "开启后支持为 @icloud.com / @me.com / @mac.com 转发邮箱签发防串码接码链接",
+    },
+    {
+        "key": "OTP_GATEWAY_ALLOWED_DOMAINS", "file": "otp_gateway.py", "type": "list_str_multiline", "group": "邮箱 / OTP",
+        "label": "允许的直收域名白名单", "help": "每行一个域名；留空时自动继承 CloudMail 域名列表，自动跳过非托管邮箱",
+    },
+    {
+        "key": "OTP_GATEWAY_BLOCKED_EMAILS", "file": "otp_gateway.py", "type": "list_str_multiline", "group": "邮箱 / OTP",
+        "label": "禁止签发黑名单", "help": "支持 * 通配符；后端会自动屏蔽 CloudMail 管理员邮箱与 icloud-*@* 转发母箱",
+    },
+    {
+        "key": "OTP_GATEWAY_PROXY", "file": "otp_gateway.py", "type": "str", "group": "邮箱 / OTP",
+        "label": "网关健康探测代理", "help": "测试 /health 连通性使用的代理（如 http://127.0.0.1:7897）；留空回退 GENERIC_API_PROXY",
+    },
     {
         "key": "MAILCODE_API_KEY", "file": "email.py", "type": "str", "group": "邮箱 / OTP",
         "label": "MailCode API Key", "help": "在官网 API 密钥页面创建；需要购买和读取权限，密钥保存在 .env；服务地址固定使用官网",
