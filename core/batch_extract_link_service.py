@@ -396,7 +396,7 @@ def _validate_request(
 
     clean_filters: dict[str, str] | None = None
     if scope == "filtered":
-        allowed = {"q", "plan", "codex_status", "totp_status", "otp_link_status", "date_from", "date_to", "email_suffix", "extract_link_status"}
+        allowed = {"q", "plan", "codex_status", "totp_status", "otp_link_status", "sold_status", "listed_status", "date_from", "date_to", "email_suffix", "extract_link_status"}
         if not isinstance(filters, dict) or set(filters) - allowed or any(
             not isinstance(v, str) or len(v) > 500 for v in filters.values()
         ):
@@ -504,6 +504,16 @@ def _selection_where(
             o_clauses, o_values = otp_gateway_ext.otp_link_filter_sql(flt.get("otp_link_status"))
             where.extend(o_clauses)
             params.extend(o_values)
+        if flt.get("sold_status", "").strip() or flt.get("listed_status", "").strip():
+            from core import account_sale_status_ext
+            if flt.get("sold_status", "").strip():
+                sd_clauses, sd_values = account_sale_status_ext.sold_filter_sql(flt.get("sold_status"))
+                where.extend(sd_clauses)
+                params.extend(sd_values)
+            if flt.get("listed_status", "").strip():
+                ls_clauses, ls_values = account_sale_status_ext.listed_filter_sql(flt.get("listed_status"))
+                where.extend(ls_clauses)
+                params.extend(ls_values)
         if flt.get("q", "").strip():
             where.append("lower(payload) LIKE ?")
             params.append("%" + flt["q"].strip().lower() + "%")

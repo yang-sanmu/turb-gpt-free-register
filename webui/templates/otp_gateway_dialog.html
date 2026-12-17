@@ -353,6 +353,14 @@
       const otpSt = getAccountsOtpLinkFilter();
       if (otpSt) flt.otp_link_status = otpSt;
     }
+    if (typeof getAccountsSoldFilter === 'function') {
+      const soldSt = getAccountsSoldFilter();
+      if (soldSt && soldSt !== 'all') flt.sold_status = soldSt;
+    }
+    if (typeof getAccountsListedFilter === 'function') {
+      const listedSt = getAccountsListedFilter();
+      if (listedSt && listedSt !== 'all') flt.listed_status = listedSt;
+    }
     const clean = {};
     for (const [k, v] of Object.entries(flt)) {
       if (String(v || '').trim()) clean[k] = String(v).trim();
@@ -363,11 +371,16 @@
   function describeFilters(flt) {
     const labels = {
       q: '搜索', plan: '套餐', codex_status: 'Codex', totp_status: '2FA',
-      otp_link_status: '取码链接',
+      otp_link_status: '取码链接', sold_status: '售出', listed_status: '上架',
       date_from: '创建起', date_to: '创建止', paid_from: '支付起', paid_to: '支付止',
       email_suffix: '后缀', extract_link_status: '提链',
     };
-    const formatVal = (k, v) => (k === 'otp_link_status' ? (v === 'set' ? '已设' : (v === 'unset' ? '未设' : v)) : v);
+    const formatVal = (k, v) => (
+      k === 'otp_link_status' ? (v === 'set' ? '已设' : (v === 'unset' ? '未设' : v))
+      : k === 'sold_status' ? (v === 'sold' ? '已售' : (v === 'unsold' ? '未售' : v))
+      : k === 'listed_status' ? (v === 'listed' ? '已上架' : (v === 'unlisted' ? '未上架' : v))
+      : v
+    );
     const parts = Object.entries(flt || {}).map(([k, v]) => `${labels[k] || k}=${formatVal(k, v)}`);
     return parts.length ? `当前筛选：${parts.join(' · ')}` : '当前筛选：无附加条件（等同归档范围内全部）';
   }

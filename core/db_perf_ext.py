@@ -1053,6 +1053,8 @@ def install_db(db_module) -> None:
         account_quick_filters_ext.install_db(db)
         from core import otp_gateway_ext
         otp_gateway_ext.install_db(db)
+        from core import account_sale_status_ext
+        account_sale_status_ext.install_db(db)
 
         _INSTALLED_DB = True
 
@@ -1148,3 +1150,5 @@ def install_webui(app) -> None:
     account_quick_filters_ext.install_webui(app)
     from core import otp_gateway_ext
     otp_gateway_ext.install_webui(app)
+    from core import account_sale_status_ext
+    account_sale_status_ext.install_webui(app)

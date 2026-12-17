@@ -1,0 +1,1213 @@
+<style>
+  /* 修复 CSS Grid 默认 min-width: auto 导致宽表撑出容器并被 body overflow-x: clip 裁切、无横向滚动条的问题 */
+  main { grid-template-columns: minmax(0, 1fr); }
+  #tab-accounts { min-width: 0; max-width: 100%; grid-template-columns: minmax(0, 1fr); }
+  .accounts-panel-v2 { min-width: 0; max-width: 100%; }
+  .ss-top-xscroll {
+    width: 100%; overflow-x: auto; overflow-y: hidden;
+    border-bottom: 1px solid #ebeef5; background: #f8fafc;
+  }
+  .ss-top-xscroll[hidden] { display: none !important; }
+  .ss-top-xscroll-inner { height: 1px; }
+  .ss-top-xscroll::-webkit-scrollbar,
+  .accounts-table-v2-wrap::-webkit-scrollbar { width: 10px; height: 10px; }
+  .ss-top-xscroll::-webkit-scrollbar-track,
+  .accounts-table-v2-wrap::-webkit-scrollbar-track { background: #f1f5f9; }
+  .ss-top-xscroll::-webkit-scrollbar-thumb,
+  .accounts-table-v2-wrap::-webkit-scrollbar-thumb {
+    background: #94a3b8; border-radius: 999px; border: 2px solid #f1f5f9;
+  }
+  .ss-top-xscroll::-webkit-scrollbar-thumb:hover,
+  .accounts-table-v2-wrap::-webkit-scrollbar-thumb:hover { background: #64748b; }
+  .accounts-table-v2-wrap {
+    width: 100%; max-width: 100%; min-width: 0;
+    overflow-x: auto; overflow-y: auto;
+    max-height: clamp(320px, calc(100vh - 300px), 82vh);
+    max-height: clamp(320px, calc(100dvh - 300px), 82dvh);
+  }
+  /* 紧凑化 15 列总宽（约 1576px）：1920px+ 大屏可一屏看完，窄屏/缩放屏在视口底部直接出现横向滚动条 */
+  .accounts-table-v2 { width: 100%; min-width: 1576px; }
+  .accounts-table-v2 th, .accounts-table-v2 td { padding: 10px 8px; }
+  .accounts-table-v2 thead th:first-child,
+  .accounts-table-v2 tbody td:first-child { padding-left: 12px; padding-right: 6px; }
+  .accounts-table-v2 thead th:last-child,
+  .accounts-table-v2 tbody td:last-child { padding-right: 12px; }
+  .accounts-table-v2 thead th { position: sticky; top: 0; z-index: 3; }
+  .accounts-table-v2 .col-check { width: 40px; }
+  .accounts-table-v2 .col-id { width: 60px; }
+  .accounts-table-v2 .col-email { width: 234px; }
+  .accounts-table-v2 .col-source { width: 80px; }
+  .accounts-table-v2 .col-token { width: 76px; }
+  .accounts-table-v2 .col-password { width: 100px; }
+  .accounts-table-v2 .col-plan { width: 178px; }
+  .accounts-table-v2 .col-note { width: 96px; }
+  .accounts-table-v2 .col-small { width: 142px; white-space: normal; overflow: visible; text-overflow: clip; }
+  .accounts-table-v2 .col-otp-link { width: 78px; white-space: normal; overflow: visible; text-overflow: clip; }
+  .accounts-table-v2 .col-sold { width: 66px; white-space: normal; overflow: visible; text-overflow: clip; }
+  .accounts-table-v2 .col-listed { width: 78px; white-space: normal; overflow: visible; text-overflow: clip; }
+  .accounts-table-v2 .col-status { width: 68px; }
+  .accounts-table-v2 .col-time { width: 148px; }
+  .accounts-table-v2 td.col-time { font-size: 12px; }
+  .accounts-table-v2 .col-actions { width: 132px; }
+  .accounts-table-v2 th.col-actions,
+  .accounts-table-v2 td.col-actions {
+    position: sticky; right: 0; z-index: 2;
+    background: #fff;
+    box-shadow: -6px 0 10px -8px rgba(15, 23, 42, .16), inset 0 -1px 0 #ebeef5;
+  }
+  .accounts-table-v2 thead th.col-actions { z-index: 4; background: #f5f7fa; }
+  .accounts-table-v2 td.col-actions:has(.acc-v2-more.open) { z-index: 5000; }
+  .accounts-table-v2 .acc-v2-actions { gap: 4px; }
+  .accounts-table-v2 .acc-v2-more-btn { padding: 0 6px; }
+  .accounts-table-v2 .pill { padding: 0 8px; }
+  .accounts-table-v2 .ss-cell-pill { cursor: pointer; font: inherit; font-size: 13px; font-weight: 500; }
+  .accounts-table-v2 .ss-cell-pill:hover { filter: brightness(0.95); }
+  .accounts-table-v2 .pill.ss-pill--sold {
+    color: #c2410c; background: #fff7ed; border-color: #fdba74;
+  }
+  .accounts-table-v2 .pill.ss-pill--listed {
+    color: #1d4ed8; background: #eff6ff; border-color: #93c5fd;
+  }
+  .jobs-toolbar-v2 .jobs-tb-btn.ss-tb-btn--sold {
+    color: #c2410c; background: #fff7ed; border-color: #fdba74;
+  }
+  .jobs-toolbar-v2 .jobs-tb-btn.ss-tb-btn--sold:hover:not(:disabled) {
+    color: #9a3412; background: #ffedd5; border-color: #fb923c;
+  }
+  .jobs-toolbar-v2 .jobs-tb-btn.ss-tb-btn--sold:disabled {
+    color: #e6a882; background: #fffaf5; border-color: #fde4cf;
+  }
+  .jobs-toolbar-v2 .jobs-tb-btn.ss-tb-btn--listed {
+    color: #1d4ed8; background: #eff6ff; border-color: #93c5fd;
+  }
+  .jobs-toolbar-v2 .jobs-tb-btn.ss-tb-btn--listed:hover:not(:disabled) {
+    color: #1e40af; background: #dbeafe; border-color: #60a5fa;
+  }
+  .jobs-toolbar-v2 .jobs-tb-btn.ss-tb-btn--listed:disabled {
+    color: #9cbfff; background: #f5f9ff; border-color: #d7e5ff;
+  }
+
+  .ss-dialog {
+    width: min(820px, calc(100vw - 36px)); max-width: none; max-height: 90vh; max-height: 90dvh;
+    margin: auto; padding: 0; border: 1px solid var(--line, #d9e2ec); border-radius: 16px;
+    background: var(--surface, #fff); color: var(--text, #172033);
+    box-shadow: 0 24px 80px rgba(15, 23, 42, .22); font: inherit;
+  }
+  .ss-dialog--confirm { width: min(560px, calc(100vw - 32px)); }
+  .ss-dialog::backdrop { background: rgba(15, 23, 42, .44); backdrop-filter: blur(3px); }
+  .ss-dialog[open] { display: flex; flex-direction: column; }
+  .ss-dialog [hidden] { display: none !important; }
+  .ss-header {
+    display: flex; align-items: flex-start; gap: 12px; padding: 16px 22px;
+    border-bottom: 1px solid var(--line, #d9e2ec); flex-shrink: 0;
+  }
+  .ss-header--sold { border-top: 4px solid #ea580c; }
+  .ss-header--listed { border-top: 4px solid #2563eb; }
+  .ss-heading { flex: 1; min-width: 0; }
+  .ss-heading h3 {
+    margin: 0; font-size: 17px; font-weight: 750; line-height: 1.4;
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .ss-heading p { margin: 4px 0 0; font-size: 12px; color: var(--muted, #667085); line-height: 1.55; }
+  .ss-heading code { padding: 1px 5px; border-radius: 4px; background: #f1f5f9; color: #334155; font-size: 11px; }
+  .ss-body { padding: 16px 22px; overflow: auto; min-height: 0; flex: 1; }
+  .ss-footer {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 12px 22px; border-top: 1px solid var(--line, #d9e2ec);
+    background: var(--soft, #f7f9fc); font-size: 12px; color: var(--muted, #667085);
+    flex-shrink: 0; flex-wrap: wrap;
+  }
+  .ss-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .ss-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    min-height: 34px; padding: 0 13px; border: 1px solid var(--line, #d9e2ec); border-radius: 8px;
+    background: var(--surface, #fff); color: var(--text, #172033); font: inherit; font-size: 13px;
+    font-weight: 600; cursor: pointer; white-space: nowrap;
+  }
+  .ss-btn:hover:not(:disabled) { background: var(--soft, #f7f9fc); border-color: #aebed0; }
+  .ss-btn:disabled { opacity: .55; cursor: not-allowed; }
+  .ss-btn--sm { min-height: 28px; padding: 0 10px; font-size: 12px; border-radius: 6px; }
+  .ss-btn--sold { background: #ea580c; border-color: #ea580c; color: #fff; }
+  .ss-btn--sold:hover:not(:disabled) { background: #c2410c; border-color: #c2410c; }
+  .ss-btn--listed { background: #2563eb; border-color: #2563eb; color: #fff; }
+  .ss-btn--listed:hover:not(:disabled) { background: #1d4ed8; border-color: #1d4ed8; }
+  .ss-btn--neutral { background: #334155; border-color: #334155; color: #fff; }
+  .ss-btn--neutral:hover:not(:disabled) { background: #1e293b; border-color: #1e293b; }
+  .ss-close { width: 34px; padding: 0; color: var(--muted, #667085); font-size: 20px; font-weight: 400; }
+  .ss-badge {
+    display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+    font-size: 11px; font-weight: 600; background: #f1f5f9; color: #475569;
+  }
+  .ss-badge--sold { background: #ffedd5; color: #c2410c; }
+  .ss-badge--listed { background: #dbeafe; color: #1d4ed8; }
+  .ss-badge--muted { background: #f1f5f9; color: #64748b; }
+  .ss-notice {
+    padding: 10px 13px; border: 1px solid #dbeafe; border-radius: 10px;
+    background: #f4f8ff; color: #334155; font-size: 12px; line-height: 1.6; margin-bottom: 12px;
+  }
+  .ss-notice--warn { border-color: #fed7aa; background: #fff7ed; color: #9a3412; }
+  .ss-notice--err { border-color: #fecdd3; background: #fff1f2; color: #9f1239; }
+  .ss-notice--good { border-color: #bbf7d0; background: #f0fdf4; color: #166534; }
+  .ss-textarea {
+    width: 100%; min-height: 168px; max-height: 300px; margin: 0; padding: 10px 12px;
+    border: 1px solid var(--line, #d9e2ec); border-radius: 10px;
+    background: var(--surface, #fff); color: var(--text, #172033);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px; line-height: 1.55; resize: vertical; box-sizing: border-box;
+  }
+  .ss-textarea:focus { outline: none; border-color: #3b82f6; box-shadow: 0 0 0 3px rgba(59, 130, 246, .12); }
+  .ss-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin: 8px 0 12px; flex-wrap: wrap; font-size: 12px; color: var(--muted, #667085);
+  }
+  .ss-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 500; color: var(--text, #172033); }
+  .ss-check input[type="checkbox"] {
+    width: 15px; height: 15px; min-height: 0; margin: 0; padding: 0;
+    border: none; flex-shrink: 0; accent-color: #2563eb; cursor: pointer;
+  }
+  #pasteMarkSoldDialog .ss-check input[type="checkbox"] { accent-color: #ea580c; }
+  .ss-kpi-row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+  .ss-kpi { padding: 9px 11px; border: 1px solid var(--line, #d9e2ec); border-radius: 10px; background: var(--soft, #f7f9fc); }
+  .ss-kpi-label { font-size: 11px; color: var(--muted, #667085); }
+  .ss-kpi-val { font-size: 19px; font-weight: 750; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .ss-kpi--sold .ss-kpi-val { color: #c2410c; }
+  .ss-kpi--listed .ss-kpi-val { color: #1d4ed8; }
+  .ss-kpi--warn .ss-kpi-val { color: #b45309; }
+  .ss-kpi--err .ss-kpi-val { color: #be123c; }
+  .ss-tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+  .ss-tab {
+    padding: 5px 10px; border: 1px solid var(--line, #d9e2ec); border-radius: 999px;
+    background: #fff; color: var(--muted, #667085); font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  .ss-tab.is-active { background: #1e293b; border-color: #1e293b; color: #fff; }
+  .ss-list {
+    max-height: 190px; overflow: auto; border: 1px solid var(--line, #d9e2ec);
+    border-radius: 10px; background: #fff;
+  }
+  .ss-list-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 7px 12px; border-bottom: 1px solid #eef2f6; font-size: 12px;
+  }
+  .ss-list-row:last-child { border-bottom: 0; }
+  .ss-list-empty { padding: 14px 12px; text-align: center; font-size: 12px; color: var(--muted, #667085); }
+  .ss-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; word-break: break-all; }
+  .ss-toast {
+    position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%);
+    padding: 9px 16px; border-radius: 8px; background: #101827; color: #fff;
+    font-size: 13px; box-shadow: 0 14px 30px rgba(15, 23, 42, .28);
+    pointer-events: none; z-index: 20; max-width: calc(100vw - 40px); text-align: center;
+  }
+  @media (max-width: 720px) {
+    .ss-kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+</style>
+
+<!-- 批量 / 单个售出与上架状态变更防误操作确认弹窗 -->
+<dialog id="saleStatusConfirmDialog" class="ss-dialog ss-dialog--confirm" aria-labelledby="ssConfirmTitle">
+  <div class="ss-header" id="ssConfirmHeader">
+    <div class="ss-heading">
+      <h3 id="ssConfirmTitle">
+        <span id="ssConfirmTitleText">确认修改状态</span>
+        <span class="ss-badge" id="ssConfirmBadge">-</span>
+      </h3>
+      <p id="ssConfirmSub">-</p>
+    </div>
+    <button type="button" class="ss-btn ss-close" id="ssConfirmCloseBtn" aria-label="关闭">×</button>
+  </div>
+  <div class="ss-body">
+    <div id="ssConfirmNotice" class="ss-notice ss-notice--warn"></div>
+    <div id="ssConfirmErr" class="ss-notice ss-notice--err" hidden></div>
+    <div style="font-size:12px;font-weight:600;margin-bottom:6px;color:var(--text,#172033);" id="ssConfirmListTitle">账号预览</div>
+    <div class="ss-list" id="ssConfirmList"></div>
+  </div>
+  <div class="ss-footer">
+    <span id="ssConfirmFooterHint">请核对后点击确认，防止误操作</span>
+    <div class="ss-actions">
+      <button type="button" class="ss-btn" id="ssConfirmCancelBtn">取消</button>
+      <button type="button" class="ss-btn" id="ssConfirmSubmitBtn">确认</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- 弹窗 1：粘贴标记已售 -->
+<dialog id="pasteMarkSoldDialog" class="ss-dialog" aria-labelledby="ssSoldTitle">
+  <div class="ss-header ss-header--sold">
+    <div class="ss-heading">
+      <h3 id="ssSoldTitle">
+        粘贴标记已售
+        <span class="ss-badge ss-badge--sold">目标：已售</span>
+      </h3>
+      <p>每行粘贴一个账号，自动识别纯邮箱、<code>账号---密码---2FA</code>、<code>账号---密码---2FA---邮箱取码链接</code>（及 <code>----</code> 导出行），先预览再确认。</p>
+    </div>
+    <button type="button" class="ss-btn ss-close" id="ssSoldCloseBtn" aria-label="关闭">×</button>
+  </div>
+  <div class="ss-body">
+    <textarea
+      id="ssSoldTextarea"
+      class="ss-textarea"
+      spellcheck="false"
+      autocomplete="off"
+      placeholder="每行一个账号，例如：&#10;user1@example.com&#10;user2@example.com---MyPass123---JBSWY3DPEHPK3PXP&#10;user3@example.com---MyPass123---JBSWY3DPEHPK3PXP---https://otp.example.com/view?email=..."
+    ></textarea>
+    <div class="ss-bar">
+      <div class="ss-actions">
+        <label class="ss-check">
+          <input type="checkbox" id="ssSoldIncludeArchived" checked>
+          同时匹配已归档账号
+        </label>
+        <span id="ssSoldLocalHint">已输入 0 行</span>
+      </div>
+      <div class="ss-actions">
+        <button type="button" class="ss-btn ss-btn--sm" id="ssSoldClearBtn">清空</button>
+        <button type="button" class="ss-btn ss-btn--sm" id="ssSoldPreviewBtn">识别预览</button>
+      </div>
+    </div>
+    <div id="ssSoldBanner" class="ss-notice" hidden></div>
+    <div id="ssSoldPreviewWrap" hidden>
+      <div class="ss-kpi-row">
+        <div class="ss-kpi ss-kpi--sold"><div class="ss-kpi-label">将标记为已售</div><div class="ss-kpi-val" id="ssSoldKpiUpdate">0</div></div>
+        <div class="ss-kpi"><div class="ss-kpi-label">已是已售（跳过）</div><div class="ss-kpi-val" id="ssSoldKpiAlready">0</div></div>
+        <div class="ss-kpi ss-kpi--warn"><div class="ss-kpi-label">未找到</div><div class="ss-kpi-val" id="ssSoldKpiNotFound">0</div></div>
+        <div class="ss-kpi ss-kpi--err"><div class="ss-kpi-label">无法识别</div><div class="ss-kpi-val" id="ssSoldKpiInvalid">0</div></div>
+        <div class="ss-kpi"><div class="ss-kpi-label">重复行（已去重）</div><div class="ss-kpi-val" id="ssSoldKpiDup">0</div></div>
+      </div>
+      <div class="ss-bar" style="margin-top:0;margin-bottom:8px;">
+        <div class="ss-tabs" id="ssSoldTabs">
+          <button type="button" class="ss-tab is-active" data-ss-tab="will_update" id="ssSoldTabUpdate">待更新 (0)</button>
+          <button type="button" class="ss-tab" data-ss-tab="not_found" id="ssSoldTabNotFound">未找到 (0)</button>
+          <button type="button" class="ss-tab" data-ss-tab="invalid" id="ssSoldTabInvalid">无法识别 (0)</button>
+          <button type="button" class="ss-tab" data-ss-tab="already" id="ssSoldTabAlready">已是已售 (0)</button>
+          <button type="button" class="ss-tab" data-ss-tab="archived_excluded" id="ssSoldTabArchived" hidden>已归档未勾选 (0)</button>
+        </div>
+        <button type="button" class="ss-btn ss-btn--sm" id="ssSoldCopyNotFoundBtn" hidden>复制未找到邮箱</button>
+      </div>
+      <div class="ss-list" id="ssSoldDetailList"></div>
+    </div>
+  </div>
+  <div class="ss-footer">
+    <span id="ssSoldFooterHint">粘贴账号后将自动识别并预览，不影响上架状态</span>
+    <div class="ss-actions">
+      <button type="button" class="ss-btn" id="ssSoldCancelBtn">关闭</button>
+      <button type="button" class="ss-btn ss-btn--sold" id="ssSoldSubmitBtn" disabled>确认标记为已售</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- 弹窗 2：粘贴标记已上架 -->
+<dialog id="pasteMarkListedDialog" class="ss-dialog" aria-labelledby="ssListedTitle">
+  <div class="ss-header ss-header--listed">
+    <div class="ss-heading">
+      <h3 id="ssListedTitle">
+        粘贴标记已上架
+        <span class="ss-badge ss-badge--listed">目标：已上架</span>
+      </h3>
+      <p>每行粘贴一个账号，自动识别纯邮箱、<code>账号---密码---2FA</code>、<code>账号---密码---2FA---邮箱取码链接</code>（及 <code>----</code> 导出行），先预览再确认。</p>
+    </div>
+    <button type="button" class="ss-btn ss-close" id="ssListedCloseBtn" aria-label="关闭">×</button>
+  </div>
+  <div class="ss-body">
+    <textarea
+      id="ssListedTextarea"
+      class="ss-textarea"
+      spellcheck="false"
+      autocomplete="off"
+      placeholder="每行一个账号，例如：&#10;user1@example.com&#10;user2@example.com---MyPass123---JBSWY3DPEHPK3PXP&#10;user3@example.com---MyPass123---JBSWY3DPEHPK3PXP---https://otp.example.com/view?email=..."
+    ></textarea>
+    <div class="ss-bar">
+      <div class="ss-actions">
+        <label class="ss-check">
+          <input type="checkbox" id="ssListedIncludeArchived" checked>
+          同时匹配已归档账号
+        </label>
+        <span id="ssListedLocalHint">已输入 0 行</span>
+      </div>
+      <div class="ss-actions">
+        <button type="button" class="ss-btn ss-btn--sm" id="ssListedClearBtn">清空</button>
+        <button type="button" class="ss-btn ss-btn--sm" id="ssListedPreviewBtn">识别预览</button>
+      </div>
+    </div>
+    <div id="ssListedBanner" class="ss-notice" hidden></div>
+    <div id="ssListedPreviewWrap" hidden>
+      <div class="ss-kpi-row">
+        <div class="ss-kpi ss-kpi--listed"><div class="ss-kpi-label">将标记为已上架</div><div class="ss-kpi-val" id="ssListedKpiUpdate">0</div></div>
+        <div class="ss-kpi"><div class="ss-kpi-label">已是已上架（跳过）</div><div class="ss-kpi-val" id="ssListedKpiAlready">0</div></div>
+        <div class="ss-kpi ss-kpi--warn"><div class="ss-kpi-label">未找到</div><div class="ss-kpi-val" id="ssListedKpiNotFound">0</div></div>
+        <div class="ss-kpi ss-kpi--err"><div class="ss-kpi-label">无法识别</div><div class="ss-kpi-val" id="ssListedKpiInvalid">0</div></div>
+        <div class="ss-kpi"><div class="ss-kpi-label">重复行（已去重）</div><div class="ss-kpi-val" id="ssListedKpiDup">0</div></div>
+      </div>
+      <div class="ss-bar" style="margin-top:0;margin-bottom:8px;">
+        <div class="ss-tabs" id="ssListedTabs">
+          <button type="button" class="ss-tab is-active" data-ss-tab="will_update" id="ssListedTabUpdate">待更新 (0)</button>
+          <button type="button" class="ss-tab" data-ss-tab="not_found" id="ssListedTabNotFound">未找到 (0)</button>
+          <button type="button" class="ss-tab" data-ss-tab="invalid" id="ssListedTabInvalid">无法识别 (0)</button>
+          <button type="button" class="ss-tab" data-ss-tab="already" id="ssListedTabAlready">已是已上架 (0)</button>
+          <button type="button" class="ss-tab" data-ss-tab="archived_excluded" id="ssListedTabArchived" hidden>已归档未勾选 (0)</button>
+        </div>
+        <button type="button" class="ss-btn ss-btn--sm" id="ssListedCopyNotFoundBtn" hidden>复制未找到邮箱</button>
+      </div>
+      <div class="ss-list" id="ssListedDetailList"></div>
+    </div>
+  </div>
+  <div class="ss-footer">
+    <span id="ssListedFooterHint">粘贴账号后将自动识别并预览，不影响售出状态</span>
+    <div class="ss-actions">
+      <button type="button" class="ss-btn" id="ssListedCancelBtn">关闭</button>
+      <button type="button" class="ss-btn ss-btn--listed" id="ssListedSubmitBtn" disabled>确认标记为已上架</button>
+    </div>
+  </div>
+</dialog>
+
+<script>
+(() => {
+  const FIELD_META = {
+    sold: {
+      name: '售出状态',
+      otherName: '上架状态',
+      trueLabel: '已售',
+      falseLabel: '未售',
+      btnClass: 'ss-btn--sold',
+      badgeClass: 'ss-badge--sold',
+      headerClass: 'ss-header--sold',
+      filterLabel: '售出',
+    },
+    listed: {
+      name: '上架状态',
+      otherName: '售出状态',
+      trueLabel: '已上架',
+      falseLabel: '未上架',
+      btnClass: 'ss-btn--listed',
+      badgeClass: 'ss-badge--listed',
+      headerClass: 'ss-header--listed',
+      filterLabel: '上架',
+    },
+  };
+
+  function _esc(s) {
+    return typeof esc === 'function'
+      ? esc(s)
+      : String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  let ssToastTimer = null;
+  function _getTopOpenDialog() {
+    if (typeof document.querySelectorAll === 'function') {
+      const list = document.querySelectorAll('dialog[open]');
+      return list && list.length ? list[list.length - 1] : null;
+    }
+    return typeof document.querySelector === 'function' ? document.querySelector('dialog[open]') : null;
+  }
+
+  function _toast(msg) {
+    if (!msg) return;
+    const topDialog = _getTopOpenDialog();
+    if (topDialog && typeof document.createElement === 'function' && typeof topDialog.appendChild === 'function') {
+      let el = document.getElementById('ssDialogToast');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'ssDialogToast';
+        el.className = 'ss-toast';
+      }
+      if (el.parentNode !== topDialog) topDialog.appendChild(el);
+      el.textContent = msg;
+      el.hidden = false;
+      clearTimeout(ssToastTimer);
+      ssToastTimer = setTimeout(() => { el.hidden = true; }, 2400);
+      return;
+    }
+    if (typeof showToast === 'function') showToast(msg);
+  }
+
+  async function _copyText(text, msg) {
+    if (!text) return false;
+    try {
+      const canClipboard = !!(
+        typeof navigator !== 'undefined'
+        && navigator.clipboard
+        && navigator.clipboard.writeText
+        && (typeof window === 'undefined' || window.isSecureContext !== false)
+      );
+      if (canClipboard) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        throw new Error('clipboard unavailable');
+      }
+    } catch {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute?.('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        const host = _getTopOpenDialog() || document.body;
+        host.appendChild(ta);
+        ta.focus();
+        ta.select();
+        const ok = typeof document.execCommand === 'function' && document.execCommand('copy');
+        ta.remove();
+        if (!ok) throw new Error('execCommand returned false');
+      } catch {
+        _toast('复制失败，请手动复制');
+        return false;
+      }
+    }
+    if (msg) _toast(msg);
+    return true;
+  }
+
+  function _currentSoldFilter() {
+    if (typeof getAccountsSoldFilter === 'function') return getAccountsSoldFilter();
+    const v = String(document.getElementById('soldStatusFilterV2')?.value || '').trim().toLowerCase();
+    return (v === 'sold' || v === 'unsold' || v === 'all') ? v : 'unsold';
+  }
+
+  function _currentListedFilter() {
+    if (typeof getAccountsListedFilter === 'function') return getAccountsListedFilter();
+    const v = String(document.getElementById('listedStatusFilterV2')?.value || '').trim().toLowerCase();
+    return (v === 'listed' || v === 'unlisted' || v === 'all') ? v : 'unlisted';
+  }
+
+  function _removeFromSelection(ids) {
+    if (typeof ACCOUNT_SELECTED === 'undefined' || !ACCOUNT_SELECTED || !Array.isArray(ids)) return;
+    ids.forEach(id => ACCOUNT_SELECTED.delete(Number(id)));
+  }
+
+  function _reloadAccountsList() {
+    if (typeof loadAccounts === 'function') return loadAccounts();
+    return Promise.resolve();
+  }
+
+  function _formatUpdateSummary(field, value, res) {
+    const meta = FIELD_META[field] || FIELD_META.sold;
+    const label = value ? meta.trueLabel : meta.falseLabel;
+    const updated = Number(res?.updated_count || 0);
+    const already = Number(res?.already_target_count || 0);
+    const missing = Number(res?.not_found_count || 0);
+    const parts = [`已将 ${updated} 个账号标记为「${label}」`];
+    if (already > 0) parts.push(`${already} 个已是${label}跳过`);
+    if (missing > 0) parts.push(`${missing} 个不存在`);
+    return parts.join('，');
+  }
+
+  function _setBanner(el, text, kind = '') {
+    if (!el) return;
+    if (!text) {
+      el.hidden = true;
+      el.textContent = '';
+      el.className = 'ss-notice';
+      return;
+    }
+    el.hidden = false;
+    el.textContent = text;
+    el.className = kind ? `ss-notice ss-notice--${kind}` : 'ss-notice';
+  }
+
+  // ---------- 表格单元格与工具栏按钮同步 ----------
+  window.renderSoldCellV2 = function renderSoldCellV2(r) {
+    const id = Number(r?.id || 0);
+    if (!Number.isInteger(id) || id <= 0) return '<span class="acc-v2-muted">-</span>';
+    if (r?.sold) {
+      const tip = r.sold_at ? `已售（${r.sold_at}），点击改为未售` : '已售，点击改为未售';
+      return `<button type="button" class="pill ss-cell-pill ss-pill--sold" title="${_esc(tip)}" onclick="openSingleSaleStatusConfirm(${id}, 'sold', false)">已售</button>`;
+    }
+    return `<button type="button" class="pill status-used ss-cell-pill" title="未售，点击标记已售" onclick="openSingleSaleStatusConfirm(${id}, 'sold', true)">未售</button>`;
+  };
+
+  window.renderListedCellV2 = function renderListedCellV2(r) {
+    const id = Number(r?.id || 0);
+    if (!Number.isInteger(id) || id <= 0) return '<span class="acc-v2-muted">-</span>';
+    if (r?.listed) {
+      const tip = r.listed_at ? `已上架（${r.listed_at}），点击改为未上架` : '已上架，点击改为未上架';
+      return `<button type="button" class="pill ss-cell-pill ss-pill--listed" title="${_esc(tip)}" onclick="openSingleSaleStatusConfirm(${id}, 'listed', false)">已上架</button>`;
+    }
+    return `<button type="button" class="pill status-used ss-cell-pill" title="未上架，点击标记已上架" onclick="openSingleSaleStatusConfirm(${id}, 'listed', true)">未上架</button>`;
+  };
+
+  window.syncSaleStatusToolbarButtons = function syncSaleStatusToolbarButtons() {
+    const soldBtn = document.getElementById('btnMarkSelectedSoldV2');
+    if (soldBtn) {
+      const viewingSold = _currentSoldFilter() === 'sold';
+      soldBtn.textContent = viewingSold ? '批量取消已售' : '批量已售';
+      soldBtn.title = viewingSold
+        ? '将选中账号状态改回「未售」（带确认弹窗）'
+        : '将选中账号批量标记为「已售」（带确认弹窗）';
+    }
+    const listedBtn = document.getElementById('btnMarkSelectedListedV2');
+    if (listedBtn) {
+      const viewingListed = _currentListedFilter() === 'listed';
+      listedBtn.textContent = viewingListed ? '批量取消已上架' : '批量已上架';
+      listedBtn.title = viewingListed
+        ? '将选中账号状态改回「未上架」（带确认弹窗）'
+        : '将选中账号批量标记为「已上架」（带确认弹窗）';
+    }
+  };
+
+  // ---------- 确认弹窗（批量选中 / 单行切换） ----------
+  const confirmState = {
+    field: 'sold',
+    value: true,
+    ids: [],
+    isBulk: true,
+    submitting: false,
+  };
+
+  function _openConfirmDialog({ field, value, ids, isBulk }) {
+    const meta = FIELD_META[field];
+    if (!meta) return;
+    const cleanIds = Array.from(new Set(ids.map(Number).filter(n => Number.isInteger(n) && n > 0)));
+    if (!cleanIds.length) {
+      _toast('请先选择账号');
+      return;
+    }
+    confirmState.field = field;
+    confirmState.value = !!value;
+    confirmState.ids = cleanIds;
+    confirmState.isBulk = !!isBulk;
+    confirmState.submitting = false;
+
+    const targetLabel = value ? meta.trueLabel : meta.falseLabel;
+    const actionWord = value ? `标记为${meta.trueLabel}` : `改为${meta.falseLabel}`;
+    const header = document.getElementById('ssConfirmHeader');
+    if (header) header.className = `ss-header ${value ? meta.headerClass : ''}`;
+    const titleText = document.getElementById('ssConfirmTitleText');
+    if (titleText) titleText.textContent = isBulk ? `确认批量${actionWord}` : `确认${actionWord}`;
+    const badge = document.getElementById('ssConfirmBadge');
+    if (badge) {
+      badge.textContent = targetLabel;
+      badge.className = `ss-badge ${value ? meta.badgeClass : 'ss-badge--muted'}`;
+    }
+    const sub = document.getElementById('ssConfirmSub');
+    if (sub) sub.textContent = `本次共涉及 ${cleanIds.length} 个账号`;
+
+    const curFilter = field === 'sold' ? _currentSoldFilter() : _currentListedFilter();
+    const willHide = curFilter !== 'all' && ((value && curFilter !== field) || (!value && curFilter === field));
+    const filterTip = willHide
+      ? `修改后，这些账号将不再显示在当前「${meta.filterLabel}：${curFilter === field ? meta.trueLabel : meta.falseLabel}」列表中（可随时切换下拉框查看或改回）。`
+      : `修改后可随时点击状态标签或切换下拉框改回。`;
+    _setBanner(
+      document.getElementById('ssConfirmNotice'),
+      `即将把选中的 ${cleanIds.length} 个账号${actionWord}。${filterTip}此操作不会改动${meta.otherName}。`,
+      'warn'
+    );
+    _setBanner(document.getElementById('ssConfirmErr'), '', '');
+
+    const accountMap = new Map(
+      (typeof ACCOUNTS !== 'undefined' && Array.isArray(ACCOUNTS) ? ACCOUNTS : [])
+        .map(r => [Number(r.id), r])
+    );
+    const previewLimit = 10;
+    const rowsHtml = [];
+    let visibleCount = 0;
+    let willChangeVisible = 0;
+    for (const aid of cleanIds) {
+      const acc = accountMap.get(aid);
+      if (!acc) continue;
+      visibleCount += 1;
+      const curFlag = !!acc[field];
+      const already = curFlag === !!value;
+      if (!already) willChangeVisible += 1;
+      if (rowsHtml.length >= previewLimit) continue;
+      const pillHtml = already
+        ? `<span class="ss-badge ss-badge--muted" style="flex-shrink:0;">已是${_esc(targetLabel)}，跳过</span>`
+        : `<span class="ss-badge ${value ? meta.badgeClass : 'ss-badge--muted'}" style="flex-shrink:0;">${_esc(curFlag ? meta.trueLabel : meta.falseLabel)} → ${_esc(targetLabel)}</span>`;
+      rowsHtml.push(
+        `<div class="ss-list-row">`
+        + `<div class="ss-mono" style="min-width:0;flex:1;">#${_esc(aid)} ${_esc(acc.email || '-')}</div>`
+        + pillHtml
+        + `</div>`
+      );
+    }
+    const otherPageCount = cleanIds.length - visibleCount;
+    const allAlreadyTarget = otherPageCount === 0 && visibleCount > 0 && willChangeVisible === 0;
+    const omittedVisible = Math.max(0, visibleCount - rowsHtml.length);
+    const extraParts = [];
+    if (omittedVisible > 0) extraParts.push(`当前页另有 ${omittedVisible} 个`);
+    if (otherPageCount > 0) extraParts.push(`其他页另有 ${otherPageCount} 个`);
+    if (extraParts.length) {
+      rowsHtml.push(`<div class="ss-list-empty">… ${extraParts.join('，')}（共 ${cleanIds.length} 个）</div>`);
+    }
+    const listEl = document.getElementById('ssConfirmList');
+    if (listEl) listEl.innerHTML = rowsHtml.join('') || '<div class="ss-list-empty">暂无可预览项</div>';
+    const listTitle = document.getElementById('ssConfirmListTitle');
+    if (listTitle) listTitle.textContent = `账号预览（共 ${cleanIds.length} 个）`;
+
+    const submitBtn = document.getElementById('ssConfirmSubmitBtn');
+    const cancelBtn = document.getElementById('ssConfirmCancelBtn');
+    const closeBtn = document.getElementById('ssConfirmCloseBtn');
+    if (allAlreadyTarget) {
+      const revertTip = value
+        ? `如需改回，请点击单个状态标签，或将顶部下拉框切到「${meta.filterLabel}：${meta.trueLabel}」后批量取消。`
+        : `无需重复操作。`;
+      _setBanner(
+        document.getElementById('ssConfirmNotice'),
+        `所选的 ${cleanIds.length} 个账号均已是「${targetLabel}」，无需重复修改。${revertTip}`,
+        'warn'
+      );
+    }
+    if (submitBtn) {
+      submitBtn.disabled = allAlreadyTarget;
+      submitBtn.className = `ss-btn ${value ? meta.btnClass : 'ss-btn--neutral'}`;
+      submitBtn.textContent = allAlreadyTarget ? `无需修改（均已是${targetLabel}）` : `确认${actionWord} (${cleanIds.length})`;
+    }
+    if (cancelBtn) cancelBtn.disabled = false;
+    if (closeBtn) closeBtn.disabled = false;
+
+    const dlg = document.getElementById('saleStatusConfirmDialog');
+    if (dlg && !dlg.open) dlg.showModal();
+  }
+
+  function _closeConfirmDialog() {
+    if (confirmState.submitting) return;
+    document.getElementById('saleStatusConfirmDialog')?.close();
+  }
+
+  async function _submitConfirmDialog() {
+    if (confirmState.submitting || !confirmState.ids.length) return;
+    confirmState.submitting = true;
+    const submitBtn = document.getElementById('ssConfirmSubmitBtn');
+    const cancelBtn = document.getElementById('ssConfirmCancelBtn');
+    const closeBtn = document.getElementById('ssConfirmCloseBtn');
+    const oldText = submitBtn?.textContent || '确认';
+    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = '提交中…'; }
+    if (cancelBtn) cancelBtn.disabled = true;
+    if (closeBtn) closeBtn.disabled = true;
+    _setBanner(document.getElementById('ssConfirmErr'), '', '');
+    try {
+      const res = await api('/api/accounts/sale-status/bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          field: confirmState.field,
+          value: confirmState.value,
+          account_ids: confirmState.ids,
+        }),
+      });
+      _removeFromSelection([
+        ...(res.updated_ids || []),
+        ...(res.already_target_ids || []),
+        ...(res.not_found_ids || []),
+      ]);
+      confirmState.submitting = false;
+      document.getElementById('saleStatusConfirmDialog')?.close();
+      _toast(_formatUpdateSummary(confirmState.field, confirmState.value, res));
+      await _reloadAccountsList();
+    } catch (err) {
+      confirmState.submitting = false;
+      _setBanner(document.getElementById('ssConfirmErr'), '操作失败：' + (err?.message || String(err)), 'err');
+      if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = oldText; }
+      if (cancelBtn) cancelBtn.disabled = false;
+      if (closeBtn) closeBtn.disabled = false;
+    }
+  }
+
+  window.openBulkSaleStatusConfirm = function openBulkSaleStatusConfirm(field) {
+    const ids = typeof ACCOUNT_SELECTED === 'undefined'
+      ? []
+      : Array.from(ACCOUNT_SELECTED).map(Number).filter(n => Number.isInteger(n) && n > 0);
+    if (!ids.length) {
+      _toast('请先选择账号');
+      return;
+    }
+    const curFilter = field === 'sold' ? _currentSoldFilter() : _currentListedFilter();
+    const targetVal = curFilter === field ? false : true;
+    _openConfirmDialog({ field, value: targetVal, ids, isBulk: true });
+  };
+
+  window.openSingleSaleStatusConfirm = function openSingleSaleStatusConfirm(accId, field, targetVal) {
+    _openConfirmDialog({ field, value: !!targetVal, ids: [Number(accId)], isBulk: false });
+  };
+
+  // ---------- 两个独立的多行粘贴标记弹窗 ----------
+  function createPasteStatusController({ field, prefix, dialogId }) {
+    const meta = FIELD_META[field];
+    const el = suffix => document.getElementById(prefix + suffix);
+    const state = {
+      seq: 0,
+      debounceTimer: null,
+      previewReady: false,
+      submitting: false,
+      activeTab: 'will_update',
+      lastPreview: null,
+      willUpdateIds: [],
+      expectedEmails: {},
+      notFoundEmails: [],
+    };
+
+    function _countNonEmptyLines(text) {
+      return String(text || '').replace(/[\ufeff\u200b\u200c\u200d\u2060]/g, '').split(/\r?\n/).filter(l => l.trim()).length;
+    }
+
+    function _updateSubmitBtn() {
+      const btn = el('SubmitBtn');
+      if (!btn) return;
+      if (state.submitting) {
+        btn.disabled = true;
+        btn.textContent = '提交中…';
+        return;
+      }
+      const n = state.previewReady ? state.willUpdateIds.length : 0;
+      btn.disabled = n <= 0;
+      btn.textContent = n > 0 ? `确认标记为${meta.trueLabel} (${n})` : `确认标记为${meta.trueLabel}`;
+    }
+
+    function _setControlsDisabled(disabled) {
+      ['Textarea', 'IncludeArchived', 'ClearBtn', 'PreviewBtn', 'CancelBtn', 'CloseBtn'].forEach(s => {
+        const node = el(s);
+        if (node) node.disabled = !!disabled;
+      });
+    }
+
+    function _setActiveTab(tabKey) {
+      state.activeTab = tabKey;
+      const tabMap = {
+        will_update: 'TabUpdate',
+        not_found: 'TabNotFound',
+        invalid: 'TabInvalid',
+        already: 'TabAlready',
+        archived_excluded: 'TabArchived',
+      };
+      Object.entries(tabMap).forEach(([k, s]) => {
+        const btn = el(s);
+        if (btn && btn.classList) btn.classList.toggle('is-active', k === tabKey);
+      });
+      _renderDetailList();
+    }
+
+    function _renderDetailList() {
+      const list = el('DetailList');
+      const p = state.lastPreview;
+      if (!list) return;
+      if (!p) {
+        list.innerHTML = '';
+        return;
+      }
+      const rows = [];
+      let truncatedMsg = '';
+      if (state.activeTab === 'will_update') {
+        (p.will_update_sample || []).forEach(it => {
+          const arch = it.archived ? '<span class="ss-badge ss-badge--muted">已归档</span>' : '';
+          rows.push(`<div class="ss-list-row"><span class="ss-mono" style="min-width:0;flex:1;">#${_esc(it.id)} ${_esc(it.email)}</span><span class="ss-actions" style="flex-shrink:0;">${arch}<span class="ss-badge ${meta.badgeClass}">→ ${_esc(meta.trueLabel)}</span></span></div>`);
+        });
+        if (p.will_update_truncated) truncatedMsg = `仅展示前 ${(p.will_update_sample || []).length} 条，共 ${p.will_update_count} 条`;
+      } else if (state.activeTab === 'not_found') {
+        const show = (p.not_found || []).slice(0, 200);
+        show.forEach(email => {
+          rows.push(`<div class="ss-list-row"><span class="ss-mono" style="min-width:0;flex:1;">${_esc(email)}</span><span class="ss-badge ss-badge--muted" style="flex-shrink:0;">库中不存在</span></div>`);
+        });
+        if (Number(p.not_found_count || 0) > show.length) {
+          truncatedMsg = `仅展示前 ${show.length} 条，共 ${p.not_found_count} 条（点击右上角可复制）`;
+        }
+      } else if (state.activeTab === 'invalid') {
+        (p.invalid_lines || []).forEach(it => {
+          rows.push(`<div class="ss-list-row"><span class="ss-mono" style="min-width:0;flex:1;">第 ${_esc(it.line_no)} 行：${_esc(it.preview)}</span><span class="ss-badge ss-badge--muted" style="flex-shrink:0;">${_esc(it.reason || '无法识别')}</span></div>`);
+        });
+        if (p.invalid_truncated) truncatedMsg = `仅展示前 ${(p.invalid_lines || []).length} 条，共 ${p.invalid_count} 条`;
+      } else if (state.activeTab === 'already') {
+        (p.already_target_sample || []).forEach(it => {
+          const arch = it.archived ? '<span class="ss-badge ss-badge--muted">已归档</span>' : '';
+          rows.push(`<div class="ss-list-row"><span class="ss-mono" style="min-width:0;flex:1;">#${_esc(it.id)} ${_esc(it.email)}</span><span class="ss-actions" style="flex-shrink:0;">${arch}<span class="ss-badge ss-badge--muted">已是${_esc(meta.trueLabel)}</span></span></div>`);
+        });
+        if (p.already_target_truncated) truncatedMsg = `仅展示前 ${(p.already_target_sample || []).length} 条，共 ${p.already_target_count} 条`;
+      } else if (state.activeTab === 'archived_excluded') {
+        (p.archived_excluded || []).forEach(email => {
+          rows.push(`<div class="ss-list-row"><span class="ss-mono" style="min-width:0;flex:1;">${_esc(email)}</span><span class="ss-badge ss-badge--muted" style="flex-shrink:0;">已归档（未勾选）</span></div>`);
+        });
+        if (p.archived_excluded_truncated) truncatedMsg = `仅展示前 ${(p.archived_excluded || []).length} 条，共 ${p.archived_excluded_count} 条`;
+      }
+      if (truncatedMsg) rows.push(`<div class="ss-list-empty">… ${_esc(truncatedMsg)}</div>`);
+      list.innerHTML = rows.join('') || '<div class="ss-list-empty">该分类暂无记录</div>';
+    }
+
+    function _resetPreview({ clearBanner = true } = {}) {
+      state.previewReady = false;
+      state.lastPreview = null;
+      state.willUpdateIds = [];
+      state.expectedEmails = {};
+      state.notFoundEmails = [];
+      const wrap = el('PreviewWrap');
+      if (wrap) wrap.hidden = true;
+      if (clearBanner) _setBanner(el('Banner'), '', '');
+      const copyBtn = el('CopyNotFoundBtn');
+      if (copyBtn) copyBtn.hidden = true;
+      const hint = el('FooterHint');
+      if (hint) hint.textContent = `粘贴账号后将自动识别并预览，不影响${meta.otherName}`;
+      _updateSubmitBtn();
+    }
+
+    async function runPreview({ keepBanner = false } = {}) {
+      if (state.submitting && !keepBanner) return null;
+      clearTimeout(state.debounceTimer);
+      const seq = ++state.seq;
+      const text = String(el('Textarea')?.value || '');
+      const lineCount = _countNonEmptyLines(text);
+      const localHint = el('LocalHint');
+      if (localHint) localHint.textContent = `已输入 ${lineCount} 行`;
+      if (lineCount === 0) {
+        _resetPreview({ clearBanner: !keepBanner });
+        return null;
+      }
+      state.previewReady = false;
+      state.willUpdateIds = [];
+      state.expectedEmails = {};
+      _updateSubmitBtn();
+      const footer = el('FooterHint');
+      if (footer) footer.textContent = '正在识别并匹配数据库中的账号…';
+      if (!keepBanner) _setBanner(el('Banner'), '', '');
+
+      try {
+        const res = await api('/api/accounts/sale-status/preview-by-text', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            field,
+            value: true,
+            text,
+            include_archived: !!el('IncludeArchived')?.checked,
+          }),
+        });
+        if (seq !== state.seq) return null;
+        state.lastPreview = res;
+        state.willUpdateIds = Array.isArray(res.will_update_ids) ? res.will_update_ids.map(Number).filter(n => n > 0) : [];
+        state.expectedEmails = (res.will_update_expected_emails && typeof res.will_update_expected_emails === 'object')
+          ? res.will_update_expected_emails
+          : {};
+        state.notFoundEmails = Array.isArray(res.not_found) ? res.not_found : [];
+        state.previewReady = true;
+
+        const updateCount = Number(res.will_update_count || 0);
+        const alreadyCount = Number(res.already_target_count || 0);
+        const notFoundCount = Number(res.not_found_count || 0);
+        const invalidCount = Number(res.invalid_count || 0);
+        const dupCount = Number(res.duplicate_count || 0);
+        const archMatched = Number(res.archived_matched_count || 0);
+        const archExcluded = Number(res.archived_excluded_count || 0);
+
+        if (el('KpiUpdate')) el('KpiUpdate').textContent = String(updateCount);
+        if (el('KpiAlready')) el('KpiAlready').textContent = String(alreadyCount);
+        if (el('KpiNotFound')) el('KpiNotFound').textContent = String(notFoundCount);
+        if (el('KpiInvalid')) el('KpiInvalid').textContent = String(invalidCount);
+        if (el('KpiDup')) el('KpiDup').textContent = String(dupCount);
+
+        if (el('TabUpdate')) el('TabUpdate').textContent = `待更新 (${updateCount})`;
+        if (el('TabNotFound')) el('TabNotFound').textContent = `未找到 (${notFoundCount})`;
+        if (el('TabInvalid')) el('TabInvalid').textContent = `无法识别 (${invalidCount})`;
+        if (el('TabAlready')) el('TabAlready').textContent = `已是${meta.trueLabel} (${alreadyCount})`;
+        const archTab = el('TabArchived');
+        if (archTab) {
+          archTab.hidden = archExcluded <= 0;
+          archTab.textContent = `已归档未勾选 (${archExcluded})`;
+        }
+        const copyBtn = el('CopyNotFoundBtn');
+        if (copyBtn) copyBtn.hidden = notFoundCount <= 0;
+
+        if (el('PreviewWrap')) el('PreviewWrap').hidden = false;
+
+        // 默认优先切到有内容的标签
+        const defaultTab = updateCount > 0 ? 'will_update'
+          : notFoundCount > 0 ? 'not_found'
+          : invalidCount > 0 ? 'invalid'
+          : archExcluded > 0 ? 'archived_excluded'
+          : 'already';
+        _setActiveTab(defaultTab);
+
+        if (localHint) {
+          localHint.textContent = `已输入 ${res.non_empty_lines || 0} 行（去重邮箱 ${res.unique_email_count || 0} 个）`;
+        }
+        if (!keepBanner) {
+          if (updateCount > 0) {
+            const notes = [`预览完成：点击下方「确认标记为${meta.trueLabel} (${updateCount})」后将立即更新这 ${updateCount} 个账号（不影响${meta.otherName}）。`];
+            if (archMatched > 0) notes.push(`其中含 ${archMatched} 个已归档账号。`);
+            if (notFoundCount > 0 || invalidCount > 0) notes.push(`另有 ${notFoundCount} 个未找到、${invalidCount} 行无法识别（不会影响其余账号更新）。`);
+            if (archExcluded > 0) notes.push(`另有 ${archExcluded} 个位于已归档中，如需一并更新请勾选上方「同时匹配已归档账号」。`);
+            _setBanner(el('Banner'), notes.join(' '), 'warn');
+          } else {
+            const notes = [`没有需要更新的账号。`];
+            if (alreadyCount > 0) notes.push(`${alreadyCount} 个已是${meta.trueLabel}。`);
+            if (archExcluded > 0) notes.push(`${archExcluded} 个位于已归档中（勾选上方选项可匹配）。`);
+            if (notFoundCount > 0) notes.push(`${notFoundCount} 个在库中未找到。`);
+            if (invalidCount > 0) notes.push(`${invalidCount} 行无法识别为邮箱。`);
+            _setBanner(el('Banner'), notes.join(' '), 'warn');
+          }
+        }
+        if (footer) {
+          footer.textContent = updateCount > 0
+            ? `已识别 ${updateCount} 个待更新账号，确认无误后点击右侧按钮`
+            : `暂无待更新账号`;
+        }
+        _updateSubmitBtn();
+        return res;
+      } catch (err) {
+        if (seq !== state.seq) return null;
+        _resetPreview({ clearBanner: !keepBanner });
+        if (!keepBanner) {
+          _setBanner(el('Banner'), '识别失败：' + (err?.message || String(err)), 'err');
+          if (footer) footer.textContent = '识别失败，请检查粘贴内容后重试';
+        } else if (footer) {
+          footer.textContent = '状态已更新，但刷新预览失败：' + (err?.message || String(err));
+        }
+        return null;
+      }
+    }
+
+    function schedulePreview() {
+      if (state.submitting) return;
+      const text = String(el('Textarea')?.value || '');
+      const lineCount = _countNonEmptyLines(text);
+      const localHint = el('LocalHint');
+      if (localHint) localHint.textContent = `已输入 ${lineCount} 行`;
+      state.seq += 1;
+      state.previewReady = false;
+      state.willUpdateIds = [];
+      state.expectedEmails = {};
+      _updateSubmitBtn();
+      clearTimeout(state.debounceTimer);
+      if (lineCount === 0) {
+        _resetPreview({ clearBanner: true });
+        return;
+      }
+      const footer = el('FooterHint');
+      if (footer) footer.textContent = '内容已变更，等待识别预览…';
+      state.debounceTimer = setTimeout(() => { void runPreview(); }, 300);
+    }
+
+    async function submit() {
+      if (state.submitting || !state.previewReady || state.willUpdateIds.length === 0) return;
+      const targetIds = state.willUpdateIds.slice();
+      const targetExpectedEmails = { ...state.expectedEmails };
+      const targetIncludeArchived = !!el('IncludeArchived')?.checked;
+      const snapshot = state.lastPreview || {};
+      const submitSeq = ++state.seq;
+      clearTimeout(state.debounceTimer);
+      state.submitting = true;
+      _setControlsDisabled(true);
+      _updateSubmitBtn();
+      try {
+        const res = await api('/api/accounts/sale-status/bulk', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            field,
+            value: true,
+            account_ids: targetIds,
+            expected_emails: targetExpectedEmails,
+            exclude_archived: !targetIncludeArchived,
+          }),
+        });
+        // 立即失效本次已提交的预览，避免并发或重载窗口内重复提交同一批 ID
+        state.previewReady = false;
+        state.willUpdateIds = [];
+        state.expectedEmails = {};
+        _removeFromSelection([
+          ...(res.updated_ids || []),
+          ...(res.already_target_ids || []),
+          ...(res.not_found_ids || []),
+        ]);
+        const updated = Number(res.updated_count || 0);
+        const already = Number(res.already_target_count || 0) + Number(snapshot.already_target_count || 0);
+        const deletedMidflight = Number(res.not_found_count || 0);
+        const emailChanged = Number(res.email_changed_count || 0);
+        const archSkipped = Number(res.archived_skipped_count || 0);
+        const notFound = Number(snapshot.not_found_count || 0) + deletedMidflight;
+        const invalid = Number(snapshot.invalid_count || 0);
+        const hasWarn = updated === 0 || deletedMidflight > 0 || emailChanged > 0 || archSkipped > 0;
+        const summaryParts = updated > 0
+          ? [`已成功将 ${updated} 个账号标记为「${meta.trueLabel}」`]
+          : [`本次未更新任何账号`];
+        if (already > 0) summaryParts.push(`已是${meta.trueLabel}跳过 ${already} 个`);
+        if (emailChanged > 0) summaryParts.push(`期间换绑邮箱跳过 ${emailChanged} 个`);
+        if (archSkipped > 0) summaryParts.push(`期间被归档跳过 ${archSkipped} 个`);
+        if (notFound > 0) summaryParts.push(`未找到 ${notFound} 个`);
+        if (invalid > 0) summaryParts.push(`无法识别 ${invalid} 行`);
+        const msg = summaryParts.join('，');
+        const prefixIcon = hasWarn ? '⚠️ ' : '✅ ';
+        _setBanner(el('Banner'), prefixIcon + msg + (notFound > 0 ? '。可在下方「未找到」标签查看或复制。' : '。'), hasWarn ? 'warn' : 'good');
+        _toast(msg);
+        state.submitting = false;
+        _setControlsDisabled(false);
+        _updateSubmitBtn();
+        void _reloadAccountsList();
+        const curDlg = document.getElementById(dialogId);
+        if (curDlg?.open && state.seq === submitSeq) {
+          await runPreview({ keepBanner: true });
+        }
+      } catch (err) {
+        state.submitting = false;
+        _setControlsDisabled(false);
+        _updateSubmitBtn();
+        _setBanner(el('Banner'), '❌ 更新失败：' + (err?.message || String(err)), 'err');
+      }
+    }
+
+    function open() {
+      clearTimeout(state.debounceTimer);
+      state.seq += 1;
+      state.submitting = false;
+      _setControlsDisabled(false);
+      const ta = el('Textarea');
+      if (ta) ta.value = '';
+      const inc = el('IncludeArchived');
+      if (inc) inc.checked = true;
+      const localHint = el('LocalHint');
+      if (localHint) localHint.textContent = '已输入 0 行';
+      _resetPreview({ clearBanner: true });
+      const curDlg = document.getElementById(dialogId);
+      if (curDlg && !curDlg.open) curDlg.showModal();
+      if (ta && typeof ta.focus === 'function') ta.focus();
+    }
+
+    function close() {
+      if (state.submitting) return;
+      clearTimeout(state.debounceTimer);
+      state.seq += 1;
+      document.getElementById(dialogId)?.close();
+    }
+
+    function clearInput() {
+      if (state.submitting) return;
+      const ta = el('Textarea');
+      if (ta) ta.value = '';
+      state.seq += 1;
+      clearTimeout(state.debounceTimer);
+      const localHint = el('LocalHint');
+      if (localHint) localHint.textContent = '已输入 0 行';
+      _resetPreview({ clearBanner: true });
+      if (ta && typeof ta.focus === 'function') ta.focus();
+    }
+
+    // 绑定事件
+    const dlg = document.getElementById(dialogId);
+    if (dlg) {
+      dlg.addEventListener('cancel', e => {
+        if (state.submitting) e.preventDefault();
+      });
+      dlg.addEventListener('close', () => {
+        clearTimeout(state.debounceTimer);
+        state.seq += 1;
+      });
+      dlg.addEventListener('click', e => {
+        if (e.target === dlg) close();
+      });
+    }
+    el('CloseBtn')?.addEventListener('click', close);
+    el('CancelBtn')?.addEventListener('click', close);
+    el('ClearBtn')?.addEventListener('click', clearInput);
+    el('PreviewBtn')?.addEventListener('click', () => { void runPreview(); });
+    el('SubmitBtn')?.addEventListener('click', () => { void submit(); });
+    el('Textarea')?.addEventListener('input', schedulePreview);
+    el('IncludeArchived')?.addEventListener('change', () => {
+      if (_countNonEmptyLines(el('Textarea')?.value || '') > 0) void runPreview();
+    });
+    el('CopyNotFoundBtn')?.addEventListener('click', () => {
+      if (!state.notFoundEmails.length) return;
+      const total = Number(state.lastPreview?.not_found_count || state.notFoundEmails.length);
+      const suffix = state.notFoundEmails.length < total ? `（前 ${state.notFoundEmails.length} / 共 ${total} 个）` : '';
+      void _copyText(state.notFoundEmails.join('\n'), `已复制 ${state.notFoundEmails.length} 个未找到邮箱${suffix}`);
+    });
+    [
+      ['TabUpdate', 'will_update'],
+      ['TabNotFound', 'not_found'],
+      ['TabInvalid', 'invalid'],
+      ['TabAlready', 'already'],
+      ['TabArchived', 'archived_excluded'],
+    ].forEach(([s, tabKey]) => {
+      el(s)?.addEventListener('click', () => _setActiveTab(tabKey));
+    });
+
+    return { open, close, runPreview, submit, clearInput, _state: state };
+  }
+
+  // 绑定确认弹窗事件
+  const confirmDlg = document.getElementById('saleStatusConfirmDialog');
+  if (confirmDlg) {
+    confirmDlg.addEventListener('cancel', e => {
+      if (confirmState.submitting) e.preventDefault();
+    });
+    confirmDlg.addEventListener('click', e => {
+      if (e.target === confirmDlg) _closeConfirmDialog();
+    });
+  }
+  document.getElementById('ssConfirmCloseBtn')?.addEventListener('click', _closeConfirmDialog);
+  document.getElementById('ssConfirmCancelBtn')?.addEventListener('click', _closeConfirmDialog);
+  document.getElementById('ssConfirmSubmitBtn')?.addEventListener('click', () => { void _submitConfirmDialog(); });
+
+  const soldController = createPasteStatusController({
+    field: 'sold',
+    prefix: 'ssSold',
+    dialogId: 'pasteMarkSoldDialog',
+  });
+  const listedController = createPasteStatusController({
+    field: 'listed',
+    prefix: 'ssListed',
+    dialogId: 'pasteMarkListedDialog',
+  });
+
+  window.openPasteMarkSoldDialog = () => soldController.open();
+  window.openPasteMarkListedDialog = () => listedController.open();
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('pageshow', e => {
+      if (!e?.persisted) return;
+      const soldEl = document.getElementById('soldStatusFilterV2');
+      if (soldEl && !String(soldEl.value || '').trim()) soldEl.value = 'unsold';
+      const listedEl = document.getElementById('listedStatusFilterV2');
+      if (listedEl && !String(listedEl.value || '').trim()) listedEl.value = 'unlisted';
+      window.syncSaleStatusToolbarButtons();
+    });
+  }
+  function _initAccountsTopScrollbar() {
+    if (typeof document.querySelector !== 'function' || typeof document.createElement !== 'function') return;
+    const wrap = document.querySelector('.accounts-table-v2-wrap');
+    if (!wrap || !wrap.parentNode || typeof wrap.parentNode.insertBefore !== 'function') return;
+    if (document.getElementById('accountsTopXScrollV2')) return;
+    const bar = document.createElement('div');
+    bar.id = 'accountsTopXScrollV2';
+    bar.className = 'ss-top-xscroll';
+    bar.hidden = true;
+    bar.setAttribute?.('aria-label', '账号列表横向滚动条');
+    const inner = document.createElement('div');
+    inner.className = 'ss-top-xscroll-inner';
+    bar.appendChild(inner);
+    wrap.parentNode.insertBefore(bar, wrap);
+
+    let syncing = false;
+    bar.addEventListener('scroll', () => {
+      if (syncing) return;
+      syncing = true;
+      wrap.scrollLeft = bar.scrollLeft;
+      syncing = false;
+    });
+    wrap.addEventListener('scroll', () => {
+      if (syncing) return;
+      syncing = true;
+      bar.scrollLeft = wrap.scrollLeft;
+      syncing = false;
+    });
+    const sync = () => {
+      const cw = Number(wrap.clientWidth || 0);
+      const sw = Number(wrap.scrollWidth || 0);
+      const need = cw > 0 && sw > cw + 1;
+      bar.hidden = !need;
+      if (need) {
+        const vBar = Math.max(0, Number(bar.clientWidth || cw) - cw);
+        inner.style.width = `${sw + vBar}px`;
+        if (bar.scrollLeft !== wrap.scrollLeft) bar.scrollLeft = wrap.scrollLeft;
+      }
+    };
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(sync);
+      ro.observe(wrap);
+      const tbl = wrap.querySelector?.('.accounts-table-v2');
+      if (tbl) ro.observe(tbl);
+    }
+    if (typeof MutationObserver !== 'undefined') {
+      const tbody = document.getElementById('accountsBodyV2');
+      if (tbody) new MutationObserver(sync).observe(tbody, { childList: true });
+    }
+    if (typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', sync);
+    }
+    sync();
+  }
+
+  window.syncSaleStatusToolbarButtons();
+  _initAccountsTopScrollbar();
+})();
+</script>

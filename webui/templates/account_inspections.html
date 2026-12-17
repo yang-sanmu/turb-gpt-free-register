@@ -387,6 +387,14 @@ function startAccountInspection(mode = 'inspection', retry = null) {
     const otpLinkStatus = getAccountsOtpLinkFilter();
     if (otpLinkStatus) inspectionFilters.otp_link_status = otpLinkStatus;
   }
+  if (typeof getAccountsSoldFilter === 'function') {
+    const soldStatus = getAccountsSoldFilter();
+    if (soldStatus && soldStatus !== 'all') inspectionFilters.sold_status = soldStatus;
+  }
+  if (typeof getAccountsListedFilter === 'function') {
+    const listedStatus = getAccountsListedFilter();
+    if (listedStatus && listedStatus !== 'all') inspectionFilters.listed_status = listedStatus;
+  }
   document.getElementById('inspectionFailedOption').hidden = mode === 'inspection';
   document.getElementById('inspectionFailedOption').textContent = `最近一次${inspectionStageName(mode)}失败`;
   document.getElementById('inspectionHistoryFailedOption').hidden = !retry;

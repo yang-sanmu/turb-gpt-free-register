@@ -55,6 +55,8 @@ _ALLOWED_FILTER_KEYS = frozenset({
     "codex_status",
     "totp_status",
     "otp_link_status",
+    "sold_status",
+    "listed_status",
     "date_from",
     "date_to",
     "paid_from",
@@ -826,6 +828,7 @@ def _ensure_filter_extensions() -> None:
         "core.paid_date_filter_ext",
         "core.email_suffix_archive_ext",
         "core.account_quick_filters_ext",
+        "core.account_sale_status_ext",
     ):
         try:
             mod = __import__(mod_name, fromlist=["install_db"])
@@ -866,6 +869,10 @@ def _list_accounts_with_filters(
         kwargs["extract_link_status"] = filters["extract_link_status"]
     if filters.get("otp_link_status"):
         kwargs["otp_link_status"] = filters["otp_link_status"]
+    if filters.get("sold_status"):
+        kwargs["sold_status"] = filters["sold_status"]
+    if filters.get("listed_status"):
+        kwargs["listed_status"] = filters["listed_status"]
 
     rows = d.list_accounts(**kwargs)
     return [r for r in (rows or []) if isinstance(r, dict)]

@@ -2342,6 +2342,20 @@
               <option value="unset">取码链接：未设</option>
             </select>
           </label>
+          <label class="acc-v2-inline" title="按售出状态筛选账号（默认始终为未售）">
+            <select id="soldStatusFilterV2" autocomplete="off">
+              <option value="unsold" selected>售出：未售</option>
+              <option value="sold">售出：已售</option>
+              <option value="all">售出：全部</option>
+            </select>
+          </label>
+          <label class="acc-v2-inline" title="按上架状态筛选账号（默认始终为未上架）">
+            <select id="listedStatusFilterV2" autocomplete="off">
+              <option value="unlisted" selected>上架：未上架</option>
+              <option value="listed">上架：已上架</option>
+              <option value="all">上架：全部</option>
+            </select>
+          </label>
           <label class="acc-v2-inline" title="按邮箱后缀（域名）筛选账号">
             <select id="emailSuffixFilterV2">
               <option value="">邮箱后缀：全部</option>
@@ -2384,6 +2398,13 @@
           <button type="button" class="jobs-tb-btn jobs-tb-btn--danger" id="btnStopSelectedCodexV2" disabled title="停止选中账号中正在补跑的 Codex 授权">停止</button>
         </div>
         <div class="acc-v2-btn-group">
+          <span class="acc-v2-btn-group-title">售卖/上架</span>
+          <button type="button" class="jobs-tb-btn ss-tb-btn--sold" id="btnMarkSelectedSoldV2" disabled title="将选中账号批量标记为「已售」（带确认弹窗）">批量已售</button>
+          <button type="button" class="jobs-tb-btn ss-tb-btn--listed" id="btnMarkSelectedListedV2" disabled title="将选中账号批量标记为「已上架」（带确认弹窗）">批量已上架</button>
+          <button type="button" class="jobs-tb-btn ss-tb-btn--sold" id="btnPasteMarkSoldV2" title="打开弹窗，多行粘贴邮箱或完整凭据（支持 --- 分隔）批量标记为已售">粘贴标记已售</button>
+          <button type="button" class="jobs-tb-btn ss-tb-btn--listed" id="btnPasteMarkListedV2" title="打开弹窗，多行粘贴邮箱或完整凭据（支持 --- 分隔）批量标记为已上架">粘贴标记已上架</button>
+        </div>
+        <div class="acc-v2-btn-group">
           <span class="acc-v2-btn-group-title">批量</span>
           <button type="button" class="jobs-tb-btn jobs-tb-btn--primary" id="btnResumeSelectedRegistrationV2" disabled title="使用原邮箱和已保存密码批量继续注册，非待注册账号自动跳过">批量继续注册</button>
           <label title="批量继续注册的并发线程数（1-16）">续注册线程 <input id="registrationResumeWorkersV2" type="number" min="1" max="16" step="1" value="1" style="width:60px;"></label>
@@ -2414,7 +2435,7 @@
         <table class="accounts-table-v2">
           <colgroup>
             <col class="col-check"><col class="col-id"><col class="col-email"><col class="col-source">
-            <col class="col-token"><col class="col-password"><col class="col-plan"><col class="col-note"><col class="col-small"><col class="col-otp-link">
+            <col class="col-token"><col class="col-password"><col class="col-plan"><col class="col-note"><col class="col-small"><col class="col-otp-link"><col class="col-sold"><col class="col-listed">
             <col class="col-status"><col class="col-time"><col class="col-actions">
           </colgroup>
           <thead>
@@ -2429,6 +2450,8 @@
               <th class="col-note">备注</th>
               <th class="col-small">2FA</th>
               <th class="col-otp-link">取码链接</th>
+              <th class="col-sold">售出</th>
+              <th class="col-listed">上架</th>
               <th class="col-status">Codex</th>
               <th class="col-time">创建时间</th>
               <th class="col-actions">操作</th>
@@ -3513,6 +3536,16 @@ function getAccountsOtpLinkFilter() {
   const el = document.getElementById('otpLinkStatusFilterV2');
   return (el ? el.value : '').trim();
 }
+function getAccountsSoldFilter() {
+  const el = document.getElementById('soldStatusFilterV2');
+  const v = (el ? el.value : '').trim().toLowerCase();
+  return (v === 'sold' || v === 'unsold' || v === 'all') ? v : 'unsold';
+}
+function getAccountsListedFilter() {
+  const el = document.getElementById('listedStatusFilterV2');
+  const v = (el ? el.value : '').trim().toLowerCase();
+  return (v === 'listed' || v === 'unlisted' || v === 'all') ? v : 'unlisted';
+}
 async function loadAccounts() {
   if (accountsLoading) { accountsReloadPending = true; return; }
   accountsLoading = true;
@@ -3531,8 +3564,10 @@ async function loadAccounts() {
     const emailSuffix = (document.getElementById('emailSuffixFilterV2')?.value || '').trim();
     const extractLinkStatus = typeof getAccountsExtractLinkFilter === 'function' ? getAccountsExtractLinkFilter() : '';
     const otpLinkStatus = typeof getAccountsOtpLinkFilter === 'function' ? getAccountsOtpLinkFilter() : '';
+    const soldStatus = typeof getAccountsSoldFilter === 'function' ? getAccountsSoldFilter() : 'unsold';
+    const listedStatus = typeof getAccountsListedFilter === 'function' ? getAccountsListedFilter() : 'unlisted';
     const p = PAGERS.accounts;
-    const res = await api(`/api/accounts?paged=1&page=${encodeURIComponent(p.page)}&page_size=${encodeURIComponent(p.size)}&archived=${encodeURIComponent(archived)}&plan=${encodeURIComponent(plan)}&codex_status=${encodeURIComponent(codex)}&totp_status=${encodeURIComponent(totp)}&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}&paid_from=${encodeURIComponent(paidFrom)}&paid_to=${encodeURIComponent(paidTo)}&email_suffix=${encodeURIComponent(emailSuffix)}&extract_link_status=${encodeURIComponent(extractLinkStatus)}&otp_link_status=${encodeURIComponent(otpLinkStatus)}`, {signal: controller.signal});
+    const res = await api(`/api/accounts?paged=1&page=${encodeURIComponent(p.page)}&page_size=${encodeURIComponent(p.size)}&archived=${encodeURIComponent(archived)}&plan=${encodeURIComponent(plan)}&codex_status=${encodeURIComponent(codex)}&totp_status=${encodeURIComponent(totp)}&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}&paid_from=${encodeURIComponent(paidFrom)}&paid_to=${encodeURIComponent(paidTo)}&email_suffix=${encodeURIComponent(emailSuffix)}&extract_link_status=${encodeURIComponent(extractLinkStatus)}&otp_link_status=${encodeURIComponent(otpLinkStatus)}&sold_status=${encodeURIComponent(soldStatus)}&listed_status=${encodeURIComponent(listedStatus)}`, {signal: controller.signal});
     // 有更新请求时丢弃旧快照，finally 合并读取最新列表。
     if (accountsReloadPending) return;
     ACCOUNTS = res.items || [];
@@ -3584,8 +3619,10 @@ async function pollAccountPlanStatuses() {
     const emailSuffix = (document.getElementById('emailSuffixFilterV2')?.value || '').trim();
     const extractLinkStatus = typeof getAccountsExtractLinkFilter === 'function' ? getAccountsExtractLinkFilter() : '';
     const otpLinkStatus = typeof getAccountsOtpLinkFilter === 'function' ? getAccountsOtpLinkFilter() : '';
+    const soldStatus = typeof getAccountsSoldFilter === 'function' ? getAccountsSoldFilter() : 'unsold';
+    const listedStatus = typeof getAccountsListedFilter === 'function' ? getAccountsListedFilter() : 'unlisted';
     const p = PAGERS.accounts;
-    const snapshot = await api(`/api/accounts/plan-check-status?page=${encodeURIComponent(p.page)}&page_size=${encodeURIComponent(p.size)}&archived=${encodeURIComponent(archived)}&plan=${encodeURIComponent(plan)}&codex_status=${encodeURIComponent(codex)}&totp_status=${encodeURIComponent(totp)}&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}&paid_from=${encodeURIComponent(paidFrom)}&paid_to=${encodeURIComponent(paidTo)}&email_suffix=${encodeURIComponent(emailSuffix)}&extract_link_status=${encodeURIComponent(extractLinkStatus)}&otp_link_status=${encodeURIComponent(otpLinkStatus)}`);
+    const snapshot = await api(`/api/accounts/plan-check-status?page=${encodeURIComponent(p.page)}&page_size=${encodeURIComponent(p.size)}&archived=${encodeURIComponent(archived)}&plan=${encodeURIComponent(plan)}&codex_status=${encodeURIComponent(codex)}&totp_status=${encodeURIComponent(totp)}&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}&paid_from=${encodeURIComponent(paidFrom)}&paid_to=${encodeURIComponent(paidTo)}&email_suffix=${encodeURIComponent(emailSuffix)}&extract_link_status=${encodeURIComponent(extractLinkStatus)}&otp_link_status=${encodeURIComponent(otpLinkStatus)}&sold_status=${encodeURIComponent(soldStatus)}&listed_status=${encodeURIComponent(listedStatus)}`);
     const items = snapshot.items || [];
     const accountById = new Map(ACCOUNTS.map(r => [Number(r.id), r]));
     const hasUnknown = items.some(item => !accountById.has(Number(item.id)));
@@ -4040,6 +4077,8 @@ function renderAccounts() {
       <td class="col-note" title="${esc(r.note || '')}">${r.note ? esc(short(r.note, 80)) : '<span class="acc-v2-muted">-</span>'}</td>
       <td class="col-small">${_totpCellV2(r)}</td>
       <td class="col-otp-link">${typeof renderOtpLinkCellV2 === 'function' ? renderOtpLinkCellV2(r) : (r.otp_link_set ? '<span class="pill status-success">已设</span>' : '<span class="pill status-used">未设</span>')}</td>
+      <td class="col-sold">${typeof renderSoldCellV2 === 'function' ? renderSoldCellV2(r) : (r.sold ? '<span class="pill status-running">已售</span>' : '<span class="pill status-used">未售</span>')}</td>
+      <td class="col-listed">${typeof renderListedCellV2 === 'function' ? renderListedCellV2(r) : (r.listed ? '<span class="pill status-success">已上架</span>' : '<span class="pill status-used">未上架</span>')}</td>
       <td class="col-status">${_codexCellV2(r)}</td>
       <td class="col-time" title="${esc(r.created_at || '-')}">${esc(r.created_at || '-')}</td>
       <td class="col-actions">
@@ -4055,7 +4094,7 @@ function renderAccounts() {
 
   const bodyV2 = $('#accountsBodyV2');
   if (bodyV2) {
-    bodyV2.innerHTML = rows.map(rowHtmlV2).join('') || '<tr><td colspan="13" style="text-align:center;color:#909399;padding:28px;">暂无账号</td></tr>';
+    bodyV2.innerHTML = rows.map(rowHtmlV2).join('') || '<tr><td colspan="15" style="text-align:center;color:#909399;padding:28px;">暂无账号</td></tr>';
   }
   updateAccountSelectionUi(rows);
   _renderPager('accounts', total);
@@ -4072,7 +4111,7 @@ function updateAccountSelectionUi(pageRows = null) {
     'btnCheckSelectedPlansV2', 'btnCheckSelectedQuotasV2', 'btnExtractSelectedLinksV2',
     'btnRetrySelectedCodexV2', 'btnDownloadSelectedCpaV2', 'btnStopSelectedCodexV2',
     'btnResumeSelectedRegistrationV2', 'btnSetupSelectedTotpV2', 'btnSetupSelectedPasswordsV2', 'btnChangeSelectedEmailsV2', 'btnNoteSelectedAccountsV2', 'btnCopySelectedLinesV2', 'btnCopySelectedTokensV2', 'btnCopySelectedEmailsV2',
-    'btnDownloadSelectedTxtV2', 'btnDownloadSelectedFullExportV2', 'btnCopySelectedFullExportV2', 'btnCopySelectedLoginCredentialsV2', 'btnCopySelectedLoginCredentialsWithOtpV2', 'btnArchiveSelectedAccountsV2', 'btnDeleteSelectedAccountsV2',
+    'btnDownloadSelectedTxtV2', 'btnDownloadSelectedFullExportV2', 'btnCopySelectedFullExportV2', 'btnCopySelectedLoginCredentialsV2', 'btnCopySelectedLoginCredentialsWithOtpV2', 'btnMarkSelectedSoldV2', 'btnMarkSelectedListedV2', 'btnArchiveSelectedAccountsV2', 'btnDeleteSelectedAccountsV2',
   ];
   v2Ids.forEach(id => {
     const el = document.getElementById(id);
@@ -4083,6 +4122,7 @@ function updateAccountSelectionUi(pageRows = null) {
       el.title = archiveTitle;
     }
   });
+  if (typeof syncSaleStatusToolbarButtons === 'function') syncSaleStatusToolbarButtons();
   const oneClickArchiveBtn = document.getElementById('btnOneClickArchiveAccountsV2');
   if (oneClickArchiveBtn) {
     oneClickArchiveBtn.textContent = SHOW_ARCHIVED_ACCOUNTS ? '一键恢复' : '一键归档';
@@ -4689,6 +4729,26 @@ async function refreshAccountsList(btn) {
     PAGERS.accounts.page = 1;
     loadAccounts();
   });
+  const soldV2 = $('#soldStatusFilterV2');
+  if (soldV2) {
+    soldV2.value = 'unsold';
+    soldV2.addEventListener('change', () => {
+      ACCOUNT_SELECTED.clear();
+      PAGERS.accounts.page = 1;
+      updateAccountSelectionUi();
+      loadAccounts();
+    });
+  }
+  const listedV2 = $('#listedStatusFilterV2');
+  if (listedV2) {
+    listedV2.value = 'unlisted';
+    listedV2.addEventListener('change', () => {
+      ACCOUNT_SELECTED.clear();
+      PAGERS.accounts.page = 1;
+      updateAccountSelectionUi();
+      loadAccounts();
+    });
+  }
   const emailSuffixV2 = $('#emailSuffixFilterV2');
   if (emailSuffixV2) emailSuffixV2.addEventListener('change', () => {
     ACCOUNT_SELECTED.clear();
@@ -6366,6 +6426,10 @@ $('#emailChangeModalV2').addEventListener('click', e => { if (e.target.id === 'e
   bind('btnCopySelectedFullExportV2', copySelectedAccountFullExport);
   bind('btnCopySelectedLoginCredentialsV2', copySelectedAccountLoginCredentials);
   bind('btnCopySelectedLoginCredentialsWithOtpV2', () => { if (typeof copySelectedAccountLoginCredentialsWithOtp === 'function') copySelectedAccountLoginCredentialsWithOtp(); });
+  bind('btnMarkSelectedSoldV2', () => { if (typeof openBulkSaleStatusConfirm === 'function') openBulkSaleStatusConfirm('sold'); });
+  bind('btnMarkSelectedListedV2', () => { if (typeof openBulkSaleStatusConfirm === 'function') openBulkSaleStatusConfirm('listed'); });
+  bind('btnPasteMarkSoldV2', () => { if (typeof openPasteMarkSoldDialog === 'function') openPasteMarkSoldDialog(); });
+  bind('btnPasteMarkListedV2', () => { if (typeof openPasteMarkListedDialog === 'function') openPasteMarkListedDialog(); });
   bind('btnArchiveSelectedAccountsV2', archiveSelectedAccounts);
   bind('btnOneClickArchiveAccountsV2', openOneClickArchiveModal);
   bind('btnDeleteSelectedAccountsV2', deleteSelectedAccounts);
@@ -8171,5 +8235,6 @@ setInterval(() => { if (!$('#tab-accounts').classList.contains('hidden')) pollAc
 {% include 'account_inspections.html' %}
 {% include 'extract_link_batch.html' %}
 {% include 'otp_gateway_dialog.html' %}
+{% include 'account_sale_status_dialog.html' %}
 </body>
 </html>

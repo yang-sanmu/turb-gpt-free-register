@@ -751,6 +751,14 @@
       const otpLinkStatus = getAccountsOtpLinkFilter();
       if (otpLinkStatus) ebFilters.otp_link_status = otpLinkStatus;
     }
+    if (typeof getAccountsSoldFilter === 'function') {
+      const soldStatus = getAccountsSoldFilter();
+      if (soldStatus && soldStatus !== 'all') ebFilters.sold_status = soldStatus;
+    }
+    if (typeof getAccountsListedFilter === 'function') {
+      const listedStatus = getAccountsListedFilter();
+      if (listedStatus && listedStatus !== 'all') ebFilters.listed_status = listedStatus;
+    }
 
     const retryScope = retry?.scope === 'history_skipped_canceled' ? 'history_skipped_canceled' : 'history_failed';
     document.getElementById('ebArchivedLabel').textContent = ebArchivedName(ebArchived);
