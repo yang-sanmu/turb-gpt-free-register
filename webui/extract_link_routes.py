@@ -195,6 +195,58 @@ def register_routes(app) -> None:
             return jsonify({"ok": False, "error": f"{type(exc).__name__}: {exc}"}), 500
         return jsonify({"ok": True, **stats})
 
+    @app.post("/api/accounts/extract-link-batch/<int:run_id>/refresh-failed-at/preview")
+    def api_preview_refresh_failed_at(run_id: int):
+        """预览提链任务中失败项（默认 AT 失效）可查活刷新 AT 的账号数。"""
+        data = request.get_json(silent=True) or {}
+        if request.get_data() and not isinstance(data, dict):
+            return jsonify({"ok": False, "error": "请求体必须是有效的 JSON 对象"}), 400
+        unknown = set(data) - {"failure_categories", "skip_succeeded"}
+        if unknown:
+            return jsonify({"ok": False, "error": f"请求含未知参数：{', '.join(sorted(unknown))}"}), 400
+        try:
+            res = batch_extract_link_service.preview_live_refresh_for_failed(
+                run_id,
+                failure_categories=data.get("failure_categories"),
+                skip_succeeded=data.get("skip_succeeded", True),
+            )
+        except LookupError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 404
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        except Exception as exc:
+            return jsonify({"ok": False, "error": f"{type(exc).__name__}: {exc}"}), 500
+        return jsonify({"ok": True, **res})
+
+    @app.post("/api/accounts/extract-link-batch/<int:run_id>/refresh-failed-at")
+    def api_start_refresh_failed_at(run_id: int):
+        """对提链任务中指定失败分类（默认 AT 失效）的账号发起批量查活刷新 AT。"""
+        data = request.get_json(silent=True) or {}
+        if request.get_data() and not isinstance(data, dict):
+            return jsonify({"ok": False, "error": "请求体必须是有效的 JSON 对象"}), 400
+        unknown = set(data) - {"failure_categories", "workers", "skip_succeeded"}
+        if unknown:
+            return jsonify({"ok": False, "error": f"请求含未知参数：{', '.join(sorted(unknown))}"}), 400
+        try:
+            task, created, summary = batch_extract_link_service.start_live_refresh_for_failed(
+                run_id,
+                failure_categories=data.get("failure_categories"),
+                workers=data.get("workers"),
+                skip_succeeded=data.get("skip_succeeded", True),
+            )
+        except LookupError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 404
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        except Exception as exc:
+            return jsonify({"ok": False, "error": f"{type(exc).__name__}: {exc}"}), 500
+        return jsonify({
+            "ok": created,
+            "task": task,
+            **summary,
+            "error": "" if created else "已有正在进行的账号查活/巡检任务，请查看进度并等待完成",
+        }), 202 if created else 409
+
     @app.post("/api/accounts/extract-link-batch/<int:run_id>/check-payment-status")
     def api_check_batch_extract_payment_status(run_id: int):
         """检查一键提链成功项的 PIX 支付状态（暂仅支持 PIX）。"""

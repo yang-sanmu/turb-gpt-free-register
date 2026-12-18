@@ -371,6 +371,36 @@
   </div>
 </dialog>
 
+<!-- 4. 针对提链失败项启动查活刷新 AT 弹窗 -->
+<dialog id="extractBatchRefreshAtDialog" class="eb-dialog eb-dialog--start" aria-labelledby="ebRefreshAtTitle">
+  <form onsubmit="submitBatchExtractRefreshAt(event)">
+    <div class="eb-header">
+      <div class="eb-heading">
+        <h3 id="ebRefreshAtTitle">查活刷新失败项 AT</h3>
+        <p>复用批量查活队列刷新这些账号的 AT 并自动标记废号，完成后可回本任务重提</p>
+      </div>
+      <button class="eb-btn eb-close" type="button" aria-label="关闭查活刷新弹窗" onclick="document.getElementById('extractBatchRefreshAtDialog').close()">×</button>
+    </div>
+    <div class="eb-body">
+      <div id="ebRefreshAtTargetBox" class="eb-notice"></div>
+      <label class="eb-field" for="ebRefreshAtWorkers">查活并发线程数</label>
+      <input id="ebRefreshAtWorkers" class="eb-input" type="number" min="1" max="32" step="1" value="3" required>
+      <label style="display:flex;align-items:center;gap:8px;margin-top:12px;font-size:13px;cursor:pointer">
+        <input id="ebRefreshAtSkipSucceeded" type="checkbox" checked style="width:auto" onchange="previewBatchExtractRefreshAt()">
+        <span>跳过后来已提链成功的账号</span>
+      </label>
+      <div id="ebRefreshAtPreviewText" class="eb-notice" style="margin-top:12px" role="status">正在统计可刷新账号…</div>
+    </div>
+    <div class="eb-footer">
+      <span class="eb-hint">查活与提链使用独立队列，互不阻塞</span>
+      <div class="eb-footer-actions">
+        <button class="eb-btn" type="button" onclick="document.getElementById('extractBatchRefreshAtDialog').close()">取消</button>
+        <button class="eb-btn eb-btn--primary" id="ebBtnConfirmRefreshAt" type="submit" disabled>开始查活刷新 AT</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
 <script>
 (() => {
   const EB_STORAGE_KEY = 'gpt_console_extract_batch_active_run';
@@ -382,6 +412,11 @@
   let ebSourceRunId = null;
   let ebRetryFailureCategories = [];
   let ebSelectedFailureCategories = new Set();
+  let ebRefreshAtRunId = null;
+  let ebRefreshAtCategories = ['token_dead'];
+  let ebRefreshAtPreviewVersion = 0;
+  let ebRefreshAtEligibleCount = 0;
+  let ebRefreshAtSubmitting = false;
   let ebPreviewReady = false;
   let ebPreviewCount = 0;
   let ebPreviewVersion = 0;
@@ -1456,10 +1491,18 @@
           return `<button type="button" class="eb-cat-chip${active ? ' is-active' : ''}" data-eb-fail-cat="${ebEsc(c.key)}" onclick="toggleBatchExtractFailureCategory('${ebEsc(c.key)}')">${ebEsc(c.label || EB_FAILURE_CATEGORY_LABELS[c.key] || c.key)} (${Number(c.count || 0)})</button>`;
         }),
       ].join('');
-      const retrySelectedBtn = (!ebActiveRun && isTerminal && ebSelectedFailureCategories.size > 0 && selectedCount > 0)
-        ? `<button type="button" class="eb-btn eb-btn--sm eb-btn--primary" id="ebBtnRetryFailedCategories" onclick="retryBatchExtractFailedCategories()">重试所选失败类型 (${selectedCount})</button>`
-        : '';
-      catBarHtml = `<div class="eb-cat-bar"><div class="eb-cat-chips">${chipsHtml}</div>${retrySelectedBtn}</div>`;
+      const tokenDeadCount = Number((categories.find(c => c.key === 'token_dead'))?.count || 0);
+      const actions = [];
+      if (ebSelectedFailureCategories.size > 0 && selectedCount > 0) {
+        actions.push(`<button type="button" class="eb-btn eb-btn--sm" id="ebBtnRefreshFailedAt" onclick="openBatchExtractRefreshAtDialog()">查活刷新 AT (${selectedCount})</button>`);
+        if (!ebActiveRun && isTerminal) {
+          actions.push(`<button type="button" class="eb-btn eb-btn--sm eb-btn--primary" id="ebBtnRetryFailedCategories" onclick="retryBatchExtractFailedCategories()">重试所选失败类型 (${selectedCount})</button>`);
+        }
+      } else if (tokenDeadCount > 0) {
+        actions.push(`<button type="button" class="eb-btn eb-btn--sm" id="ebBtnRefreshFailedAt" onclick="openBatchExtractRefreshAtDialog(['token_dead'])">查活刷新 AT 失效 (${tokenDeadCount})</button>`);
+      }
+      const actionsHtml = actions.length ? `<div class="eb-subbar-actions">${actions.join('')}</div>` : '';
+      catBarHtml = `<div class="eb-cat-bar"><div class="eb-cat-chips">${chipsHtml}</div>${actionsHtml}</div>`;
     }
 
     if (!items.length) {
@@ -1823,6 +1866,109 @@
     const run = ebCurrentDetail?.run;
     if (!run) return;
     retryBatchExtractRun(Number(run.id), run.archived || '0', run.eligibility || 'all', 'history_skipped_canceled');
+  };
+
+  window.openBatchExtractRefreshAtDialog = async function (categories = null) {
+    const runId = Number(ebCurrentDetail?.run?.id || ebCurrentRunId || 0);
+    if (!runId) return;
+    const cats = Array.isArray(categories) && categories.length
+      ? categories.filter(Boolean)
+      : (ebSelectedFailureCategories.size ? Array.from(ebSelectedFailureCategories) : ['token_dead']);
+    ebRefreshAtRunId = runId;
+    ebRefreshAtCategories = cats.length ? cats : ['token_dead'];
+    ebRefreshAtEligibleCount = 0;
+
+    const existingWorkers = Number(document.getElementById('inspectionWorkers')?.value || 3);
+    const defaultWorkers = Number.isInteger(existingWorkers) && existingWorkers >= 1 && existingWorkers <= 32 ? existingWorkers : 3;
+    const workersEl = document.getElementById('ebRefreshAtWorkers');
+    if (workersEl) workersEl.value = String(defaultWorkers);
+    const skipEl = document.getElementById('ebRefreshAtSkipSucceeded');
+    if (skipEl) skipEl.checked = true;
+
+    const names = ebRefreshAtCategories.map(k => EB_FAILURE_CATEGORY_LABELS[k] || k).join('、');
+    const targetBox = document.getElementById('ebRefreshAtTargetBox');
+    if (targetBox) targetBox.textContent = `来源提链任务 #${runId} · 失败分类：${names}`;
+
+    const dlg = document.getElementById('extractBatchRefreshAtDialog');
+    if (dlg && !dlg.open) dlg.showModal();
+    await window.previewBatchExtractRefreshAt();
+  };
+
+  window.previewBatchExtractRefreshAt = async function () {
+    if (!ebRefreshAtRunId) return;
+    const ver = ++ebRefreshAtPreviewVersion;
+    ebRefreshAtEligibleCount = 0;
+    const btn = document.getElementById('ebBtnConfirmRefreshAt');
+    const textEl = document.getElementById('ebRefreshAtPreviewText');
+    if (btn) btn.disabled = true;
+    if (textEl) textEl.textContent = '正在统计可刷新账号…';
+    const skipSucceeded = !!document.getElementById('ebRefreshAtSkipSucceeded')?.checked;
+    try {
+      const r = await api(`/api/accounts/extract-link-batch/${ebRefreshAtRunId}/refresh-failed-at/preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          failure_categories: [...ebRefreshAtCategories],
+          skip_succeeded: skipSucceeded,
+        }),
+      });
+      if (ver !== ebRefreshAtPreviewVersion) return;
+      ebRefreshAtEligibleCount = Number(r.eligible_count || 0);
+      const parts = [`匹配失败项 ${Number(r.matched_count || 0)} 个`];
+      if (r.skipped_succeeded_count) parts.push(`跳过已提链成功 ${r.skipped_succeeded_count} 个`);
+      if (r.extract_busy_count) parts.push(`排除提链进行中 ${r.extract_busy_count} 个`);
+      if (r.excluded_deactivated_or_busy_count) parts.push(`排除已废/忙碌/已删 ${r.excluded_deactivated_or_busy_count} 个`);
+      if (textEl) {
+        textEl.textContent = ebRefreshAtEligibleCount > 0
+          ? `预计查活刷新 ${ebRefreshAtEligibleCount} 个账号（${parts.join('，')}）。`
+          : `当前没有可查活刷新的账号（${parts.join('，')}）。`;
+      }
+      if (btn) btn.disabled = ebRefreshAtSubmitting || ebRefreshAtEligibleCount < 1;
+    } catch (err) {
+      if (ver !== ebRefreshAtPreviewVersion) return;
+      if (textEl) textEl.textContent = '统计失败：' + err.message;
+      if (btn) btn.disabled = true;
+    }
+  };
+
+  window.submitBatchExtractRefreshAt = async function (event) {
+    event.preventDefault();
+    if (ebRefreshAtSubmitting || !ebRefreshAtRunId || ebRefreshAtEligibleCount < 1) return;
+    const workers = Number(document.getElementById('ebRefreshAtWorkers')?.value || 3);
+    if (!Number.isInteger(workers) || workers < 1 || workers > 32) {
+      ebFlashNotice('查活并发线程数必须为 1–32 的整数');
+      return;
+    }
+    const skipSucceeded = !!document.getElementById('ebRefreshAtSkipSucceeded')?.checked;
+    const btn = document.getElementById('ebBtnConfirmRefreshAt');
+    ebRefreshAtSubmitting = true;
+    if (btn) btn.disabled = true;
+    try {
+      const resp = await api(`/api/accounts/extract-link-batch/${ebRefreshAtRunId}/refresh-failed-at`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          failure_categories: [...ebRefreshAtCategories],
+          workers,
+          skip_succeeded: skipSucceeded,
+        }),
+      });
+      document.getElementById('extractBatchRefreshAtDialog').close();
+      document.getElementById('extractBatchProgressDialog').close();
+      const total = Number(resp?.task?.total_count ?? ebRefreshAtEligibleCount);
+      ebFlashNotice(`已启动查活刷新 AT（共 ${total} 个账号），完成后可回提链历史重试对应失败项`);
+      if (typeof openInspectionHistory === 'function') openInspectionHistory();
+    } catch (err) {
+      ebFlashNotice('启动查活刷新失败：' + err.message);
+      if (String(err.message || '').includes('已有正在进行的账号')) {
+        document.getElementById('extractBatchRefreshAtDialog').close();
+        document.getElementById('extractBatchProgressDialog').close();
+        if (typeof openInspectionHistory === 'function') openInspectionHistory();
+      }
+    } finally {
+      ebRefreshAtSubmitting = false;
+      if (btn) btn.disabled = ebRefreshAtEligibleCount < 1;
+    }
   };
 
   window.copyAllBatchExtractLinks = async function (fmt = 'links') {

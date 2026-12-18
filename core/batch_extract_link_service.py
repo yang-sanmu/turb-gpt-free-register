@@ -2083,6 +2083,178 @@ def export_succeeded_items(run_id: int) -> list[dict[str, Any]] | None:
     return [dict(r) for r in rows]
 
 
+def _normalize_live_refresh_categories(failure_categories: list[str] | None) -> list[str]:
+    if failure_categories is None:
+        return ["token_dead"]
+    if not isinstance(failure_categories, list):
+        raise ValueError("failure_categories 必须为字符串列表")
+    out: list[str] = []
+    for cat in failure_categories:
+        if not isinstance(cat, str):
+            raise ValueError("failure_categories 含无效类型")
+        c = cat.strip().lower()
+        if not c:
+            continue
+        if c not in FAILURE_CATEGORY_KEYS:
+            raise ValueError(f"未知的失败分类：{cat}")
+        if c not in out:
+            out.append(c)
+    return out or ["token_dead"]
+
+
+def _collect_failed_ids_for_live_refresh(
+    run_id: int,
+    *,
+    failure_categories: list[str] | None = None,
+    skip_succeeded: bool = True,
+) -> dict[str, Any]:
+    if not isinstance(skip_succeeded, bool):
+        raise ValueError("skip_succeeded 必须为布尔值")
+    clean_cats = _normalize_live_refresh_categories(failure_categories)
+    target_cats = set(clean_cats)
+    with closing(_conn()) as conn:
+        conn.execute("BEGIN")
+        row = conn.execute("SELECT id FROM batch_extract_link_runs WHERE id=?", (int(run_id),)).fetchone()
+        if row is None:
+            raise LookupError("一键提链任务不存在")
+        item_rows = conn.execute(
+            """SELECT account_id, failure_code, failure_type, error, message
+               FROM batch_extract_link_items
+               WHERE run_id=? AND status='failed'
+               ORDER BY completed_at DESC, id DESC""",
+            (int(run_id),),
+        ).fetchall()
+        matched_ids = list(dict.fromkeys(
+            int(r["account_id"])
+            for r in item_rows
+            if int(r["account_id"] or 0) > 0
+            and classify_failure(r["failure_code"], r["failure_type"], r["error"], r["message"]) in target_cats
+        ))
+        candidate_ids: list[int] = []
+        skipped_succeeded_count = 0
+        extract_busy_count = 0
+        missing_count = 0
+        if matched_ids:
+            ext_expr = "lower(trim(COALESCE(json_extract(payload, '$.extract_link_status'), '')))"
+            acc_rows = conn.execute(
+                f"SELECT id, ({ext_expr}) AS ext_st FROM accounts WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps(matched_ids),),
+            ).fetchall()
+            status_by_id = {int(r["id"]): str(r["ext_st"] or "") for r in acc_rows}
+            for aid in matched_ids:
+                if aid not in status_by_id:
+                    missing_count += 1
+                    continue
+                ext_st = status_by_id[aid]
+                if ext_st in ("queued", "running"):
+                    extract_busy_count += 1
+                    continue
+                if skip_succeeded and ext_st == "success":
+                    skipped_succeeded_count += 1
+                    continue
+                candidate_ids.append(aid)
+    if len(candidate_ids) > 10000:
+        raise ValueError("单次最多同时查活刷新 10000 个账号")
+    return {
+        "run_id": int(run_id),
+        "failure_categories": clean_cats,
+        "failure_category_labels": [FAILURE_CATEGORY_LABELS[c] for c in clean_cats],
+        "matched_ids": matched_ids,
+        "candidate_ids": candidate_ids,
+        "matched_count": len(matched_ids),
+        "skipped_succeeded_count": skipped_succeeded_count,
+        "extract_busy_count": extract_busy_count,
+        "missing_count": missing_count,
+    }
+
+
+def preview_live_refresh_for_failed(
+    run_id: int,
+    *,
+    failure_categories: list[str] | None = None,
+    skip_succeeded: bool = True,
+) -> dict[str, Any]:
+    """预览提链历史任务中指定失败分类可发起查活刷新 AT 的账号数量。"""
+    from core import account_inspection_service
+
+    collected = _collect_failed_ids_for_live_refresh(
+        run_id,
+        failure_categories=failure_categories,
+        skip_succeeded=skip_succeeded,
+    )
+    candidate_ids = collected["candidate_ids"]
+    if candidate_ids:
+        insp_preview = account_inspection_service.preview_inspection(
+            archived="all",
+            mode="live",
+            scope="selected",
+            account_ids=candidate_ids,
+        )
+        eligible_count = int(insp_preview.get("total_count") or 0)
+    else:
+        eligible_count = 0
+    inspection_excluded = max(0, len(candidate_ids) - eligible_count)
+    return {
+        "run_id": collected["run_id"],
+        "failure_categories": collected["failure_categories"],
+        "failure_category_labels": collected["failure_category_labels"],
+        "matched_count": collected["matched_count"],
+        "eligible_count": eligible_count,
+        "skipped_succeeded_count": collected["skipped_succeeded_count"],
+        "extract_busy_count": collected["extract_busy_count"],
+        "excluded_deactivated_or_busy_count": inspection_excluded + collected["missing_count"],
+        "default_workers": account_inspection_service.DEFAULT_WORKERS,
+        "max_workers": account_inspection_service.MAX_WORKERS,
+    }
+
+
+def start_live_refresh_for_failed(
+    run_id: int,
+    *,
+    failure_categories: list[str] | None = None,
+    workers: int | None = None,
+    skip_succeeded: bool = True,
+) -> tuple[dict[str, Any], bool, dict[str, Any]]:
+    """对提链历史任务中指定失败分类（默认 AT 失效）的账号启动一轮查活刷新 AT 任务。"""
+    from core import account_inspection_service
+
+    if workers is None:
+        workers_val = account_inspection_service.DEFAULT_WORKERS
+    elif type(workers) is not int or not 1 <= workers <= account_inspection_service.MAX_WORKERS:
+        raise ValueError(f"并发线程数必须为 1–{account_inspection_service.MAX_WORKERS} 的整数")
+    else:
+        workers_val = workers
+
+    collected = _collect_failed_ids_for_live_refresh(
+        run_id,
+        failure_categories=failure_categories,
+        skip_succeeded=skip_succeeded,
+    )
+    if not collected["matched_ids"]:
+        raise ValueError("该任务中没有符合所选失败分类的账号")
+    candidate_ids = collected["candidate_ids"]
+    if not candidate_ids:
+        raise ValueError("所选失败账号均已提链成功、正在提链中或已被删除，无需刷新 AT")
+
+    task, created = account_inspection_service.start_inspection(
+        workers=workers_val,
+        archived="all",
+        mode="live",
+        scope="selected",
+        account_ids=candidate_ids,
+    )
+    summary = {
+        "run_id": collected["run_id"],
+        "failure_categories": collected["failure_categories"],
+        "failure_category_labels": collected["failure_category_labels"],
+        "matched_count": collected["matched_count"],
+        "candidate_count": len(candidate_ids),
+        "skipped_succeeded_count": collected["skipped_succeeded_count"],
+        "extract_busy_count": collected["extract_busy_count"],
+    }
+    return task, created, summary
+
+
 def _sync_account_if_matching_unknown(acc_id: int, tid: str, update_payload: dict[str, Any]) -> bool:
     """仅当账号表仍处于待确认且 job_id 匹配同一远端 taskId 时回写，防止旧批次核对覆盖同账号较新的成功/状态。"""
     with db._LOCK:

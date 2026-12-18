@@ -17,6 +17,7 @@ function createHarness() {
   const execCopyAppendedTo = [];
   let execCopyResult = true;
   let accountsReloaded = 0;
+  let inspectionHistoryOpened = 0;
   let startedRun = false;
   let deferStatusResolve = null;
   const deferredDetailResolvers = new Map();
@@ -103,6 +104,7 @@ function createHarness() {
     showToast(msg) { toasts.push(msg); },
     loadAccounts() { accountsReloaded++; },
     loadSummary() {},
+    openInspectionHistory() { inspectionHistoryOpened++; },
     esc(v) {
       return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     },
@@ -181,6 +183,7 @@ function createHarness() {
           const allFailed = [
             { id: 801, account_id: 81, email: 'fail81@example.test', status: 'failed', failure_code: 'PIX_INELIGIBLE', failure_category: 'ineligible', failure_category_label: '资格不符', error: 'PIX ineligible 今日应付非 0', remote_task_id: 'b88', completed_at: '2026-12-15T22:00:00' },
             { id: 805, account_id: 85, email: 'net85@example.test', status: 'failed', failure_code: 'PIX_ERROR', failure_category: 'upstream_network', failure_category_label: '上游 / 网络异常', error: 'PIX error payment_pages/init [400]', remote_task_id: 'b88', completed_at: '2026-12-15T22:01:00' },
+            { id: 806, account_id: 86, email: 'dead86@example.test', status: 'failed', failure_code: 'PIX_TOKEN_DEAD', failure_category: 'token_dead', failure_category_label: 'AT 失效', error: 'PIX token_dead AT 已失效', remote_task_id: 'b88', completed_at: '2026-12-15T22:02:00' },
           ];
           const shownFailed = catFilter.length ? allFailed.filter(it => catFilter.includes(it.failure_category)) : allFailed;
           return Promise.resolve({
@@ -189,17 +192,18 @@ function createHarness() {
               id: 88, status: 'stopped', provider: 'pix', provider_label: 'Colorarr PIX', link_type: 'pix',
               eligibility: 'all', scope: 'all', archived: '0', created_at: '2026-12-15T21:47:43',
               finished_at: '2026-12-15T22:03:19',
-              total_count: 6, processed_count: 6, succeeded_count: 1, active_count: 0, pending_count: 0,
-              failed_count: 2, skipped_count: 1, canceled_count: 1, unknown_count: 1,
+              total_count: 7, processed_count: 7, succeeded_count: 1, active_count: 0, pending_count: 0,
+              failed_count: 3, skipped_count: 1, canceled_count: 1, unknown_count: 1,
               can_stop: false, can_force_cancel: false,
             },
             succeeded_total: 1,
             succeeded: [],
             active_items: [],
-            failed_total: 2,
+            failed_total: 3,
             failed_filtered_total: shownFailed.length,
             failed_categories: [
               { key: 'ineligible', label: '资格不符', count: 1 },
+              { key: 'token_dead', label: 'AT 失效', count: 1 },
               { key: 'upstream_network', label: '上游 / 网络异常', count: 1 },
             ],
             failed: shownFailed,
@@ -346,6 +350,25 @@ function createHarness() {
       if (url === '/api/accounts/71/check-payment-status') {
         return Promise.resolve({ ok: true, account_id: 71, payment_status: 'succeeded', payment_status_label: '已支付' });
       }
+      if (url === '/api/accounts/extract-link-batch/88/refresh-failed-at/preview') {
+        const body = JSON.parse(opts.body);
+        return Promise.resolve({
+          ok: true,
+          run_id: 88,
+          failure_categories: body.failure_categories || ['token_dead'],
+          matched_count: 1,
+          eligible_count: 1,
+          skipped_succeeded_count: 0,
+          extract_busy_count: 0,
+          excluded_deactivated_or_busy_count: 0,
+        });
+      }
+      if (url === '/api/accounts/extract-link-batch/88/refresh-failed-at') {
+        return Promise.resolve({
+          ok: true,
+          task: { id: 501, status: 'queued', mode: 'live', total_count: 1 },
+        });
+      }
       if (url === '/api/accounts/extract-link-batch/42/stop') {
         return Promise.resolve({ ok: true, force: false });
       }
@@ -365,6 +388,7 @@ function createHarness() {
     setExecCopyResult(v) { execCopyResult = v; },
     setStartedRun(v) { startedRun = v; },
     get accountsReloaded() { return accountsReloaded; },
+    get inspectionHistoryOpened() { return inspectionHistoryOpened; },
   };
 }
 
@@ -609,21 +633,49 @@ function createHarness() {
   assert.equal(fakeAccPayBtn.disabled, false);
   assert.equal(fakeAccPayBtn.textContent, '查支付');
 
-  // 9. 失败与跳过/取消拆分为两个独立标签页，且支持失败分类筛选与指定分类重试、以及独立的“重试跳过/取消项”
+  // 9. 失败与跳过/取消拆分为两个独立标签页，且支持失败分类筛选、指定分类重试、一键查活刷新 AT、以及独立的“重试跳过/取消项”
   h.setStartedRun(false); // 确保无活跃任务，展示历史重试按钮
   h.context.openBatchExtractProgress(88, 'failed');
   await flush();
-  assert.equal(h.makeEl('ebTabCountFailed').textContent, '2');
+  assert.equal(h.makeEl('ebTabCountFailed').textContent, '3');
   assert.equal(h.makeEl('ebTabCountSkippedCanceled').textContent, '3');
   assert.equal(h.makeEl('ebPanelFailed').hidden, false);
   assert.equal(h.makeEl('ebPanelSkippedCanceled').hidden, true);
   assert.match(h.makeEl('ebFailedContent').innerHTML, /fail81@example\.test/);
   assert.match(h.makeEl('ebFailedContent').innerHTML, /net85@example\.test/);
+  assert.match(h.makeEl('ebFailedContent').innerHTML, /dead86@example\.test/);
   assert.match(h.makeEl('ebFailedContent').innerHTML, /资格不符 \(1\)/);
+  assert.match(h.makeEl('ebFailedContent').innerHTML, /AT 失效 \(1\)/);
   assert.match(h.makeEl('ebFailedContent').innerHTML, /上游 \/ 网络异常 \(1\)/);
+  assert.match(h.makeEl('ebFailedContent').innerHTML, /查活刷新 AT 失效 \(1\)/);
   assert.doesNotMatch(h.makeEl('ebFailedContent').innerHTML, /cancel83@example\.test/);
   assert.equal(h.makeEl('ebBtnRetryFailed').hidden, false);
   assert.equal(h.makeEl('ebBtnRetrySkippedCanceled').hidden, false);
+
+  // 一键查活刷新 AT 失效弹窗：统计预览并启动批量查活后打开账号任务进度
+  h.makeEl('inspectionWorkers').value = '5';
+  await h.context.openBatchExtractRefreshAtDialog(['token_dead']);
+  await flush();
+  assert.equal(h.makeEl('extractBatchRefreshAtDialog').open, true);
+  assert.equal(h.makeEl('ebRefreshAtWorkers').value, '5');
+  assert.match(h.makeEl('ebRefreshAtTargetBox').textContent, /AT 失效/);
+  assert.match(h.makeEl('ebRefreshAtPreviewText').textContent, /预计查活刷新 1 个账号/);
+  assert.equal(h.makeEl('ebBtnConfirmRefreshAt').disabled, false);
+  const prevOpenHist = h.inspectionHistoryOpened;
+  await h.context.submitBatchExtractRefreshAt({ preventDefault() {} });
+  await flush();
+  const refreshStartReq = [...h.requests].reverse().find(r => r.url === '/api/accounts/extract-link-batch/88/refresh-failed-at');
+  assert.deepEqual(JSON.parse(refreshStartReq.opts.body), {
+    failure_categories: ['token_dead'],
+    workers: 5,
+    skip_succeeded: true,
+  });
+  assert.equal(h.makeEl('extractBatchRefreshAtDialog').open, false);
+  assert.equal(h.makeEl('extractBatchProgressDialog').open, false);
+  assert.equal(h.inspectionHistoryOpened, prevOpenHist + 1);
+  // 重新打开任务 #88 继续后续断言
+  h.context.openBatchExtractProgress(88, 'failed');
+  await flush();
 
   // 勾选“上游 / 网络异常”分类芯片：列表只显示该分类，并展示“重试所选失败类型”
   h.context.toggleBatchExtractFailureCategory('upstream_network');

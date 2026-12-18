@@ -1076,6 +1076,110 @@ class BatchExtractLinkTests(unittest.TestCase):
         self.assertEqual(pr.status_code, 200)
         self.assertEqual(pr.get_json()["total_count"], 1)
 
+    def test_refresh_failed_at_preview_and_start_live_inspection(self):
+        app = create_app(auth_code="test-auth-code")
+        client = app.test_client()
+        client.post("/login", data={"auth_code": "test-auth-code", "next": "/"})
+
+        extra_accounts = [
+            {"id": 401, "email": "dead401@example.test", "access_token": "tok-401", "current_plan_type": "free", "extract_link_status": "failed"},
+            {"id": 402, "email": "deact402@example.test", "access_token": "tok-402", "current_plan_type": "free", "live_check_status": "deactivated", "extract_link_status": "failed"},
+            {"id": 403, "email": "succ403@example.test", "access_token": "tok-403", "current_plan_type": "free", "extract_link_status": "success"},
+            {"id": 404, "email": "inelig404@example.test", "access_token": "tok-404", "current_plan_type": "free", "extract_link_status": "failed"},
+            {"id": 405, "email": "busy405@example.test", "access_token": "tok-405", "current_plan_type": "free", "extract_link_status": "running"},
+        ]
+        with svc.closing(svc._conn()) as conn, conn:
+            for acc in extra_accounts:
+                conn.execute(
+                    """INSERT INTO accounts(id, email, status, archived, created_at, updated_at, payload)
+                       VALUES (?, ?, 'ok', 0, '2026-12-10T10:00:00', '2026-12-10T10:00:00', ?)""",
+                    (acc["id"], acc["email"], json.dumps(acc, ensure_ascii=False)),
+                )
+            run_payload = {
+                "id": 101, "status": "completed", "provider": "pix", "provider_label": "Colorarr PIX",
+                "link_type": "pix", "archived": "0", "eligibility": "all", "scope": "all",
+                "skip_succeeded": True, "workers": 10, "source_run_id": None, "lumen_options": None,
+                "created_at": "2026-12-15T23:32:42", "finished_at": "2026-12-15T23:46:30",
+                "total_count": 5, "pending_count": 0, "queued_count": 0, "running_count": 0,
+                "active_count": 0, "succeeded_count": 0, "failed_count": 5, "skipped_count": 0,
+                "canceled_count": 0, "unknown_count": 0, "processed_count": 5, "error": "",
+            }
+            conn.execute(
+                """INSERT INTO batch_extract_link_runs(id, status, provider, link_type, created_at, finished_at, payload)
+                   VALUES (101, 'completed', 'pix', 'pix', '2026-12-15T23:32:42', '2026-12-15T23:46:30', ?)""",
+                (json.dumps(run_payload, ensure_ascii=False),),
+            )
+            items = [
+                (101, 401, "dead401@example.test", "PIX token_dead AT 已失效（check_coupon 401）"),
+                (101, 402, "deact402@example.test", "PIX token_dead AT 已失效（check_coupon 401）"),
+                (101, 403, "succ403@example.test", "PIX token_dead AT 已失效（check_coupon 401）"),
+                (101, 404, "inelig404@example.test", "PIX ineligible 今日应付非 0（amount=9990）"),
+                (101, 405, "busy405@example.test", "PIX token_dead AT 已失效（check_coupon 401）"),
+            ]
+            for rid, aid, email, err in items:
+                conn.execute(
+                    """INSERT INTO batch_extract_link_items
+                       (run_id, account_id, email, status, link_type, message, error, failure_code, failure_type, updated_at, completed_at)
+                       VALUES (?, ?, ?, 'failed', 'pix', ?, ?, '', '', '2026-12-15T23:46:00', '2026-12-15T23:46:00')""",
+                    (rid, aid, email, err, err),
+                )
+
+        # 默认仅针对 token_dead：共匹配 4 个（401 活、402 已废、403 已提链成功、405 提链中），仅 401 可立即查活刷新
+        prev = svc.preview_live_refresh_for_failed(101)
+        self.assertEqual(prev["failure_categories"], ["token_dead"])
+        self.assertEqual(prev["matched_count"], 4)
+        self.assertEqual(prev["eligible_count"], 1)
+        self.assertEqual(prev["skipped_succeeded_count"], 1)
+        self.assertEqual(prev["extract_busy_count"], 1)
+        self.assertEqual(prev["excluded_deactivated_or_busy_count"], 1)
+
+        # 关闭跳过已提链成功时，403 也纳入待刷新
+        prev_all = svc.preview_live_refresh_for_failed(101, skip_succeeded=False)
+        self.assertEqual(prev_all["eligible_count"], 2)
+        self.assertEqual(prev_all["skipped_succeeded_count"], 0)
+
+        pr = client.post(
+            "/api/accounts/extract-link-batch/101/refresh-failed-at/preview",
+            json={"failure_categories": ["token_dead"], "skip_succeeded": True},
+            headers={"Accept-Encoding": "identity"},
+        )
+        self.assertEqual(pr.status_code, 200)
+        self.assertEqual(pr.get_json()["eligible_count"], 1)
+
+        with patch("core.account_inspection_service.start_inspection", return_value=({"id": 77, "status": "queued", "mode": "live", "total_count": 1}, True)) as mock_start:
+            sr = client.post(
+                "/api/accounts/extract-link-batch/101/refresh-failed-at",
+                json={"failure_categories": ["token_dead"], "workers": 5, "skip_succeeded": True},
+                headers={"Accept-Encoding": "identity"},
+            )
+            self.assertEqual(sr.status_code, 202)
+            body = sr.get_json()
+            self.assertTrue(body["ok"])
+            self.assertEqual(body["task"]["id"], 77)
+            mock_start.assert_called_once()
+            kwargs = mock_start.call_args.kwargs
+            self.assertEqual(kwargs["workers"], 5)
+            self.assertEqual(kwargs["archived"], "all")
+            self.assertEqual(kwargs["mode"], "live")
+            self.assertEqual(kwargs["scope"], "selected")
+            self.assertEqual(set(kwargs["account_ids"]), {401, 402})
+
+        # 若已有进行中的账号任务，返回 409
+        with patch("core.account_inspection_service.start_inspection", return_value=({"id": 77, "status": "running"}, False)):
+            conflict = client.post(
+                "/api/accounts/extract-link-batch/101/refresh-failed-at",
+                json={"failure_categories": ["token_dead"], "workers": 3},
+                headers={"Accept-Encoding": "identity"},
+            )
+            self.assertEqual(conflict.status_code, 409)
+            self.assertFalse(conflict.get_json()["ok"])
+
+        # 非法参数与不存在任务
+        bad_workers = client.post("/api/accounts/extract-link-batch/101/refresh-failed-at", json={"workers": 99})
+        self.assertEqual(bad_workers.status_code, 400)
+        not_found = client.post("/api/accounts/extract-link-batch/99999/refresh-failed-at", json={})
+        self.assertEqual(not_found.status_code, 404)
+
     def test_split_failed_vs_skipped_canceled_detail_and_separate_retries(self):
         # 构造一个已结束任务：同时包含 succeeded(1)、failed(201)、skipped(202)、canceled(203)、result_unknown(204)
         extra_accounts = [
