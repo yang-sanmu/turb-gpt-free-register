@@ -38,7 +38,7 @@ function makeButton(attrs = {}) {
   };
 }
 
-function createPanelHarness() {
+function createPanelHarness(options = {}) {
   const wrapCls = new Set();
   const wrap = {
     classList: {
@@ -92,11 +92,8 @@ function createPanelHarness() {
     panelId: 'panelPaid',
     fromId: 'fromPaid',
     toId: 'toPaid',
-    defaultLabel: '💳 支付日期',
-    icon: '💳',
-    allowOpenStart: true,
-    beforeDays: [3, 5],
     onApply: () => applied.push({ from: fromInput.value, to: toInput.value }),
+    ...options,
   });
 
   return {
@@ -107,7 +104,12 @@ function createPanelHarness() {
   };
 }
 
-const h = createPanelHarness();
+const h = createPanelHarness({
+  defaultLabel: '💳 支付日期',
+  icon: '💳',
+  allowOpenStart: true,
+  beforeDays: [3, 5],
+});
 assert.equal(h.btn.textContent, '💳 支付日期');
 assert.equal(h.btn.classList.contains('is-active'), false);
 
@@ -170,6 +172,52 @@ assert.equal(h.toInput.value, '');
 assert.equal(h.btn.textContent, '💳 支付日期');
 assert.equal(h.btn.classList.contains('is-active'), false);
 assert.deepEqual(h.applied[h.applied.length - 1], { from: '', to: '' });
+
+// 2b) Default bindDateFilterPanel (used by accounts & codex 日期筛选) exposes 3天前 / 5天前
+for (const btnId of ['btnDateFilterAccountsV2', 'btnDateFilterCodexV2']) {
+  const m = indexHtml.match(new RegExp(`bindDateFilterPanel\\(\\{\\s*btnId:\\s*'${btnId}'[\\s\\S]*?\\n\\s*\\}\\);`));
+  assert.ok(m, `${btnId} should be bound via bindDateFilterPanel`);
+  assert.doesNotMatch(m[0], /beforeDays\s*:\s*\[\s*\]/, `${btnId} should inherit default beforeDays`);
+}
+const dh = createPanelHarness();
+assert.equal(dh.btn.textContent, '📅 日期筛选');
+let lastExpStr = '';
+for (const days of [3, 5]) {
+  const expectedEnd = new Date();
+  expectedEnd.setDate(expectedEnd.getDate() - days);
+  lastExpStr = fmtLocal(expectedEnd);
+  dh.btn.trigger('click');
+  assert.match(dh.panel.innerHTML, new RegExp(`data-quick-date="before-${days}"[^>]*>${days}天前</button>`));
+  const qb = dh.findQuick(`before-${days}`);
+  assert.ok(qb, `default panel should expose before-${days}`);
+  qb.trigger('click');
+  assert.equal(dh.fromInput.value, '');
+  assert.equal(dh.toInput.value, lastExpStr);
+  assert.equal(dh.btn.textContent, `📅 截至 ${lastExpStr}`);
+  assert.equal(dh.btn.classList.contains('is-active'), true);
+}
+assert.equal(dh.applied.length, 2);
+// Partial click followed by outside click restores the open-ended cutoff
+dh.btn.trigger('click');
+dh.findDate(allDates[10]).trigger('click');
+assert.equal(dh.findQuick('from-start'), undefined, 'default panel should not expose 仅起始日起');
+dh.clickOutside();
+assert.equal(dh.fromInput.value, '');
+assert.equal(dh.toInput.value, lastExpStr);
+assert.equal(dh.btn.textContent, `📅 截至 ${lastExpStr}`);
+assert.equal(dh.applied.length, 2);
+// Clear resets default panel
+dh.btn.trigger('click');
+dh.findQuick('clear').trigger('click');
+assert.equal(dh.fromInput.value, '');
+assert.equal(dh.toInput.value, '');
+assert.equal(dh.btn.textContent, '📅 日期筛选');
+assert.equal(dh.btn.classList.contains('is-active'), false);
+// Explicit empty beforeDays still disables those buttons
+const noBefore = createPanelHarness({ beforeDays: [] });
+noBefore.btn.trigger('click');
+assert.equal(noBefore.findQuick('before-3'), undefined);
+assert.equal(noBefore.findQuick('before-5'), undefined);
 
 // 3) Verify _planCell displays estimated payment time and source tooltip
 const planHelpersSource = indexHtml.match(/function _fmtPlanTime\([\s\S]*?\nfunction _planAction\(/)[0]
