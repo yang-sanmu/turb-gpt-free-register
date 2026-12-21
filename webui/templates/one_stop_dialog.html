@@ -166,6 +166,63 @@
         </label>
       </div>
 
+      <!-- 一条龙到账后自动上架链动小铺预设 -->
+      <div id="osAutoListBox" class="os-box">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700;cursor:pointer">
+            <input id="osAutoListEnabled" type="checkbox" style="width:auto" onchange="onOneStopAutoListToggle()">
+            <span>🛒 到账后自动上架到链动小铺（成功一个即触发，无需等全部完成）</span>
+          </label>
+          <button class="os-btn os-btn--sm" type="button" id="osBtnRefreshAutoListGoods" onclick="loadOneStopAutoListGoods(true)" hidden>刷新商品</button>
+        </div>
+        <div id="osAutoListFields" style="margin-top:10px" hidden>
+          <div id="osAutoListWarn" class="os-notice os-notice--warn" style="margin-bottom:10px" hidden></div>
+          <div class="os-grid">
+            <div>
+              <label class="os-field" style="margin-top:0" for="osAutoListGoodsSelect">目标上架商品</label>
+              <select id="osAutoListGoodsSelect" class="os-select" onchange="onOneStopAutoListGoodsChange()">
+                <option value="">加载商品列表中…</option>
+              </select>
+            </div>
+            <div>
+              <label class="os-field" style="margin-top:0" for="osAutoListUnitCost">本批单号成本（留空动态继承商品默认成本）</label>
+              <input id="osAutoListUnitCost" class="os-input" type="number" min="0" max="1000000" step="0.01" placeholder="留空继承商品默认成本">
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:10px;font-size:12px">
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input id="osAutoListAutoGenOtp" type="checkbox" checked style="width:auto">自动生成缺失取码链接</label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input id="osAutoListRemoveRepeat" type="checkbox" checked style="width:auto">去重卡密</label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input id="osAutoListFirstPriority" type="checkbox" style="width:auto">优先售出</label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input id="osAutoListSkipConfirmedPlus" type="checkbox" style="width:auto">跳过已确认Plus且近期查活正常</label>
+          </div>
+          <details style="margin-top:8px;font-size:12px">
+            <summary style="cursor:pointer;font-weight:600;color:#334155">刷新 AT 与延时重试参数（默认 2 并发 · 最多重试 3 次 · 缓冲 10s · 非 Plus 60s 复查）</summary>
+            <div class="os-grid" style="margin-top:8px">
+              <div>
+                <label class="os-field" style="margin-top:0" for="osAutoListWorkers">刷新 AT 并发数（1–8）</label>
+                <input id="osAutoListWorkers" class="os-input" type="number" min="1" max="8" step="1" value="2">
+              </div>
+              <div>
+                <label class="os-field" style="margin-top:0" for="osAutoListMaxRetries">失败自动重试次数（0–5）</label>
+                <input id="osAutoListMaxRetries" class="os-input" type="number" min="0" max="5" step="1" value="3">
+              </div>
+              <div>
+                <label class="os-field" style="margin-top:0" for="osAutoListRetryDelay">重试基础延时（秒，递增退避）</label>
+                <input id="osAutoListRetryDelay" class="os-input" type="number" min="5" max="600" step="5" value="30">
+              </div>
+              <div>
+                <label class="os-field" style="margin-top:0" for="osAutoListInitialDelay">到账后初始缓冲（秒）</label>
+                <input id="osAutoListInitialDelay" class="os-input" type="number" min="0" max="300" step="5" value="10">
+              </div>
+              <div>
+                <label class="os-field" style="margin-top:0" for="osAutoListFreeRecheckDelay">非 Plus 延时复查（秒，0 关闭）</label>
+                <input id="osAutoListFreeRecheckDelay" class="os-input" type="number" min="0" max="600" step="10" value="60">
+              </div>
+            </div>
+          </details>
+        </div>
+      </div>
+
       <div class="os-notice" style="margin-top:14px;margin-bottom:0;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
         <div id="osPreviewText" role="status">正在统计预计执行账号…</div>
         <button class="os-btn os-btn--sm" type="button" onclick="previewOneStopRun()">重新统计</button>
@@ -246,6 +303,7 @@
       <div class="os-subbar">
         <span style="font-size:12px;color:#64748b">支付后原 AT 通常必过期：推荐点上方「一键刷新AT」（刷新 AT + 查套餐 + 付费号顺便刷新限额）；「一键查套餐 / 一键查限额」仅使用现有 AT，均自动选中当前页签全部账号。</span>
         <div class="os-subbar-actions">
+          <button type="button" class="os-btn os-btn--sm os-btn--good" id="osBtnWzypAutoList" onclick="openOneStopWzypAutoList()" disabled title="先刷新AT验证为Plus后，一键上架已到账账号到链动小铺（进行中任务同时启用流式自动上架）">一键上架小铺</button>
           <button type="button" class="os-btn os-btn--sm" onclick="copyOneStopExport('emails')">复制邮箱</button>
           <button type="button" class="os-btn os-btn--sm" onclick="copyOneStopExport('login_credentials')">复制凭据</button>
           <button type="button" class="os-btn os-btn--sm" onclick="copyOneStopExport('login_credentials_with_otp')">复制凭据(含取码链接)</button>
@@ -253,6 +311,7 @@
           <button type="button" class="os-btn os-btn--sm" onclick="downloadOneStopExport('login_credentials_with_otp')">下载凭据(含取码)</button>
         </div>
       </div>
+      <div id="osWzypListBar"></div>
       <div class="os-table-wrap">
         <table class="os-table">
           <thead>
@@ -261,6 +320,7 @@
               <th>实际到账时间</th>
               <th>实时套餐</th>
               <th>限额</th>
+              <th>小铺状态</th>
               <th>说明</th>
               <th>操作</th>
             </tr>
@@ -422,6 +482,8 @@
   let osToastTimer = null;
   let osPreviewSeq = 0;
   let osDetailSeq = 0;
+  let osAutoListGoods = [];
+  let osAutoListConfigured = false;
 
   function _flash(msg) {
     const el = document.getElementById('osInlineToast');
@@ -548,8 +610,98 @@
     if (batchName) pOpts.batch_name = batchName;
     if (targetRaw) pOpts.target_count = Number(targetRaw);
     body.provider_options = pOpts;
+
+    if (document.getElementById('osAutoListEnabled')?.checked) {
+      const gid = Number(document.getElementById('osAutoListGoodsSelect')?.value || 0);
+      const costRaw = String(document.getElementById('osAutoListUnitCost')?.value ?? '').trim();
+      body.auto_list = {
+        enabled: true,
+        goods_id: gid || null,
+        unit_cost: costRaw !== '' ? Number(costRaw) : null,
+        auto_generate_otp: Boolean(document.getElementById('osAutoListAutoGenOtp')?.checked),
+        remove_repeat: Boolean(document.getElementById('osAutoListRemoveRepeat')?.checked),
+        first_priority: Boolean(document.getElementById('osAutoListFirstPriority')?.checked),
+        skip_confirmed_plus: Boolean(document.getElementById('osAutoListSkipConfirmedPlus')?.checked),
+        refresh_workers: Number(document.getElementById('osAutoListWorkers')?.value || 2),
+        max_retries: Number(document.getElementById('osAutoListMaxRetries')?.value ?? 3),
+        retry_base_delay_sec: Number(document.getElementById('osAutoListRetryDelay')?.value || 30),
+        initial_delay_sec: Number(document.getElementById('osAutoListInitialDelay')?.value ?? 10),
+        free_recheck_delay_sec: Number(document.getElementById('osAutoListFreeRecheckDelay')?.value ?? 60),
+      };
+    }
     return body;
   }
+
+  window.onOneStopAutoListGoodsChange = function () {
+    const gid = Number(document.getElementById('osAutoListGoodsSelect')?.value || 0);
+    const inp = document.getElementById('osAutoListUnitCost');
+    if (!inp) return;
+    const g = osAutoListGoods.find(x => Number(x.goods_id) === gid);
+    if (g && g.default_cost !== null && g.default_cost !== undefined) {
+      inp.placeholder = `留空继承商品默认成本（¥${Number(g.default_cost).toFixed(2)}）`;
+    } else if (g) {
+      inp.placeholder = '留空继承商品默认成本（该商品暂未设默认成本）';
+    } else {
+      inp.placeholder = '留空继承商品默认成本';
+    }
+  };
+
+  window.loadOneStopAutoListGoods = async function (forceRefresh = false) {
+    const btn = document.getElementById('osBtnRefreshAutoListGoods');
+    const warnEl = document.getElementById('osAutoListWarn');
+    const sel = document.getElementById('osAutoListGoodsSelect');
+    if (btn) btn.disabled = true;
+    try {
+      const [st, gRes] = await Promise.all([
+        api('/api/wzyp/status'),
+        api(forceRefresh ? '/api/wzyp/goods?refresh=1' : '/api/wzyp/goods'),
+      ]);
+      osAutoListConfigured = Boolean(st?.configured);
+      osAutoListGoods = Array.isArray(gRes?.goods) ? gRes.goods : [];
+      if (warnEl) {
+        if (!osAutoListConfigured) {
+          warnEl.hidden = false;
+          warnEl.textContent = '尚未配置链动小铺连接凭证，请先在「卡网统计 → 连接配置」完成配置后再开启自动上架。';
+        } else {
+          warnEl.hidden = true;
+          warnEl.textContent = '';
+        }
+      }
+      if (sel) {
+        const curSel = Number(sel.value || 0) || (osAutoListGoods.length === 1 ? Number(osAutoListGoods[0].goods_id) : 0);
+        if (!osAutoListGoods.length) {
+          sel.innerHTML = '<option value="">暂无商品（请点击右侧刷新商品）</option>';
+        } else {
+          sel.innerHTML = '<option value="">请选择目标上架商品…</option>' + osAutoListGoods.map(g => {
+            const stText = Number(g.remote_status) === 1 ? '上架中' : '已下架';
+            const costTip = g.default_cost !== null && g.default_cost !== undefined ? ` · 默认成本¥${Number(g.default_cost).toFixed(2)}` : '';
+            const lbl = `${g.name} (#${g.goods_id} · ¥${Number(g.price || 0).toFixed(2)} · 库存${g.stock_count || 0} · ${stText}${costTip})`;
+            return `<option value="${_esc(g.goods_id)}" ${Number(g.goods_id) === curSel ? 'selected' : ''}>${_esc(lbl)}</option>`;
+          }).join('');
+        }
+      }
+      onOneStopAutoListGoodsChange();
+      if (forceRefresh) _flash(`已刷新 ${osAutoListGoods.length} 个链动小铺商品`);
+    } catch (err) {
+      if (warnEl) {
+        warnEl.hidden = false;
+        warnEl.textContent = '加载小铺商品失败：' + (err.message || err);
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  window.onOneStopAutoListToggle = function () {
+    const enabled = Boolean(document.getElementById('osAutoListEnabled')?.checked);
+    const fields = document.getElementById('osAutoListFields');
+    const refBtn = document.getElementById('osBtnRefreshAutoListGoods');
+    if (fields) fields.hidden = !enabled;
+    if (refBtn) refBtn.hidden = !enabled;
+    if (enabled && !osAutoListGoods.length) {
+      void loadOneStopAutoListGoods(false);
+    }
+  };
 
   function _renderStartRemoteStatus(info) {
     const badge = document.getElementById('osProviderBadge');
@@ -667,6 +819,11 @@
     if (skipRemoteInput) skipRemoteInput.checked = true;
     if (skipSuccInput) skipSuccInput.checked = true;
     if (!retry?.scope && eligAll) eligAll.checked = true;
+    const autoListEn = document.getElementById('osAutoListEnabled');
+    const autoListCost = document.getElementById('osAutoListUnitCost');
+    if (autoListEn) autoListEn.checked = false;
+    if (autoListCost) autoListCost.value = '';
+    onOneStopAutoListToggle();
     const startErr = document.getElementById('osStartErrorBox');
     if (startErr) { startErr.hidden = true; startErr.textContent = ''; }
     const dlg = document.getElementById('oneStopStartDialog');
@@ -683,6 +840,9 @@
     if (submitBtn) submitBtn.disabled = true;
     try {
       const body = _buildSelectionPayload();
+      if (body.auto_list?.enabled && !body.auto_list.goods_id) {
+        throw new Error('已勾选自动上架小铺，请先选择目标上架商品');
+      }
       const res = await _postJson('/api/one-stop/runs', body);
       document.getElementById('oneStopStartDialog')?.close();
       if (res.run && res.run.id) {
@@ -834,6 +994,14 @@
 
   function _hasActiveSucceededChecks(data) {
     const list = data?.succeeded || [];
+    const job = data?.wzyp_list_job || null;
+    if (job && (
+      job.status === 'active'
+      || Number(job.refreshing_at_count || 0) > 0
+      || Number(job.listing_count || 0) > 0
+    )) {
+      return true;
+    }
     return list.some(it =>
       ['queued', 'running'].includes(it.quota_check_status)
       || ['queued', 'running'].includes(it.live_check_status)
@@ -919,11 +1087,29 @@
 
     _renderRemotePanel(run);
 
+    // 链动小铺自动上架汇总栏与一键上架按钮
+    const wzypJob = data.wzyp_list_job || null;
+    const wzypBtn = document.getElementById('osBtnWzypAutoList');
+    if (wzypBtn) {
+      const hasAnyOrRunning = Number(data.succeeded_total || 0) > 0 || isActive;
+      wzypBtn.disabled = !osCurrentRunId || !hasAnyOrRunning;
+    }
+    const wzypBar = document.getElementById('osWzypListBar');
+    if (wzypBar) {
+      wzypBar.innerHTML = (wzypJob && typeof window.renderBatchAutoListBarHtml === 'function')
+        ? window.renderBatchAutoListBarHtml(wzypJob, {
+            sourceType: 'one_stop',
+            sourceRunId: Number(osCurrentRunId || 0),
+            refreshFnName: 'refreshOneStopProgress',
+          })
+        : '';
+    }
+
     // 已到账表
     const succBody = document.getElementById('osTbodySucceeded');
     const succList = data.succeeded || [];
     if (!succList.length) {
-      succBody.innerHTML = '<tr><td colspan="6"><div class="os-empty"><strong>暂无已到账账号</strong>远端扫码确认到账后将实时出现在此列表</div></td></tr>';
+      succBody.innerHTML = '<tr><td colspan="7"><div class="os-empty"><strong>暂无已到账账号</strong>远端扫码确认到账后将实时出现在此列表</div></td></tr>';
     } else {
       succBody.innerHTML = succList.map(it => {
         const aid = Number(it.account_id);
@@ -931,11 +1117,19 @@
         const quotaBusy = ['queued', 'running'].includes(it.quota_check_status);
         const liveBusy = ['queued', 'running'].includes(it.live_check_status);
         const planBusy = ['queued', 'running'].includes(it.plan_check_status);
+        const wzypCell = typeof window.renderBatchAutoListCellHtml === 'function'
+          ? window.renderBatchAutoListCellHtml(it, wzypJob, {
+              sourceType: 'one_stop',
+              sourceRunId: Number(osCurrentRunId || 0),
+              refreshFnName: 'refreshOneStopProgress',
+            })
+          : '—';
         return `<tr>
           <td class="os-mono">${_esc(it.email)}</td>
           <td class="os-mono">${_esc(paid || '-')}</td>
           <td>${_planBadgeHtml(it)}</td>
           <td>${_quotaBadgeHtml(it)}</td>
+          <td>${wzypCell}</td>
           <td class="os-reason--muted">${_esc(it.message || '一条龙已到账')}</td>
           <td>
             <div class="os-row-actions">
@@ -1151,6 +1345,22 @@
     } finally {
       if (btn) btn.disabled = false;
     }
+  };
+
+  window.openOneStopWzypAutoList = function () {
+    if (!osCurrentRunId) return;
+    if (typeof window.openBatchAutoListDialog !== 'function') {
+      _flash('当前页面未加载链动小铺批量上架组件');
+      return;
+    }
+    const isActive = osCurrentRun && (osCurrentRun.status === 'queued' || osCurrentRun.status === 'running');
+    void window.openBatchAutoListDialog({
+      sourceType: 'one_stop',
+      sourceRunId: Number(osCurrentRunId),
+      mode: isActive ? 'auto_stream' : 'manual',
+      label: isActive ? `一条龙 #${osCurrentRunId}（流式自动上架）` : `一条龙 #${osCurrentRunId}`,
+      onUpdated: () => { refreshOneStopProgress(false); },
+    });
   };
 
   window.startOneStopInspection = async function (mode) {

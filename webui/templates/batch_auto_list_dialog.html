@@ -1,0 +1,681 @@
+<style>
+  .bal-dialog {
+    width: min(880px, calc(100vw - 36px)); max-width: none; max-height: 90vh; max-height: 90dvh;
+    margin: auto; padding: 0; border: 1px solid var(--line, #d9e2ec); border-radius: 16px;
+    background: var(--surface, #fff); color: var(--text, #172033);
+    box-shadow: 0 24px 80px rgba(15, 23, 42, .22); font: inherit;
+  }
+  .bal-dialog::backdrop { background: rgba(15, 23, 42, .45); backdrop-filter: blur(3px); }
+  .bal-dialog[open] { display: flex; flex-direction: column; }
+  .bal-dialog [hidden] { display: none !important; }
+  .bal-header {
+    display: flex; align-items: flex-start; gap: 12px; padding: 16px 22px;
+    border-bottom: 1px solid var(--line, #d9e2ec); border-top: 4px solid #059669; flex-shrink: 0;
+  }
+  .bal-heading { flex: 1; min-width: 0; }
+  .bal-heading h3 { margin: 0; font-size: 17px; font-weight: 750; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .bal-heading p { margin: 4px 0 0; font-size: 12px; color: var(--muted, #667085); line-height: 1.55; }
+  .bal-body { padding: 16px 22px; overflow: auto; min-height: 0; flex: 1; }
+  .bal-footer {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 12px 22px; border-top: 1px solid var(--line, #d9e2ec);
+    background: var(--soft, #f7f9fc); font-size: 12px; color: var(--muted, #667085);
+    flex-shrink: 0; flex-wrap: wrap;
+  }
+  .bal-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    min-height: 32px; padding: 0 12px; border: 1px solid var(--line, #d9e2ec); border-radius: 8px;
+    background: var(--surface, #fff); color: var(--text, #172033); font: inherit; font-size: 12.5px;
+    font-weight: 600; cursor: pointer; white-space: nowrap;
+  }
+  .bal-btn:hover:not(:disabled) { background: var(--soft, #f7f9fc); border-color: #aebed0; }
+  .bal-btn:disabled { opacity: .55; cursor: not-allowed; }
+  .bal-btn--sm { min-height: 26px; padding: 0 8px; font-size: 11.5px; border-radius: 6px; }
+  .bal-btn--good { background: #059669; border-color: #059669; color: #fff; }
+  .bal-btn--good:hover:not(:disabled) { background: #047857; border-color: #047857; }
+  .bal-btn--primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+  .bal-btn--primary:hover:not(:disabled) { background: #1d4ed8; border-color: #1d4ed8; }
+  .bal-btn--warn { background: #fff7ed; border-color: #fed7aa; color: #9a3412; }
+  .bal-btn--danger { background: #fff1f2; border-color: #fecdd3; color: #be123c; }
+  .bal-close { width: 32px; padding: 0; font-size: 19px; font-weight: 400; color: var(--muted, #667085); }
+  .bal-grid2 { display: grid; grid-template-columns: 1.4fr 1fr; gap: 12px; margin-bottom: 12px; }
+  .bal-grid4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+  .bal-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 600; }
+  .bal-field-row { display: flex; align-items: center; gap: 8px; }
+  .bal-field select, .bal-field input[type="number"] {
+    width: 100%; min-height: 34px; padding: 5px 10px; border: 1px solid var(--line, #d9e2ec);
+    border-radius: 8px; background: #fff; color: var(--text, #172033); font: inherit; font-size: 13px; box-sizing: border-box;
+  }
+  .bal-opts {
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 12px;
+    padding: 10px 12px; border: 1px solid var(--line, #d9e2ec); border-radius: 10px;
+    background: var(--soft, #f7f9fc); font-size: 12px;
+  }
+  .bal-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 500; }
+  .bal-check input[type="checkbox"] { width: 15px; height: 15px; min-height: 0; margin: 0; accent-color: #059669; cursor: pointer; }
+  .bal-notice {
+    padding: 9px 12px; border: 1px solid #dbeafe; border-radius: 9px; background: #f4f8ff;
+    color: #1e3a8a; font-size: 12px; line-height: 1.55; margin-bottom: 12px;
+  }
+  .bal-notice--warn { border-color: #fed7aa; background: #fff7ed; color: #9a3412; }
+  .bal-notice--err { border-color: #fecdd3; background: #fff1f2; color: #9f1239; }
+  .bal-notice--good { border-color: #bbf7d0; background: #f0fdf4; color: #166534; }
+  .bal-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+  .bal-kpi { padding: 8px 11px; border: 1px solid var(--line, #d9e2ec); border-radius: 10px; background: var(--soft, #f7f9fc); }
+  .bal-kpi-label { font-size: 11px; color: var(--muted, #667085); }
+  .bal-kpi-val { font-size: 18px; font-weight: 750; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .bal-kpi--good .bal-kpi-val { color: #059669; }
+  .bal-kpi--info .bal-kpi-val { color: #2563eb; }
+  .bal-kpi--warn .bal-kpi-val { color: #b45309; }
+  .bal-tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--line, #d9e2ec); margin-bottom: 8px; }
+  .bal-tab { padding: 6px 12px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: #64748b; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+  .bal-tab.is-active { color: #059669; border-bottom-color: #059669; }
+  .bal-list { max-height: 210px; overflow: auto; border: 1px solid var(--line, #d9e2ec); border-radius: 9px; }
+  .bal-list-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-bottom: 1px solid #edf1f5; font-size: 12px; }
+  .bal-list-row:last-child { border-bottom: 0; }
+  .bal-list-empty { padding: 20px; text-align: center; color: #94a3b8; font-size: 12px; }
+  .bal-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
+  .bal-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #f1f5f9; color: #475569; white-space: nowrap; }
+  .bal-badge--good { background: #dcfce7; color: #166534; }
+  .bal-badge--info { background: #eff6ff; color: #1d4ed8; }
+  .bal-badge--warn { background: #fff7ed; color: #9a3412; }
+  .bal-badge--err { background: #ffe4e6; color: #9f1239; }
+
+  /* 嵌入一键提链 / 一条龙弹窗的实时上架汇总条与单元格样式 */
+  .bal-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 9px 12px; margin-bottom: 10px; border: 1px solid #bbf7d0; border-radius: 10px;
+    background: #f0fdf4; font-size: 12px; color: #14532d;
+  }
+  .bal-bar--paused { border-color: #fed7aa; background: #fff7ed; color: #9a3412; }
+  .bal-bar--stopped { border-color: #e2e8f0; background: #f8fafc; color: #475569; }
+  .bal-bar-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .bal-bar-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .bal-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+  .bal-cell-row { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .bal-cell-err { font-size: 11px; color: #be123c; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bal-cell-sub { font-size: 11px; color: #64748b; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @media (max-width: 720px) {
+    .bal-grid2, .bal-grid4 { grid-template-columns: 1fr 1fr; }
+    .bal-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+</style>
+
+<!-- 一键提链 / 一条龙 验活自动上架链动小铺弹窗 -->
+<dialog id="batchAutoListDialog" class="bal-dialog" aria-labelledby="balDlgTitle">
+  <div class="bal-header">
+    <div class="bal-heading">
+      <h3 id="balDlgTitle">
+        <span id="balDlgTitleText">一键上架到链动小铺</span>
+        <span class="bal-badge bal-badge--good">先刷新AT → 验Plus → 串行上架</span>
+      </h3>
+      <p id="balDlgSub">自动先刷新 AT 并核验套餐，仅检测到 Plus 的账号推送小铺；AT 成功但套餐失败时优先用新 AT 直接重查，避免重复登录。</p>
+    </div>
+    <button type="button" class="bal-btn bal-close" id="balCloseBtn" aria-label="关闭">×</button>
+  </div>
+  <div class="bal-body">
+    <div id="balConfigNotice" class="bal-notice bal-notice--warn" hidden>
+      尚未配置链动小铺连接凭证，请先前往「卡网统计 → 连接配置」填写 Merchant-Token 或登录。
+    </div>
+
+    <div class="bal-grid2">
+      <label class="bal-field">
+        目标商品
+        <div class="bal-field-row">
+          <select id="balGoodsSelect">
+            <option value="">加载商品列表中…</option>
+          </select>
+          <button type="button" class="bal-btn bal-btn--sm" id="balRefreshGoodsBtn" title="从链动小铺拉取最新商品列表">刷新</button>
+        </div>
+      </label>
+      <label class="bal-field">
+        本批单号成本（元，留空动态继承商品默认成本）
+        <div class="bal-field-row">
+          <input type="number" id="balUnitCost" min="0" max="1000000" step="0.01" placeholder="留空继承商品默认成本">
+        </div>
+      </label>
+    </div>
+
+    <div class="bal-opts">
+      <label class="bal-check">
+        <input type="checkbox" id="balAutoGenOtp" checked>
+        缺失取码链接自动一键生成
+      </label>
+      <label class="bal-check">
+        <input type="checkbox" id="balRemoveRepeat" checked>
+        去重卡密
+      </label>
+      <label class="bal-check">
+        <input type="checkbox" id="balFirstPriority">
+        优先售出
+      </label>
+      <label class="bal-check" title="默认强制先刷新 AT；勾选后，对已确认 Plus 且 24 小时内查活正常、AT 未过期的账号跳过重刷直接上架">
+        <input type="checkbox" id="balSkipConfirmedPlus">
+        跳过已确认 Plus 且近期查活正常的账号
+      </label>
+    </div>
+
+    <div class="bal-grid4">
+      <label class="bal-field">
+        刷新 AT 并发（1–8）
+        <input type="number" id="balRefreshWorkers" min="1" max="8" step="1" value="2">
+      </label>
+      <label class="bal-field">
+        失败自动重试（0–5次）
+        <input type="number" id="balMaxRetries" min="0" max="5" step="1" value="3">
+      </label>
+      <label class="bal-field">
+        重试基础延时（秒）
+        <input type="number" id="balRetryBaseDelay" min="5" max="600" step="5" value="30">
+      </label>
+      <label class="bal-field">
+        非Plus复查延时（秒，0关）
+        <input type="number" id="balFreeRecheckDelay" min="0" max="600" step="10" value="60">
+      </label>
+    </div>
+
+    <div id="balBanner" class="bal-notice" hidden></div>
+
+    <div class="bal-kpis">
+      <div class="bal-kpi bal-kpi--good"><div class="bal-kpi-label">将入队验活上架</div><div class="bal-kpi-val" id="balKpiEligible">0</div></div>
+      <div class="bal-kpi bal-kpi--info"><div class="bal-kpi-label">需刷新AT校验</div><div class="bal-kpi-val" id="balKpiRefresh">0</div></div>
+      <div class="bal-kpi"><div class="bal-kpi-label">直接上架(已Plus)</div><div class="bal-kpi-val" id="balKpiFast">0</div></div>
+      <div class="bal-kpi bal-kpi--warn"><div class="bal-kpi-label">前置跳过</div><div class="bal-kpi-val" id="balKpiSkipped">0</div></div>
+    </div>
+
+    <div class="bal-tabs" id="balTabs">
+      <button type="button" class="bal-tab is-active" data-bal-tab="eligible" id="balTabEligible">待处理 (0)</button>
+      <button type="button" class="bal-tab" data-bal-tab="skipped" id="balTabSkipped">前置跳过 (0)</button>
+    </div>
+    <div class="bal-list" id="balDetailList"></div>
+  </div>
+  <div class="bal-footer">
+    <span id="balFooterHint">后台排队限速执行，关闭弹窗不中断</span>
+    <div style="display:flex;align-items:center;gap:8px;">
+      <button type="button" class="bal-btn" id="balCancelBtn">取消</button>
+      <button type="button" class="bal-btn bal-btn--good" id="balSubmitBtn" disabled>开始验活并上架</button>
+    </div>
+  </div>
+</dialog>
+
+<script>
+(() => {
+  const balState = {
+    sourceType: '',
+    sourceRunId: 0,
+    accountIds: null,
+    label: '',
+    mode: null,
+    onUpdated: null,
+    goods: [],
+    preview: null,
+    activeTab: 'eligible',
+    configured: false,
+    submitting: false,
+    previewSeq: 0,
+  };
+
+  function _esc(s) {
+    return typeof esc === 'function'
+      ? esc(s)
+      : String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function _postJson(url, payload = {}) {
+    return api(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  function _toast(msg) {
+    if (typeof showToast === 'function') showToast(msg);
+  }
+
+  function _setBanner(text, kind = '') {
+    const el = document.getElementById('balBanner');
+    if (!el) return;
+    if (!text) { el.hidden = true; el.textContent = ''; el.className = 'bal-notice'; return; }
+    el.hidden = false;
+    el.textContent = text;
+    el.className = kind ? `bal-notice bal-notice--${kind}` : 'bal-notice';
+  }
+
+  function _updateCostPlaceholder(gid) {
+    const inp = document.getElementById('balUnitCost');
+    if (!inp) return;
+    const g = balState.goods.find(x => Number(x.goods_id) === Number(gid));
+    if (g && g.default_cost !== null && g.default_cost !== undefined) {
+      inp.placeholder = `留空继承商品默认成本（¥${Number(g.default_cost).toFixed(2)}）`;
+    } else if (g) {
+      inp.placeholder = '留空继承商品默认成本（当前商品未设默认成本）';
+    } else {
+      inp.placeholder = '留空继承商品默认成本';
+    }
+  }
+
+  function _populateGoodsSelect(selectedId = 0) {
+    const sel = document.getElementById('balGoodsSelect');
+    if (!sel) return;
+    if (!balState.goods.length) {
+      sel.innerHTML = '<option value="">暂无商品（请先配置并点击右侧刷新）</option>';
+      _updateCostPlaceholder(0);
+      return;
+    }
+    sel.innerHTML = '<option value="">请选择目标上架商品…</option>' + balState.goods.map(g => {
+      const st = Number(g.remote_status) === 1 ? '上架中' : '已下架';
+      const costTip = g.default_cost !== null && g.default_cost !== undefined ? ` · 默认成本¥${Number(g.default_cost).toFixed(2)}` : '';
+      const label = `${g.name} (#${g.goods_id} · ¥${Number(g.price || 0).toFixed(2)} · 库存${g.stock_count || 0} · ${st}${costTip})`;
+      return `<option value="${_esc(g.goods_id)}" ${Number(g.goods_id) === Number(selectedId) ? 'selected' : ''}>${_esc(label)}</option>`;
+    }).join('');
+    _updateCostPlaceholder(selectedId);
+  }
+
+  function _renderList() {
+    const list = document.getElementById('balDetailList');
+    const p = balState.preview;
+    if (!list) return;
+    if (!p) { list.innerHTML = '<div class="bal-list-empty">正在预检账号状态…</div>'; return; }
+    const rows = [];
+    if (balState.activeTab === 'eligible') {
+      (p.will_fast_list_sample || []).forEach(it => {
+        const otpTag = it.needs_otp ? ' · 将自动生成取码' : '';
+        rows.push(`<div class="bal-list-row"><span class="bal-mono">#${_esc(it.id)} ${_esc(it.email)}</span><span class="bal-badge bal-badge--good">已Plus直接上架${otpTag}</span></div>`);
+      });
+      (p.will_refresh_sample || []).forEach(it => {
+        const otpTag = it.needs_otp ? ' · 缺取码(自动生成)' : '';
+        rows.push(`<div class="bal-list-row"><span class="bal-mono">#${_esc(it.id)} ${_esc(it.email)}</span><span class="bal-badge bal-badge--info">先刷AT验Plus${otpTag}</span></div>`);
+      });
+    } else {
+      (p.skipped_sample || []).forEach(it => {
+        rows.push(`<div class="bal-list-row"><span class="bal-mono">#${_esc(it.id)} ${_esc(it.email || '-')}</span><span class="bal-badge bal-badge--warn">${_esc(it.reason || '已跳过')}</span></div>`);
+      });
+    }
+    list.innerHTML = rows.join('') || '<div class="bal-list-empty">该分类暂无账号</div>';
+  }
+
+  function _updateSummaryUi() {
+    const p = balState.preview;
+    const gid = Number(document.getElementById('balGoodsSelect')?.value || 0);
+    const eligible = Number(p?.eligible_count || 0);
+    const willRefresh = Number(p?.will_refresh_count || 0);
+    const willFast = Number(p?.will_fast_list_count || 0);
+    const skipped = Number(p?.skipped_count || 0);
+
+    const setVal = (id, v) => { const n = document.getElementById(id); if (n) n.textContent = String(v); };
+    setVal('balKpiEligible', eligible);
+    setVal('balKpiRefresh', willRefresh);
+    setVal('balKpiFast', willFast);
+    setVal('balKpiSkipped', skipped);
+    setVal('balTabEligible', `待处理 (${eligible})`);
+    setVal('balTabSkipped', `前置跳过 (${skipped})`);
+
+    const costRaw = String(document.getElementById('balUnitCost')?.value ?? '').trim();
+    const g = balState.goods.find(x => Number(x.goods_id) === gid);
+    const footer = document.getElementById('balFooterHint');
+    if (footer) {
+      if (costRaw !== '') {
+        const num = Number(costRaw);
+        footer.textContent = Number.isFinite(num) && num >= 0
+          ? `本批单独成本 ¥${num.toFixed(2)}/号；后台排队限速执行，关闭弹窗不中断`
+          : '单号成本必须是非负数字';
+      } else if (g && g.default_cost !== null && g.default_cost !== undefined) {
+        footer.textContent = `未填本批成本：动态继承商品默认成本 ¥${Number(g.default_cost).toFixed(2)}/号`;
+      } else {
+        footer.textContent = '未填本批成本：动态继承商品默认成本（可在卡网统计商品配置随时修改）';
+      }
+    }
+
+    const canStreamEmpty = balState.mode === 'auto_stream';
+    const submitBtn = document.getElementById('balSubmitBtn');
+    if (submitBtn) {
+      submitBtn.disabled = balState.submitting || !balState.configured || gid <= 0 || (!canStreamEmpty && eligible <= 0);
+      submitBtn.textContent = balState.submitting
+        ? '提交中…'
+        : (eligible > 0 ? `开始验活并上架 (${eligible})` : (canStreamEmpty ? '保存并启用自动上架' : '开始验活并上架'));
+    }
+    _renderList();
+  }
+
+  async function _loadGoods(forceRefresh = false, preferredId = 0) {
+    const btn = document.getElementById('balRefreshGoodsBtn');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api(forceRefresh ? '/api/wzyp/goods?refresh=1' : '/api/wzyp/goods');
+      balState.goods = Array.isArray(res.goods) ? res.goods : [];
+      const curSel = Number(preferredId || document.getElementById('balGoodsSelect')?.value || 0);
+      _populateGoodsSelect(curSel || (balState.goods.length === 1 ? balState.goods[0].goods_id : 0));
+      if (forceRefresh) _setBanner(`已从链动小铺刷新 ${balState.goods.length} 个商品。`, 'good');
+    } catch (err) {
+      _setBanner('加载商品失败：' + (err?.message || String(err)), 'err');
+    } finally {
+      if (btn) btn.disabled = false;
+      _updateSummaryUi();
+    }
+  }
+
+  async function _runPreview(applyExistingConfig = false) {
+    if (!balState.sourceType || !balState.sourceRunId) return;
+    const seq = ++balState.previewSeq;
+    try {
+      const payload = {
+        source_type: balState.sourceType,
+        source_run_id: balState.sourceRunId,
+        goods_id: Number(document.getElementById('balGoodsSelect')?.value || 0) || null,
+        auto_generate_otp: !!document.getElementById('balAutoGenOtp')?.checked,
+        skip_confirmed_plus: !!document.getElementById('balSkipConfirmedPlus')?.checked,
+      };
+      if (Array.isArray(balState.accountIds) && balState.accountIds.length) {
+        payload.account_ids = balState.accountIds;
+      }
+      const res = await _postJson('/api/wzyp/batch-list/preview', payload);
+      if (seq !== balState.previewSeq) return;
+      balState.preview = res;
+      balState.configured = !!res.wzyp_configured;
+      const cfgNotice = document.getElementById('balConfigNotice');
+      if (cfgNotice) cfgNotice.hidden = balState.configured;
+
+      if (applyExistingConfig && res.existing_job) {
+        const j = res.existing_job;
+        if (j.goods_id) _populateGoodsSelect(j.goods_id);
+        const costEl = document.getElementById('balUnitCost');
+        if (costEl) costEl.value = (j.unit_cost !== null && j.unit_cost !== undefined) ? String(j.unit_cost) : '';
+        const setChk = (id, v) => { const n = document.getElementById(id); if (n) n.checked = !!v; };
+        const setNum = (id, v) => { const n = document.getElementById(id); if (n && v != null) n.value = String(v); };
+        setChk('balAutoGenOtp', j.auto_generate_otp);
+        setChk('balRemoveRepeat', j.remove_repeat);
+        setChk('balFirstPriority', j.first_priority);
+        setChk('balSkipConfirmedPlus', j.skip_confirmed_plus);
+        setNum('balRefreshWorkers', j.refresh_workers);
+        setNum('balMaxRetries', j.max_retries);
+        setNum('balRetryBaseDelay', j.retry_base_delay_sec);
+        setNum('balFreeRecheckDelay', j.free_recheck_delay_sec);
+      }
+
+      if (res.skipped_count > 0 && res.eligible_count === 0) {
+        _setBanner(`预检完成：所选 ${res.requested_count} 个账号均被前置跳过（已上架/已售/已废/缺凭据），不会浪费刷新 AT。`, 'warn');
+      } else if (res.need_otp_count > 0 && !res.otp_gateway_ready) {
+        _setBanner(`有账号缺少取码链接且未配置 OTP 接码网关，这些账号将在前置预检中被跳过。`, 'warn');
+      } else {
+        _setBanner('');
+      }
+      balState.activeTab = res.eligible_count > 0 ? 'eligible' : 'skipped';
+      document.querySelectorAll?.('#balTabs .bal-tab')?.forEach(b => {
+        b.classList.toggle('is-active', b.dataset.balTab === balState.activeTab);
+      });
+    } catch (err) {
+      if (seq !== balState.previewSeq) return;
+      _setBanner('预检失败：' + (err?.message || String(err)), 'err');
+    }
+    _updateSummaryUi();
+  }
+
+  async function _submit() {
+    if (balState.submitting) return;
+    const gid = Number(document.getElementById('balGoodsSelect')?.value || 0);
+    if (gid <= 0) { _setBanner('请先选择目标上架商品', 'err'); return; }
+    const costRaw = String(document.getElementById('balUnitCost')?.value ?? '').trim();
+    let unitCost = null;
+    if (costRaw !== '') {
+      const n = Number(costRaw);
+      if (!Number.isFinite(n) || n < 0) { _setBanner('单号成本必须是非负数字', 'err'); return; }
+      unitCost = n;
+    }
+
+    balState.submitting = true;
+    _updateSummaryUi();
+    try {
+      const body = {
+        source_type: balState.sourceType,
+        source_run_id: balState.sourceRunId,
+        goods_id: gid,
+        unit_cost: unitCost,
+        auto_generate_otp: !!document.getElementById('balAutoGenOtp')?.checked,
+        remove_repeat: !!document.getElementById('balRemoveRepeat')?.checked,
+        first_priority: !!document.getElementById('balFirstPriority')?.checked,
+        skip_confirmed_plus: !!document.getElementById('balSkipConfirmedPlus')?.checked,
+        refresh_workers: Number(document.getElementById('balRefreshWorkers')?.value || 2),
+        max_retries: Number(document.getElementById('balMaxRetries')?.value ?? 3),
+        retry_base_delay_sec: Number(document.getElementById('balRetryBaseDelay')?.value || 30),
+        free_recheck_delay_sec: Number(document.getElementById('balFreeRecheckDelay')?.value ?? 60),
+        retry_failed: true,
+      };
+      if (balState.mode) body.mode = balState.mode;
+      if (Array.isArray(balState.accountIds) && balState.accountIds.length) {
+        body.account_ids = balState.accountIds;
+      }
+      const res = await _postJson('/api/wzyp/batch-list/start', body);
+      const enq = res.enqueue_stats || {};
+      const msg = `已启动验活上架任务（入队 ${enq.enqueued || 0} 个${enq.skipped ? `，前置跳过 ${enq.skipped} 个` : ''}）`;
+      _toast(msg);
+      document.getElementById('batchAutoListDialog')?.close();
+      if (typeof balState.onUpdated === 'function') balState.onUpdated(res.job);
+    } catch (err) {
+      _setBanner('启动失败：' + (err?.message || String(err)), 'err');
+    } finally {
+      balState.submitting = false;
+      _updateSummaryUi();
+    }
+  }
+
+  window.openBatchAutoListDialog = async function openBatchAutoListDialog(opts = {}) {
+    balState.sourceType = String(opts.sourceType || '');
+    balState.sourceRunId = Number(opts.sourceRunId || 0);
+    balState.accountIds = Array.isArray(opts.accountIds) && opts.accountIds.length ? opts.accountIds.map(Number) : null;
+    balState.label = String(opts.label || '');
+    balState.mode = opts.mode || null;
+    balState.onUpdated = typeof opts.onUpdated === 'function' ? opts.onUpdated : null;
+    balState.preview = null;
+    balState.submitting = false;
+
+    const titleEl = document.getElementById('balDlgTitleText');
+    if (titleEl) {
+      titleEl.textContent = balState.label ? `一键上架到链动小铺 · ${balState.label}` : '一键上架到链动小铺';
+    }
+    const setVal = (id, v) => { const n = document.getElementById(id); if (n) n.value = v; };
+    const setChk = (id, v) => { const n = document.getElementById(id); if (n) n.checked = v; };
+    setVal('balUnitCost', '');
+    setVal('balRefreshWorkers', '2');
+    setVal('balMaxRetries', '3');
+    setVal('balRetryBaseDelay', '30');
+    setVal('balFreeRecheckDelay', '60');
+    setChk('balAutoGenOtp', true);
+    setChk('balRemoveRepeat', true);
+    setChk('balFirstPriority', false);
+    setChk('balSkipConfirmedPlus', false);
+    _setBanner('');
+
+    const dlg = document.getElementById('batchAutoListDialog');
+    if (dlg && !dlg.open) dlg.showModal();
+    await _loadGoods(false);
+    await _runPreview(true);
+  };
+
+  window.batchAutoListAction = async function batchAutoListAction(jobId, action, payload = {}, refreshFnName = '') {
+    const jid = Number(jobId || 0);
+    if (!jid) return;
+    const map = {
+      'retry-failed': `/api/wzyp/batch-list/jobs/${jid}/retry-failed`,
+      pause: `/api/wzyp/batch-list/jobs/${jid}/pause`,
+      resume: `/api/wzyp/batch-list/jobs/${jid}/resume`,
+      stop: `/api/wzyp/batch-list/jobs/${jid}/stop`,
+    };
+    const url = map[action];
+    if (!url) return;
+    try {
+      const res = await _postJson(url, payload || {});
+      const tips = {
+        'retry-failed': `已重新入队 ${res.retried_count ?? 0} 个失败账号`,
+        pause: '已暂停自动上架',
+        resume: '已恢复自动上架',
+        stop: '已停止自动上架',
+      };
+      _toast(tips[action] || '操作成功');
+      if (refreshFnName && typeof window[refreshFnName] === 'function') {
+        window[refreshFnName]();
+      }
+    } catch (err) {
+      _toast('操作失败：' + (err?.message || String(err)));
+    }
+  };
+
+  window.triggerBatchAutoListSingle = async function triggerBatchAutoListSingle(sourceType, sourceRunId, accountId, jobId, refreshFnName = '') {
+    const aid = Number(accountId || 0);
+    const jid = Number(jobId || 0);
+    if (!aid) return;
+    const onUpdated = () => {
+      if (refreshFnName && typeof window[refreshFnName] === 'function') window[refreshFnName]();
+    };
+    if (jid > 0) {
+      await window.batchAutoListAction(jid, 'retry-failed', { account_ids: [aid] }, refreshFnName);
+      return;
+    }
+    await window.openBatchAutoListDialog({
+      sourceType,
+      sourceRunId,
+      accountIds: [aid],
+      label: `单账号 #${aid}`,
+      onUpdated,
+    });
+  };
+
+  window.renderBatchAutoListBarHtml = function renderBatchAutoListBarHtml(job, opts = {}) {
+    if (!job || !job.id) return '';
+    const st = String(job.status || '');
+    const cls = st === 'paused' ? 'bal-bar bal-bar--paused' : (st === 'stopped' ? 'bal-bar bal-bar--stopped' : 'bal-bar');
+    const modeLbl = job.mode === 'auto_stream' ? '流式自动上架' : '批量验活上架';
+    const stMap = { active: '运行中', paused: '已暂停', completed: '已完成', stopped: '已停止' };
+    const costText = job.inherit_goods_cost
+      ? `成本：继承商品默认${job.goods_default_cost != null ? ` (¥${Number(job.goods_default_cost).toFixed(2)})` : ''}`
+      : `本批成本：¥${Number(job.unit_cost).toFixed(2)}`;
+    const inflight = Number(job.inflight_count || 0);
+    const listed = Number(job.listed_count || 0);
+    const waiting = Number(job.waiting_delay_count || 0);
+    const notPlus = Number(job.not_plus_count || 0);
+    const failed = Number(job.failed_count || 0);
+    const skipped = Number(job.skipped_count || 0);
+    const refreshFn = _esc(opts.refreshFnName || '');
+    const srcType = _esc(opts.sourceType || job.source_type || '');
+    const srcRunId = Number(opts.sourceRunId || job.source_run_id || 0);
+    const jid = Number(job.id);
+
+    const actions = [];
+    if (failed > 0) {
+      actions.push(`<button type="button" class="bal-btn bal-btn--sm bal-btn--good" onclick="batchAutoListAction(${jid}, 'retry-failed', {}, '${refreshFn}')">一键重试失败 (${failed})</button>`);
+    }
+    if (st === 'active') {
+      actions.push(`<button type="button" class="bal-btn bal-btn--sm bal-btn--warn" onclick="batchAutoListAction(${jid}, 'pause', {}, '${refreshFn}')">暂停</button>`);
+      actions.push(`<button type="button" class="bal-btn bal-btn--sm bal-btn--danger" onclick="batchAutoListAction(${jid}, 'stop', {}, '${refreshFn}')">停止</button>`);
+    } else if (st === 'paused') {
+      actions.push(`<button type="button" class="bal-btn bal-btn--sm bal-btn--good" onclick="batchAutoListAction(${jid}, 'resume', {}, '${refreshFn}')">继续上架</button>`);
+    }
+    const jobMode = _esc(job.mode || '');
+    actions.push(`<button type="button" class="bal-btn bal-btn--sm" onclick="openBatchAutoListDialog({ sourceType: '${srcType}', sourceRunId: ${srcRunId}, mode: '${jobMode}', label: '调整商品/成本', onUpdated: () => { if (typeof window['${refreshFn}'] === 'function') window['${refreshFn}'](); } })">调整配置</button>`);
+
+    const pauseAlert = job.pause_reason ? `<div style="width:100%;font-weight:600;color:#9a3412;">⚠️ 暂停原因：${_esc(job.pause_reason)}</div>` : '';
+    return `<div class="${cls}">
+      <div class="bal-bar-meta">
+        <strong>🛒 小铺${modeLbl}</strong>
+        <span class="bal-badge ${st === 'active' ? 'bal-badge--info' : (st === 'paused' ? 'bal-badge--warn' : 'bal-badge--good')}">${_esc(stMap[st] || st)}</span>
+        <span>商品：<strong>${_esc(job.goods_name || ('#' + job.goods_id))}</strong></span>
+        <span>${_esc(costText)}</span>
+        <span>已上架 <strong>${listed}</strong> · 处理中 ${inflight}${waiting ? ` (延时等 ${waiting})` : ''} · 非Plus ${notPlus} · 失败 <strong style="color:#be123c">${failed}</strong> · 跳过 ${skipped}</span>
+      </div>
+      <div class="bal-bar-actions">${actions.join('')}</div>
+      ${pauseAlert}
+    </div>`;
+  };
+
+  window.renderBatchAutoListCellHtml = function renderBatchAutoListCellHtml(row, job, opts = {}) {
+    const aid = Number(row?.account_id || 0);
+    const lItem = row?.wzyp_list_item || null;
+    const saleSt = String(row?.sale_status || '').toLowerCase();
+    const jid = Number(job?.id || 0);
+    const srcType = _esc(opts.sourceType || '');
+    const srcRunId = Number(opts.sourceRunId || 0);
+    const refreshFn = _esc(opts.refreshFnName || '');
+
+    const retryBtn = (label) =>
+      `<button type="button" class="bal-btn bal-btn--sm bal-btn--good" onclick="triggerBatchAutoListSingle('${srcType}', ${srcRunId}, ${aid}, ${jid}, '${refreshFn}')" title="先刷新AT验证为Plus后上架链动小铺">${label}</button>`;
+
+    if (saleSt === 'sold') {
+      return '<div class="bal-cell"><span class="bal-badge bal-badge--good">已售</span></div>';
+    }
+    if (lItem) {
+      const st = String(lItem.status || '');
+      const err = String(lItem.last_error || '');
+      const waitSec = Number(lItem.wait_seconds || 0);
+      const attempts = Number(lItem.attempt_count || 0);
+      if (st === 'listed') {
+        const gname = lItem.goods_name || row?.sale_goods_name || '';
+        return `<div class="bal-cell"><span class="bal-badge bal-badge--good" title="已上架到 ${ _esc(gname) }">已上架</span>${gname ? `<div class="bal-cell-sub" title="${_esc(gname)}">${_esc(gname)}</div>` : ''}</div>`;
+      }
+      if (st === 'refreshing_at') {
+        const lbl = (lItem.next_action === 'recheck_plan' || lItem.next_action === 'recheck_free_plan') ? '复查套餐中…' : '刷AT中…';
+        return `<div class="bal-cell"><span class="bal-badge bal-badge--info">${lbl}</span></div>`;
+      }
+      if (st === 'queued_refresh') {
+        return `<div class="bal-cell"><span class="bal-badge bal-badge--info">排队刷AT</span></div>`;
+      }
+      if (st === 'waiting_delay') {
+        const reasonLbl = lItem.next_action === 'recheck_free_plan'
+          ? `复查Plus ${waitSec}s`
+          : (attempts > 0 ? `重试等 ${waitSec}s (${attempts})` : `缓冲等 ${waitSec}s`);
+        return `<div class="bal-cell"><span class="bal-badge bal-badge--warn" title="${_esc(err || reasonLbl)}">${_esc(reasonLbl)}</span>${err ? `<div class="bal-cell-sub" title="${_esc(err)}">${_esc(err)}</div>` : ''}</div>`;
+      }
+      if (st === 'queued_list') {
+        return `<div class="bal-cell"><span class="bal-badge bal-badge--info">排队上架</span></div>`;
+      }
+      if (st === 'listing') {
+        return `<div class="bal-cell"><span class="bal-badge bal-badge--info">推送小铺中…</span></div>`;
+      }
+      if (st === 'not_plus') {
+        return `<div class="bal-cell"><div class="bal-cell-row"><span class="bal-badge bal-badge--warn" title="${_esc(err || '非Plus未上架')}">非Plus</span>${retryBtn('重验上架')}</div></div>`;
+      }
+      if (st === 'failed') {
+        return `<div class="bal-cell"><div class="bal-cell-row"><span class="bal-badge bal-badge--err" title="${_esc(err || '上架失败')}">失败</span>${retryBtn('一键上架')}</div>${err ? `<div class="bal-cell-err" title="${_esc(err)}">${_esc(err)}</div>` : ''}</div>`;
+      }
+      if (st === 'skipped') {
+        return `<div class="bal-cell"><span class="bal-badge" title="${_esc(err || '已跳过')}">已跳过</span>${err ? `<div class="bal-cell-sub" title="${_esc(err)}">${_esc(err)}</div>` : ''}</div>`;
+      }
+    }
+    if (saleSt === 'listed') {
+      const gname = row?.sale_goods_name || '';
+      return `<div class="bal-cell"><span class="bal-badge bal-badge--good">已上架</span>${gname ? `<div class="bal-cell-sub" title="${_esc(gname)}">${_esc(gname)}</div>` : ''}</div>`;
+    }
+    return `<div class="bal-cell"><div class="bal-cell-row"><span style="color:#94a3b8;font-size:12px">未上架</span>${retryBtn('上架')}</div></div>`;
+  };
+
+  function _close() {
+    if (balState.submitting) return;
+    document.getElementById('batchAutoListDialog')?.close();
+  }
+
+  const dlg = document.getElementById('batchAutoListDialog');
+  if (dlg) {
+    dlg.addEventListener('cancel', e => { if (balState.submitting) e.preventDefault(); });
+    dlg.addEventListener('click', e => { if (e.target === dlg) _close(); });
+  }
+  document.getElementById('balCloseBtn')?.addEventListener('click', _close);
+  document.getElementById('balCancelBtn')?.addEventListener('click', _close);
+  document.getElementById('balSubmitBtn')?.addEventListener('click', () => { void _submit(); });
+  document.getElementById('balRefreshGoodsBtn')?.addEventListener('click', () => { void _loadGoods(true); });
+  document.getElementById('balGoodsSelect')?.addEventListener('change', e => {
+    _updateCostPlaceholder(e.target.value);
+    _updateSummaryUi();
+  });
+  document.getElementById('balUnitCost')?.addEventListener('input', _updateSummaryUi);
+  document.getElementById('balAutoGenOtp')?.addEventListener('change', () => { void _runPreview(false); });
+  document.getElementById('balSkipConfirmedPlus')?.addEventListener('change', () => { void _runPreview(false); });
+  document.querySelectorAll?.('#balTabs .bal-tab')?.forEach(btn => {
+    btn.addEventListener('click', () => {
+      balState.activeTab = btn.dataset.balTab;
+      document.querySelectorAll?.('#balTabs .bal-tab')?.forEach(b => {
+        b.classList.toggle('is-active', b.dataset.balTab === balState.activeTab);
+      });
+      _renderList();
+    });
+  });
+})();
+</script>

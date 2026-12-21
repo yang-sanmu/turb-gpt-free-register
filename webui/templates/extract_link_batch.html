@@ -324,9 +324,11 @@
           <button class="eb-btn eb-btn--sm" type="button" id="ebBtnExportLinks" onclick="downloadBatchExtractLinks('links')" disabled>导出链接 TXT</button>
           <button class="eb-btn eb-btn--sm" type="button" id="ebBtnExportEmailLinks" onclick="downloadBatchExtractLinks('email_link')" disabled>导出 邮箱----链接</button>
           <button class="eb-btn eb-btn--sm eb-btn--primary" type="button" id="ebBtnCheckAllPaymentStatus" onclick="checkBatchExtractPaymentStatusBulk()" disabled title="实时检查当前成功 PIX 链接的支付状态（暂仅支持 PIX）">检查支付状态</button>
+          <button class="eb-btn eb-btn--sm eb-btn--good" type="button" id="ebBtnWzypAutoList" onclick="openBatchExtractWzypAutoList()" disabled title="先刷新AT验证为Plus后，一键上架当前成功账号到链动小铺">一键上架小铺</button>
         </div>
         <input id="ebSucceededFilter" class="eb-input" style="width:240px;min-height:30px;padding:4px 10px" type="text" placeholder="筛选邮箱 / 链接 / 套餐 / 限额 / 支付状态…" oninput="renderBatchExtractSucceededTable()">
       </div>
+      <div id="ebWzypListBar"></div>
       <div id="ebSucceededContent"></div>
     </div>
 
@@ -940,10 +942,12 @@
         ebPaymentBulkChecking = false;
         ebPaymentBulkToken++;
         ebLastMarkup.clear();
-        for (const btnId of ['ebBtnCopyAllLinks', 'ebBtnCopyAllEmailLinks', 'ebBtnCopyAllTokens', 'ebBtnCopyAllCredentials', 'ebBtnCopyAllCredentialsWithOtp', 'ebBtnExportLinks', 'ebBtnExportEmailLinks', 'ebBtnInspectLive', 'ebBtnInspectPlan', 'ebBtnCheckAllQuota', 'ebBtnCheckAllPaymentStatus']) {
+        for (const btnId of ['ebBtnCopyAllLinks', 'ebBtnCopyAllEmailLinks', 'ebBtnCopyAllTokens', 'ebBtnCopyAllCredentials', 'ebBtnCopyAllCredentialsWithOtp', 'ebBtnExportLinks', 'ebBtnExportEmailLinks', 'ebBtnInspectLive', 'ebBtnInspectPlan', 'ebBtnCheckAllQuota', 'ebBtnCheckAllPaymentStatus', 'ebBtnWzypAutoList']) {
           const el = document.getElementById(btnId);
           if (el) el.disabled = true;
         }
+        const wzypBarReset = document.getElementById('ebWzypListBar');
+        if (wzypBarReset) wzypBarReset.innerHTML = '';
         const payBtnReset = document.getElementById('ebBtnCheckAllPaymentStatus');
         if (payBtnReset) payBtnReset.textContent = '检查支付状态';
         for (const btnId of ['ebBtnStopQueue', 'ebBtnForceCancel', 'ebBtnRefreshUnknown', 'ebBtnResumeCanceled', 'ebBtnRetryFailed', 'ebBtnRetrySkippedCanceled']) {
@@ -1382,11 +1386,40 @@
     }
   };
 
+  window.openBatchExtractWzypAutoList = function () {
+    if (!ebCurrentRunId) return;
+    if (typeof window.openBatchAutoListDialog !== 'function') {
+      ebFlashNotice('当前页面未加载链动小铺批量上架组件');
+      return;
+    }
+    const { q, ids } = ebGetFilteredSucceededIds();
+    const label = q ? `一键提链 #${ebCurrentRunId}（当前筛选 ${ids.length} 个）` : `一键提链 #${ebCurrentRunId}`;
+    void window.openBatchAutoListDialog({
+      sourceType: 'extract_link',
+      sourceRunId: Number(ebCurrentRunId),
+      accountIds: q ? ids : null,
+      label,
+      onUpdated: () => { void refreshBatchExtractView(); },
+    });
+  };
+
   window.renderBatchExtractSucceededTable = function () {
     const wrap = document.getElementById('ebSucceededContent');
     const items = ebCurrentDetail?.succeeded || [];
     const total = Number(ebCurrentDetail?.succeeded_total || 0);
     const hasLinks = total > 0;
+    const wzypJob = ebCurrentDetail?.wzyp_list_job || null;
+    const wzypBarEl = document.getElementById('ebWzypListBar');
+    if (wzypBarEl) {
+      const barHtml = (wzypJob && typeof window.renderBatchAutoListBarHtml === 'function')
+        ? window.renderBatchAutoListBarHtml(wzypJob, {
+            sourceType: 'extract_link',
+            sourceRunId: Number(ebCurrentRunId || 0),
+            refreshFnName: 'refreshBatchExtractView',
+          })
+        : '';
+      ebSetHtmlIfChanged(wzypBarEl, 'wzyp_bar', barHtml);
+    }
     document.getElementById('ebBtnCopyAllLinks').disabled = !hasLinks;
     document.getElementById('ebBtnCopyAllEmailLinks').disabled = !hasLinks;
     document.getElementById('ebBtnCopyAllTokens').disabled = !hasLinks;
@@ -1395,6 +1428,8 @@
     if (credOtpAllBtn) credOtpAllBtn.disabled = !hasLinks;
     document.getElementById('ebBtnExportLinks').disabled = !hasLinks;
     document.getElementById('ebBtnExportEmailLinks').disabled = !hasLinks;
+    const wzypBtn = document.getElementById('ebBtnWzypAutoList');
+    if (wzypBtn) wzypBtn.disabled = !hasLinks;
     ebUpdateInspectButtons();
     const payAllBtn = document.getElementById('ebBtnCheckAllPaymentStatus');
     if (payAllBtn && !ebPaymentBulkChecking) {
@@ -1426,9 +1461,10 @@
       return;
     }
 
-    const sig = `${ebCurrentRunId}:${total}:${q}:` + filtered.map(it =>
-      `${it.id}:${it.completed_at || ''}:${it.live_check_status || ''}:${it.quota_check_status || ''}:${it.quota_type || ''}:${it.quota_type_label || ''}:${it.quota_plan_type || ''}:${it.account_plan_type || ''}:${it.quota_check_error || ''}:${it.quota_checked_at || ''}:${it.payment_status || ''}:${it.payment_status_checked_at || ''}:${it.payment_status_detail || ''}:${ebPaymentCheckingIds.has(Number(it.id)) ? 1 : 0}`
-    ).join(',');
+    const sig = `${ebCurrentRunId}:${total}:${q}:${wzypJob?.id || 0}:${wzypJob?.status || ''}:` + filtered.map(it => {
+      const li = it.wzyp_list_item || null;
+      return `${it.id}:${it.completed_at || ''}:${it.live_check_status || ''}:${it.quota_check_status || ''}:${it.quota_type || ''}:${it.quota_type_label || ''}:${it.quota_plan_type || ''}:${it.account_plan_type || ''}:${it.quota_check_error || ''}:${it.quota_checked_at || ''}:${it.payment_status || ''}:${it.payment_status_checked_at || ''}:${it.payment_status_detail || ''}:${ebPaymentCheckingIds.has(Number(it.id)) ? 1 : 0}:${it.sale_status || ''}:${li?.status || ''}:${li?.next_action || ''}:${li?.wait_seconds || 0}:${li?.attempt_count || 0}:${li?.last_error || ''}`;
+    }).join(',');
     if (ebLastMarkup.get('succeeded_sig') === sig) return;
     ebLastMarkup.delete('succeeded');
     ebLastMarkup.set('succeeded_sig', sig);
@@ -1458,6 +1494,13 @@
         : '';
       const copyExtra = copyPasteExtra ? ebCopyBtn('复制码', copyPasteExtra) : '';
       const qrBtn = qr ? `<button type="button" class="eb-btn eb-btn--sm" data-eb-qr="${ebEsc(qr)}" data-eb-qr-email="${ebEsc(it.email || '')}">二维码</button>` : '';
+      const wzypCell = typeof window.renderBatchAutoListCellHtml === 'function'
+        ? window.renderBatchAutoListCellHtml(it, wzypJob, {
+            sourceType: 'extract_link',
+            sourceRunId: Number(ebCurrentRunId || 0),
+            refreshFnName: 'refreshBatchExtractView',
+          })
+        : '—';
       return `<tr class="${isNew ? 'eb-row--new' : ''}">
         <td>#${ebEsc(it.account_id)}</td>
         <td><strong>${ebEsc(it.email)}</strong></td>
@@ -1465,6 +1508,7 @@
         <td>${ebRenderQuotaBadge(it)}</td>
         <td><span class="eb-pill eb-pill--succeeded">${ebEsc((it.link_type || '').toUpperCase() || 'LINK')}</span></td>
         <td>${ebRenderPaymentStatusBadge(it)}</td>
+        <td>${wzypCell}</td>
         <td><div class="eb-link-box">${linkAnchor}${copyMain}${payBtn}${copyToken}${copyCred}${quotaBtn}${copyExtra}${qrBtn}</div></td>
         <td>${ebEsc(ebFormatExpire(it.expires_at))}</td>
         <td>${ebEsc(ebFormatTime(it.completed_at))}</td>
@@ -1477,7 +1521,7 @@
       ? `<p class="eb-hint" style="margin-bottom:8px">当前展示最新 ${items.length} 条（共 ${total} 条成功）；点击上方「复制全部链接」或「导出 TXT」可获取全部 ${total} 条。</p>`
       : '';
     wrap.innerHTML = `${noticeMore}<div class="eb-table-wrap"><table class="eb-table">
-      <thead><tr><th>账号 ID</th><th>邮箱</th><th>套餐</th><th>限额类型</th><th>方式</th><th>支付状态</th><th>支付链接 / 二维码（实时出现，最新置顶）</th><th>支付到期</th><th>成功时间</th></tr></thead>
+      <thead><tr><th>账号 ID</th><th>邮箱</th><th>套餐</th><th>限额类型</th><th>方式</th><th>支付状态</th><th>小铺状态</th><th>支付链接 / 二维码（实时出现，最新置顶）</th><th>支付到期</th><th>成功时间</th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div>`;
   };
@@ -2277,7 +2321,13 @@
     if (document.hidden) return;
     const dlgOpen = document.getElementById('extractBatchProgressDialog')?.open;
     const viewingRunning = dlgOpen && ['queued', 'running'].includes(ebCurrentDetail?.run?.status);
-    if (viewingRunning || ebActiveRun) {
+    const wzypJob = ebCurrentDetail?.wzyp_list_job || null;
+    const hasActiveWzypList = dlgOpen && wzypJob && (
+      wzypJob.status === 'active'
+      || Number(wzypJob.refreshing_at_count || 0) > 0
+      || Number(wzypJob.listing_count || 0) > 0
+    );
+    if (viewingRunning || ebActiveRun || hasActiveWzypList) {
       void ebPollStatusQuietly();
     } else if (dlgOpen && (ebHasActiveQuotaChecks() || ebQuotaHadActive)) {
       void window.pollBatchExtractQuotaStatuses();

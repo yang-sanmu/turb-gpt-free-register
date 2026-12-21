@@ -990,6 +990,7 @@ def execute_auto_list(
     auto_generate_otp: bool = True,
     first: bool = False,
     remove_repeat: bool = True,
+    lookup_by_keyword: bool = False,
     db_module=None,
     client: WzypClient | None = None,
 ) -> dict[str, Any]:
@@ -1090,16 +1091,42 @@ def execute_auto_list(
         email_to_card_id: dict[str, int] = {}
         stock_verify_complete = False
         try:
-            if hasattr(cli, "list_all_cards_with_meta"):
+            if lookup_by_keyword and len(to_push) <= 5 and hasattr(cli, "list_cards"):
+                all_kw_ok = True
+                for idx, it in enumerate(to_push):
+                    em_target = it["email"].lower()
+                    page_res = cli.list_cards(
+                        gid,
+                        status="0",
+                        keywords=it["email"],
+                        current=1,
+                        page_size=20,
+                        throttle=(idx > 0),
+                    )
+                    cards_list = page_res.get("list") if isinstance(page_res, dict) else []
+                    if isinstance(page_res, dict) and int(page_res.get("total") or 0) > len(cards_list or []):
+                        all_kw_ok = False
+                    for card in cards_list or []:
+                        em = sale_ext.extract_email_from_line(str(card.get("secret") or ""))
+                        cid = int(card.get("id") or 0)
+                        if em == em_target and cid > 0 and em not in email_to_card_id:
+                            email_to_card_id[em] = cid
+                stock_verify_complete = all_kw_ok
+            elif hasattr(cli, "list_all_cards_with_meta"):
                 unsold_cards, stock_verify_complete = cli.list_all_cards_with_meta(gid, status="0", page_size=200, max_pages=30)
+                for card in unsold_cards:
+                    em = sale_ext.extract_email_from_line(str(card.get("secret") or ""))
+                    cid = int(card.get("id") or 0)
+                    if em and cid > 0 and em not in email_to_card_id:
+                        email_to_card_id[em] = cid
             else:
                 unsold_cards = cli.list_all_cards(gid, status="0", page_size=200, max_pages=30)
                 stock_verify_complete = True
-            for card in unsold_cards:
-                em = sale_ext.extract_email_from_line(str(card.get("secret") or ""))
-                cid = int(card.get("id") or 0)
-                if em and cid > 0 and em not in email_to_card_id:
-                    email_to_card_id[em] = cid
+                for card in unsold_cards:
+                    em = sale_ext.extract_email_from_line(str(card.get("secret") or ""))
+                    cid = int(card.get("id") or 0)
+                    if em and cid > 0 and em not in email_to_card_id:
+                        email_to_card_id[em] = cid
         except Exception as exc:
             logger.warning("上架后反查卡密 ID 失败（不影响已上架结果）：%s", exc)
     finally:

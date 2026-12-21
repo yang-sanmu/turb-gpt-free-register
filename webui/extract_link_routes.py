@@ -173,6 +173,13 @@ def register_routes(app) -> None:
                 snap = snapshots.get(int(it.get("account_id") or 0))
                 if snap:
                     it.update(snap)
+        try:
+            from core import batch_auto_list_ext
+            batch_auto_list_ext.attach_run_detail_fields(
+                batch_auto_list_ext.SOURCE_EXTRACT_LINK, int(run_id), detail,
+            )
+        except Exception:
+            pass
         return jsonify({"ok": True, **detail})
 
     @app.get("/api/accounts/extract-link-batch/<int:run_id>/account-ids")

@@ -174,6 +174,7 @@ def _validate_request(
     source_run_id: int | None = None,
     provider: str | None = None,
     provider_options: dict[str, Any] | None = None,
+    auto_list: dict[str, Any] | None = None,
     require_provider_ready: bool = True,
 ) -> dict[str, Any]:
     if type(archived) is bool:
@@ -234,6 +235,24 @@ def _validate_request(
         except ValueError:
             resolved_provider_options = dict(provider_options)
 
+    resolved_auto_list: dict[str, Any] | None = None
+    if auto_list is not None:
+        if not isinstance(auto_list, dict):
+            raise ValueError("auto_list 配置必须是 JSON 对象")
+        if bool(auto_list.get("enabled")):
+            from core import batch_auto_list_ext
+            if require_provider_ready:
+                resolved_auto_list = batch_auto_list_ext.validate_auto_list_options(
+                    auto_list, source_type=batch_auto_list_ext.SOURCE_ONE_STOP, require_configured=True,
+                )
+            else:
+                try:
+                    resolved_auto_list = batch_auto_list_ext.validate_auto_list_options(
+                        auto_list, source_type=batch_auto_list_ext.SOURCE_ONE_STOP, require_configured=False,
+                    )
+                except Exception:
+                    resolved_auto_list = dict(auto_list)
+
     return {
         "archived": archived,
         "eligibility": eligibility,
@@ -246,6 +265,7 @@ def _validate_request(
         "provider_label": prov.label,
         "payment_method": prov.payment_method,
         "provider_options": resolved_provider_options,
+        "auto_list": resolved_auto_list,
         "_provider_impl": prov,
     }
 
@@ -961,7 +981,7 @@ class _RunContextImpl:
             message=message,
             protect_other_succeeded=False,
         )
-        return _update_item(
+        updated = _update_item(
             self.run_id,
             account_id,
             status="succeeded",
@@ -973,6 +993,13 @@ class _RunContextImpl:
             detail=detail,
             completed=True,
         )
+        if updated:
+            try:
+                from core import batch_auto_list_ext
+                batch_auto_list_ext.on_one_stop_item_succeeded(self.run_id, account_id)
+            except Exception:
+                logger.exception("[一条龙] 触发自动上架小铺钩子异常 run_id=%s account_id=%s", self.run_id, account_id)
+        return updated
 
     def mark_item_failed(
         self,
@@ -1397,6 +1424,7 @@ def start_run(**options) -> tuple[dict[str, Any], bool]:
             "skip_succeeded": spec["skip_succeeded"],
             "source_run_id": spec["source_run_id"],
             "provider_options": spec["provider_options"],
+            "auto_list": spec.get("auto_list"),
             "created_at": now,
             "finished_at": None,
             "total_count": len(selected),
@@ -1434,6 +1462,14 @@ def start_run(**options) -> tuple[dict[str, Any], bool]:
                VALUES (?, ?, ?, 'pending', 'pending', ?)""",
             [(run_id, acc_id, email, now_ms) for acc_id, email in selected],
         )
+
+    if spec.get("auto_list"):
+        try:
+            from core import batch_auto_list_ext
+            batch_auto_list_ext.ensure_one_stop_stream_job(run_id, spec["auto_list"])
+        except Exception as exc:
+            _update_run_payload(run_id, status="failed", finished_at=_now_sec(), error=f"初始化自动上架失败：{exc}")
+            raise
 
     items = [{"account_id": acc_id, "email": email} for acc_id, email in selected]
     control = _RunControl()
@@ -1801,7 +1837,7 @@ def get_run_detail(
             if snap:
                 it.update(snap)
 
-    return {
+    detail_out = {
         "run": run,
         "succeeded": succeeded,
         "succeeded_total": succeeded_total,
@@ -1811,6 +1847,12 @@ def get_run_detail(
         "skipped_canceled": [dict(r) for r in skipped_canceled_rows],
         "skipped_canceled_total": skipped_canceled_total,
     }
+    try:
+        from core import batch_auto_list_ext
+        batch_auto_list_ext.attach_run_detail_fields(batch_auto_list_ext.SOURCE_ONE_STOP, int(run_id), detail_out)
+    except Exception:
+        logger.exception("[一条龙] 附加上架状态失败 run_id=%s", run_id)
+    return detail_out
 
 
 def sync_run(run_id: int) -> dict[str, Any]:

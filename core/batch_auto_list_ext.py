@@ -1,0 +1,2476 @@
+# -*- coding: utf-8 -*-
+"""一键提链 / 一条龙 联动链动小铺（wzyp.cn）验活自动上架扩展模块。
+
+遵循 AGENTS.md：独立模块、独立数据表，仅通过 `core/db_perf_ext.py` 与极薄回调接入，
+不修改上游 `core/db.py`、`core/live_check_service.py`、`core/plan_check_service.py` 与 `webui/app.py`。
+
+核心流程：
+1. 前置过滤：在刷新 AT 之前跳过已上架/已售/已废号/缺密码或 2FA/无法获取取码链接的账号，不浪费查活资源；
+2. 先刷新 AT 再上架：复用 `live_check_service` 独立限并发执行刷新 AT + 同会话查套餐；
+   - 若勾选「跳过已确认 Plus 且近期查活正常的账号」且满足条件，直接进入上架队列；
+   - 若 AT 刷新成功但仅套餐查询失败，后续延时重试优先复用新 AT 直接走 `plan_check_service` 重查套餐，
+     仅当套餐接口返回 401 / AT 失效时才重新走登录刷新，避免重复刷 AT 登录；
+   - 若刷新 AT 成功但套餐检测为非 Plus（如 free），按配置间隔（默认 60s）用新 AT 自动复查 1 次套餐，
+     仍非 Plus 则标记 `not_plus` 不上架；
+   - 失败采用递增退避 + 队列调度，不原地高频重试；自动重试耗尽标为 `failed`，支持随时手动一键重试上架。
+3. 串行限频上架小铺：独立单线程按商品/成本聚合推送 `wzyp_shop_ext.execute_auto_list`，
+   小批量采用关键词精准反查卡密 ID；遇 Token 失效或风控限频立即自动暂停熔断。
+4. 成本继承：设置本批成本时写入账号 `sale_cost` 与 `wzyp_listings.unit_cost`；
+   留空（None）时不固化写死，动态继承商品默认成本（与利润统计/封号亏损完全一致）。
+5. 一条龙流式自动上架：开启预设后，一条龙每确认到账一个账号即异步入队（可配初始缓冲延时如 10s），
+   无需等待整批完成。
+"""
+from __future__ import annotations
+
+import atexit
+from concurrent.futures import Future
+from contextlib import closing, nullcontext
+from datetime import datetime
+from functools import wraps
+import json
+import logging
+from pathlib import Path
+import random
+import sys
+import threading
+import time
+from typing import Any
+
+from config import wzyp_shop as wzyp_cfg
+from core import account_sale_status_ext as sale_ext
+from core import paid_date_filter_ext as paid_ext
+from core import wzyp_shop_ext as shop_ext
+from core.wzyp_client import WzypAuthError, WzypConfigError, WzypError, WzypRateLimitError
+
+logger = logging.getLogger(__name__)
+
+db: Any = None
+
+SOURCE_EXTRACT_LINK = "extract_link"
+SOURCE_ONE_STOP = "one_stop"
+VALID_SOURCES = frozenset({SOURCE_EXTRACT_LINK, SOURCE_ONE_STOP})
+
+JOB_MODE_MANUAL = "manual"
+JOB_MODE_AUTO_STREAM = "auto_stream"
+
+JOB_STATUS_ACTIVE = "active"
+JOB_STATUS_PAUSED = "paused"
+JOB_STATUS_COMPLETED = "completed"
+JOB_STATUS_STOPPED = "stopped"
+
+ITEM_STATUS_WAITING_DELAY = "waiting_delay"
+ITEM_STATUS_QUEUED_REFRESH = "queued_refresh"
+ITEM_STATUS_REFRESHING_AT = "refreshing_at"
+ITEM_STATUS_QUEUED_LIST = "queued_list"
+ITEM_STATUS_LISTING = "listing"
+ITEM_STATUS_LISTED = "listed"
+ITEM_STATUS_NOT_PLUS = "not_plus"
+ITEM_STATUS_SKIPPED = "skipped"
+ITEM_STATUS_FAILED = "failed"
+
+INFLIGHT_ITEM_STATUSES = frozenset({
+    ITEM_STATUS_WAITING_DELAY,
+    ITEM_STATUS_QUEUED_REFRESH,
+    ITEM_STATUS_REFRESHING_AT,
+    ITEM_STATUS_QUEUED_LIST,
+    ITEM_STATUS_LISTING,
+})
+TERMINAL_ITEM_STATUSES = frozenset({
+    ITEM_STATUS_LISTED,
+    ITEM_STATUS_NOT_PLUS,
+    ITEM_STATUS_SKIPPED,
+    ITEM_STATUS_FAILED,
+})
+
+ACTION_REFRESH_AT = "refresh_at"
+ACTION_RECHECK_PLAN = "recheck_plan"
+ACTION_RECHECK_FREE_PLAN = "recheck_free_plan"
+ACTION_LIST_SHOP = "list_shop"
+
+DEFAULT_REFRESH_WORKERS = 2
+MAX_REFRESH_WORKERS = 8
+DEFAULT_MAX_RETRIES = 3
+MAX_RETRIES_LIMIT = 5
+DEFAULT_RETRY_BASE_DELAY_SEC = 30
+MAX_RETRY_BASE_DELAY_SEC = 600
+DEFAULT_INITIAL_DELAY_SEC = 10
+MAX_INITIAL_DELAY_SEC = 300
+DEFAULT_FREE_RECHECK_DELAY_SEC = 60
+MAX_FREE_RECHECK_DELAY_SEC = 600
+RECENT_LIVE_MAX_AGE_HOURS = 24.0
+_MAX_RETRY_BACKOFF_CAP_SEC = 600.0
+_MAX_BATCH_PUSH_SIZE = 50
+_SMALL_BATCH_KEYWORD_LOOKUP_LIMIT = 5
+
+# 调度节流参数（单元测试中可覆写为 0 加速）
+DISPATCH_MIN_GAP_SEC = 2.0
+SHOP_PUSH_MIN_GAP_SEC = 1.5
+RETRY_JITTER_RATIO = 0.15
+
+_UNSET = sale_ext._UNSET
+
+_INSTALL_LOCK = threading.RLock()
+_INSTALLED_DB = False
+_SCHEMA_PATH: Path | None = None
+
+_WORKER_LOCK = threading.Lock()
+_DISPATCH_THREAD: threading.Thread | None = None
+_SHOP_THREAD: threading.Thread | None = None
+_STOP_EVENT = threading.Event()
+_DISPATCH_WAKE = threading.Event()
+_SHOP_WAKE = threading.Event()
+_ACTIVE_REFRESH_COUNTS: dict[int, int] = {}
+_ACTIVE_REFRESH_TOTAL = 0
+_LAST_DISPATCH_MONO = 0.0
+_LAST_SHOP_PUSH_MONO = 0.0
+
+
+class _DaemonExecutor:
+    """与 ThreadPoolExecutor.submit 接口兼容的 daemon 线程执行器，避免 Ctrl+C 退出阻塞。"""
+
+    def __init__(self, prefix: str = "wzyp-auto-exec") -> None:
+        self._prefix = prefix
+
+    def submit(self, fn, /, *args, **kwargs) -> Future:
+        fut: Future = Future()
+
+        def _target() -> None:
+            if not fut.set_running_or_notify_cancel():
+                return
+            try:
+                res = fn(*args, **kwargs)
+            except BaseException as exc:
+                fut.set_exception(exc)
+            else:
+                fut.set_result(res)
+
+        t = threading.Thread(target=_target, name=self._prefix, daemon=True)
+        t.start()
+        return fut
+
+
+_LIVE_EXECUTOR = _DaemonExecutor("wzyp-auto-live")
+_PLAN_EXECUTOR = _DaemonExecutor("wzyp-auto-plan")
+
+
+def _get_db():
+    global db
+    if db is not None:
+        return db
+    mod = sys.modules.get("core.db")
+    if mod is None:
+        import core.db as mod
+    db = mod
+    return db
+
+
+def _read_ctx(db_module):
+    lock = getattr(db_module, "_LOCK", None)
+    bypass = getattr(lock, "bypass", None)
+    return bypass() if callable(bypass) else nullcontext()
+
+
+def _now_sec() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _now_ts() -> float:
+    return time.time()
+
+
+def _request_shutdown() -> None:
+    _STOP_EVENT.set()
+    _DISPATCH_WAKE.set()
+    _SHOP_WAKE.set()
+
+
+atexit.register(_request_shutdown)
+
+
+def _reset_state_for_tests(*, stop_threads: bool = True) -> None:
+    """仅供单元测试在切换临时数据库路径时重置本地状态。"""
+    global _SCHEMA_PATH, _DISPATCH_THREAD, _SHOP_THREAD
+    global _ACTIVE_REFRESH_TOTAL, _LAST_DISPATCH_MONO, _LAST_SHOP_PUSH_MONO
+    if stop_threads:
+        _STOP_EVENT.set()
+        _DISPATCH_WAKE.set()
+        _SHOP_WAKE.set()
+        with _WORKER_LOCK:
+            dt = _DISPATCH_THREAD
+            st = _SHOP_THREAD
+            _DISPATCH_THREAD = None
+            _SHOP_THREAD = None
+        for t in (dt, st):
+            if t is not None and t.is_alive() and t is not threading.current_thread():
+                t.join(timeout=2.0)
+        _STOP_EVENT.clear()
+        _DISPATCH_WAKE.clear()
+        _SHOP_WAKE.clear()
+    with _WORKER_LOCK:
+        _ACTIVE_REFRESH_COUNTS.clear()
+        _ACTIVE_REFRESH_TOTAL = 0
+        _LAST_DISPATCH_MONO = 0.0
+        _LAST_SHOP_PUSH_MONO = 0.0
+    _SCHEMA_PATH = None
+
+
+def _ensure_schema_locked(db_module) -> None:
+    global _SCHEMA_PATH
+    active_path = db_module._active_sqlite_path()
+    if _SCHEMA_PATH == active_path:
+        return
+    with closing(db_module._sqlite_conn()) as conn, conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS wzyp_batch_list_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_type TEXT NOT NULL,
+                source_run_id INTEGER NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'manual',
+                status TEXT NOT NULL DEFAULT 'active',
+                goods_id INTEGER NOT NULL,
+                goods_name TEXT NOT NULL DEFAULT '',
+                unit_cost REAL,
+                auto_generate_otp INTEGER NOT NULL DEFAULT 1,
+                remove_repeat INTEGER NOT NULL DEFAULT 1,
+                first_priority INTEGER NOT NULL DEFAULT 0,
+                skip_confirmed_plus INTEGER NOT NULL DEFAULT 0,
+                refresh_workers INTEGER NOT NULL DEFAULT 2,
+                max_retries INTEGER NOT NULL DEFAULT 3,
+                retry_base_delay_sec INTEGER NOT NULL DEFAULT 30,
+                initial_delay_sec INTEGER NOT NULL DEFAULT 10,
+                free_recheck_delay_sec INTEGER NOT NULL DEFAULT 60,
+                pause_reason TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                finished_at TEXT NOT NULL DEFAULT '',
+                UNIQUE(source_type, source_run_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_wzyp_batch_list_jobs_status
+                ON wzyp_batch_list_jobs(status, id DESC);
+
+            CREATE TABLE IF NOT EXISTS wzyp_batch_list_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id INTEGER NOT NULL,
+                account_id INTEGER NOT NULL,
+                email TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'queued_refresh',
+                next_action TEXT NOT NULL DEFAULT 'refresh_at',
+                at_refreshed INTEGER NOT NULL DEFAULT 0,
+                free_rechecked INTEGER NOT NULL DEFAULT 0,
+                attempt_count INTEGER NOT NULL DEFAULT 0,
+                next_attempt_at REAL NOT NULL DEFAULT 0,
+                plan_detected TEXT NOT NULL DEFAULT '',
+                last_error TEXT NOT NULL DEFAULT '',
+                skip_code TEXT NOT NULL DEFAULT '',
+                goods_id INTEGER NOT NULL DEFAULT 0,
+                goods_name TEXT NOT NULL DEFAULT '',
+                unit_cost REAL,
+                remote_card_id INTEGER,
+                listed_at TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                completed_at TEXT NOT NULL DEFAULT '',
+                UNIQUE(job_id, account_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_wzyp_batch_list_items_job_status
+                ON wzyp_batch_list_items(job_id, status, next_attempt_at, id);
+            CREATE INDEX IF NOT EXISTS idx_wzyp_batch_list_items_due
+                ON wzyp_batch_list_items(status, next_attempt_at, id);
+            """
+        )
+    _SCHEMA_PATH = active_path
+
+
+def ensure_schema(db_module=None) -> None:
+    d = db_module or _get_db()
+    active_path = d._active_sqlite_path()
+    if (
+        getattr(d, "_SQLITE_READY", False)
+        and getattr(d, "_SQLITE_READY_PATH", None) == active_path
+        and _SCHEMA_PATH == active_path
+    ):
+        return
+    d._ensure_sqlite()
+    shop_ext.ensure_wzyp_schema(d)
+    with d._SQLITE_LOCK:
+        _ensure_schema_locked(d)
+
+
+# ---------- 参数校验与工具 ----------
+def _parse_bool(raw: Any, *, default: bool = False) -> bool:
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str):
+        return raw.strip().lower() in ("true", "1", "yes", "on")
+    return bool(raw)
+
+
+def _parse_int_range(raw: Any, *, name: str, default: int, lower: int, upper: int) -> int:
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return default
+    if isinstance(raw, bool):
+        raise ValueError(f"{name} 必须是 {lower}–{upper} 之间的整数")
+    try:
+        val = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} 必须是 {lower}–{upper} 之间的整数") from exc
+    if not lower <= val <= upper:
+        raise ValueError(f"{name} 必须在 {lower}–{upper} 之间")
+    return val
+
+
+def _normalize_source_type(raw: Any) -> str:
+    st = str(raw or "").strip().lower()
+    if st not in VALID_SOURCES:
+        raise ValueError("source_type 必须为 extract_link 或 one_stop")
+    return st
+
+
+def _require_wzyp_configured() -> None:
+    token = str(getattr(wzyp_cfg, "WZYP_MERCHANT_TOKEN", "") or "").strip()
+    base = str(getattr(wzyp_cfg, "WZYP_BASE_URL", "") or "").strip()
+    if not (base and token):
+        raise WzypConfigError("尚未配置链动小铺连接凭证，请先在「卡网统计 → 连接配置」完成配置")
+
+
+def _lookup_local_goods(d, goods_id: int) -> dict[str, Any]:
+    goods_list = shop_ext.list_local_goods(db_module=d)
+    found = next((g for g in goods_list if int(g.get("goods_id") or 0) == int(goods_id)), None)
+    if found is None:
+        raise WzypConfigError(f"未找到目标商品 #{goods_id}，请先刷新商品列表")
+    return found
+
+
+def validate_auto_list_options(
+    raw: dict[str, Any] | None,
+    *,
+    source_type: str = SOURCE_ONE_STOP,
+    require_configured: bool = True,
+    db_module=None,
+) -> dict[str, Any]:
+    """校验一键上架 / 一条龙自动上架参数；留空 unit_cost 表示动态继承商品默认成本。"""
+    if not isinstance(raw, dict):
+        raise ValueError("上架配置必须是 JSON 对象")
+    st = _normalize_source_type(source_type)
+    if require_configured:
+        _require_wzyp_configured()
+
+    raw_gid = raw.get("goods_id")
+    if raw_gid in (None, "") or isinstance(raw_gid, bool):
+        raise ValueError("请选择目标上架商品")
+    try:
+        gid = int(raw_gid)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("目标商品 ID 无效") from exc
+    if gid <= 0:
+        raise ValueError("目标商品 ID 无效")
+
+    d = db_module or _get_db()
+    ensure_schema(d)
+    goods = _lookup_local_goods(d, gid)
+
+    _, clean_cost = sale_ext._validate_optional_cost(raw.get("unit_cost"), allow_unset=True)
+    refresh_workers = _parse_int_range(
+        raw.get("refresh_workers"),
+        name="刷新 AT 并发数",
+        default=DEFAULT_REFRESH_WORKERS,
+        lower=1,
+        upper=MAX_REFRESH_WORKERS,
+    )
+    max_retries = _parse_int_range(
+        raw.get("max_retries"),
+        name="失败自动重试次数",
+        default=DEFAULT_MAX_RETRIES,
+        lower=0,
+        upper=MAX_RETRIES_LIMIT,
+    )
+    retry_base_delay = _parse_int_range(
+        raw.get("retry_base_delay_sec"),
+        name="重试基础延时（秒）",
+        default=DEFAULT_RETRY_BASE_DELAY_SEC,
+        lower=5,
+        upper=MAX_RETRY_BASE_DELAY_SEC,
+    )
+    default_init_delay = DEFAULT_INITIAL_DELAY_SEC if st == SOURCE_ONE_STOP else 0
+    initial_delay = _parse_int_range(
+        raw.get("initial_delay_sec"),
+        name="到账后初始缓冲（秒）",
+        default=default_init_delay,
+        lower=0,
+        upper=MAX_INITIAL_DELAY_SEC,
+    )
+    free_recheck_delay = _parse_int_range(
+        raw.get("free_recheck_delay_sec"),
+        name="非 Plus 复查延时（秒）",
+        default=DEFAULT_FREE_RECHECK_DELAY_SEC,
+        lower=0,
+        upper=MAX_FREE_RECHECK_DELAY_SEC,
+    )
+
+    return {
+        "goods_id": gid,
+        "goods_name": str(goods.get("name") or f"商品#{gid}"),
+        "goods_default_cost": goods.get("default_cost"),
+        "unit_cost": clean_cost,
+        "auto_generate_otp": _parse_bool(raw.get("auto_generate_otp"), default=True),
+        "remove_repeat": _parse_bool(raw.get("remove_repeat"), default=True),
+        "first_priority": _parse_bool(raw.get("first_priority", raw.get("first")), default=False),
+        "skip_confirmed_plus": _parse_bool(raw.get("skip_confirmed_plus"), default=False),
+        "refresh_workers": refresh_workers,
+        "max_retries": max_retries,
+        "retry_base_delay_sec": retry_base_delay,
+        "initial_delay_sec": initial_delay,
+        "free_recheck_delay_sec": free_recheck_delay,
+    }
+
+
+def _plan_result_needs_relogin(res: dict[str, Any] | None) -> bool:
+    """判断套餐查询失败是否明确由 401 / AT 过期或失效引起（仅此时才重新走登录刷新 AT）。"""
+    if not isinstance(res, dict):
+        return False
+    if res.get("needs_live_check") or res.get("token_expired"):
+        return True
+    if res.get("http_status") == 401:
+        return True
+    err = str(res.get("error") or "").lower()
+    return any(
+        k in err
+        for k in (
+            "http 401",
+            "401 unauthorized",
+            "at已过期",
+            "at 已失效",
+            "token 为空",
+            "缺少 access_token",
+            "invalid_token",
+            "token expired",
+        )
+    )
+
+
+def _is_recently_live_confirmed_plus(row: dict[str, Any] | None) -> bool:
+    """判断是否已确认为 Plus、近期查活正常且当前 AT 未过期（供可选跳过重刷 AT 使用）。"""
+    if not isinstance(row, dict):
+        return False
+    if not paid_ext.is_old_rule_paid_account(row):
+        return False
+    live_st = str(row.get("live_check_status") or "").strip().lower()
+    if live_st == "deactivated":
+        return False
+    if not (bool(row.get("live_check_ok")) or live_st in ("live", "ok", "success")):
+        return False
+    checked_raw = str(row.get("live_checked_at") or row.get("live_check_completed_at") or "").strip()
+    if not checked_raw:
+        return False
+    try:
+        dt = datetime.fromisoformat(checked_raw.replace("Z", "+00:00"))
+        now_dt = datetime.now(dt.tzinfo) if dt.tzinfo else datetime.now()
+        age_sec = (now_dt - dt).total_seconds()
+        if age_sec < -300 or age_sec > RECENT_LIVE_MAX_AGE_HOURS * 3600:
+            return False
+    except ValueError:
+        return False
+    token = str(row.get("access_token") or "").strip()
+    if not token:
+        return False
+    from core import account_inspection_service
+    return not account_inspection_service.token_needs_refresh(token)
+
+
+def _extract_plan_label(plan_res: dict[str, Any] | None, acc_row: dict[str, Any] | None = None) -> str:
+    for src in (plan_res, acc_row):
+        if isinstance(src, dict):
+            val = str(src.get("current_plan_type") or src.get("plan_type") or "").strip()
+            if val:
+                return val
+    return ""
+
+
+def _is_confirmed_plus(plan_res: dict[str, Any] | None, acc_row: dict[str, Any] | None = None) -> bool:
+    if isinstance(plan_res, dict) and paid_ext.is_old_rule_paid_account(plan_res):
+        return True
+    if isinstance(acc_row, dict) and paid_ext.is_old_rule_paid_account(acc_row):
+        return True
+    return False
+
+
+def _preflight_account_for_list(
+    d,
+    row: dict[str, Any] | None,
+    *,
+    auto_generate_otp: bool,
+    otp_gateway_ready: bool | None = None,
+) -> tuple[bool, str, str, bool]:
+    """刷新 AT 之前的前置校验，避免对已上架/已售/已废/缺凭据账号浪费查活资源。
+
+    返回 `(eligible, skip_code, skip_reason, needs_otp_gen)`。
+    """
+    from core import otp_gateway_ext as gw
+
+    if row is None:
+        return False, "not_found", "账号不存在", False
+    email = str(row.get("email") or "").strip()
+    if not email:
+        return False, "missing_email", "缺少邮箱", False
+
+    cur_status = sale_ext.resolve_account_sale_status(row)
+    if cur_status == sale_ext.SALE_STATUS_SOLD:
+        return False, "already_sold", "账号已是「已售」，跳过上架", False
+    if cur_status == sale_ext.SALE_STATUS_LISTED:
+        return False, "already_listed", "账号已是「已上架」，跳过重复上架", False
+
+    if str(row.get("live_check_status") or "").strip().lower() == "deactivated":
+        return False, "deactivated", "账号已废，跳过刷新 AT 与上架", False
+
+    password = shop_ext._extract_account_password(row, d)
+    totp = str(row.get("totp_secret") or "").strip()
+    missing: list[str] = []
+    if not password:
+        missing.append("密码")
+    if not totp:
+        missing.append("2FA 密钥")
+    if missing:
+        return False, "missing_credentials", f"缺少{'和'.join(missing)}（跳过刷新 AT 与上架）", False
+
+    otp_info = gw.get_saved_otp_link_info(row)
+    otp_url = str(otp_info.get("url") or "").strip()
+    otp_expired = bool(otp_info.get("expired"))
+    if otp_url and not otp_expired:
+        return True, "", "", False
+
+    if not auto_generate_otp:
+        return False, "missing_otp_link", "缺少有效取码链接（未勾选自动生成）", False
+
+    gw_ready = bool(gw.get_gateway_status().get("configured")) if otp_gateway_ready is None else bool(otp_gateway_ready)
+    if not gw_ready:
+        return False, "otp_generate_blocked", "缺少取码链接且未配置 OTP 接码网关", False
+    can_gen, _, gen_reason = gw.validate_email_for_gateway(email)
+    if not can_gen:
+        return False, "otp_generate_blocked", f"无法自动生成取码链接：{gen_reason}", False
+    return True, "", "", True
+
+
+def _resolve_source_succeeded_ids(source_type: str, source_run_id: int) -> list[int]:
+    st = _normalize_source_type(source_type)
+    rid = int(source_run_id or 0)
+    if rid <= 0:
+        raise ValueError("来源任务 ID 无效")
+    if st == SOURCE_EXTRACT_LINK:
+        from core import batch_extract_link_service
+        ids = batch_extract_link_service.list_run_account_ids(rid, tab="succeeded")
+        if ids is None:
+            raise LookupError("一键提链任务不存在")
+        return ids
+    from core import one_stop_service
+    ids = one_stop_service.list_run_account_ids(rid, tab="succeeded")
+    if ids is None:
+        raise LookupError("一条龙任务不存在")
+    return ids
+
+
+def _source_run_is_active(source_type: str, source_run_id: int) -> bool:
+    st = _normalize_source_type(source_type)
+    rid = int(source_run_id or 0)
+    if rid <= 0:
+        return False
+    d = _get_db()
+    table = "one_stop_runs" if st == SOURCE_ONE_STOP else "batch_extract_link_runs"
+    try:
+        with _read_ctx(d), closing(d._sqlite_conn()) as conn:
+            row = conn.execute(f"SELECT status FROM {table} WHERE id = ?", (rid,)).fetchone()
+        return bool(row is not None and str(row["status"] or "").strip().lower() in ("queued", "running"))
+    except Exception:
+        return False
+
+
+def _load_accounts_map(d, account_ids: list[int]) -> dict[int, dict[str, Any]]:
+    unique_ids = list(dict.fromkeys(int(x) for x in account_ids if int(x or 0) > 0))
+    if not unique_ids:
+        return {}
+    from core import db_perf_ext
+    return db_perf_ext.get_accounts_by_ids(d, unique_ids)
+
+
+# ---------- 预览与创建/更新任务 ----------
+def preview_batch_auto_list(
+    *,
+    source_type: str,
+    source_run_id: int,
+    account_ids: list[int] | None = None,
+    goods_id: int | None = None,
+    auto_generate_otp: bool = True,
+    skip_confirmed_plus: bool = False,
+    db_module=None,
+) -> dict[str, Any]:
+    """预览指定提链/一条龙批次可进入验活上架流水线的账号明细（绝不回显密码/2FA/取码链接）。"""
+    from core import otp_gateway_ext as gw
+
+    d = db_module or _get_db()
+    ensure_schema(d)
+    st = _normalize_source_type(source_type)
+    rid = int(source_run_id or 0)
+    all_succeeded_ids = _resolve_source_succeeded_ids(st, rid)
+
+    if account_ids is not None:
+        clean_req = sale_ext._validate_account_ids(account_ids)
+        allowed_set = set(all_succeeded_ids)
+        target_ids = [aid for aid in clean_req if aid in allowed_set]
+    else:
+        target_ids = list(all_succeeded_ids)
+
+    goods_info = None
+    if goods_id is not None and int(goods_id or 0) > 0:
+        goods_info = next((g for g in shop_ext.list_local_goods(db_module=d) if g["goods_id"] == int(goods_id)), None)
+
+    acc_map = _load_accounts_map(d, target_ids)
+    gw_ready = bool(gw.get_gateway_status().get("configured"))
+
+    will_refresh: list[dict[str, Any]] = []
+    will_fast_list: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    need_otp_count = 0
+
+    for aid in target_ids:
+        row = acc_map.get(aid)
+        ok, skip_code, skip_reason, needs_otp = _preflight_account_for_list(
+            d, row, auto_generate_otp=auto_generate_otp, otp_gateway_ready=gw_ready,
+        )
+        email = str((row or {}).get("email") or "").strip()
+        if not ok:
+            skipped.append({"id": aid, "email": email, "code": skip_code, "reason": skip_reason})
+            continue
+        if needs_otp:
+            need_otp_count += 1
+        if skip_confirmed_plus and _is_recently_live_confirmed_plus(row):
+            will_fast_list.append({
+                "id": aid,
+                "email": email,
+                "plan": str((row or {}).get("current_plan_type") or (row or {}).get("plan_type") or "plus"),
+                "needs_otp": needs_otp,
+            })
+        else:
+            will_refresh.append({
+                "id": aid,
+                "email": email,
+                "plan": str((row or {}).get("current_plan_type") or (row or {}).get("plan_type") or ""),
+                "needs_otp": needs_otp,
+            })
+
+    existing_job = get_job_by_source(st, rid, include_items=False, db_module=d)
+    return {
+        "source_type": st,
+        "source_run_id": rid,
+        "succeeded_total": len(all_succeeded_ids),
+        "requested_count": len(target_ids),
+        "eligible_count": len(will_refresh) + len(will_fast_list),
+        "will_refresh_count": len(will_refresh),
+        "will_fast_list_count": len(will_fast_list),
+        "need_otp_count": need_otp_count,
+        "skipped_count": len(skipped),
+        "otp_gateway_ready": gw_ready,
+        "wzyp_configured": bool(shop_ext.get_shop_status(db_module=d).get("configured")),
+        "goods": goods_info,
+        "existing_job": existing_job,
+        "will_refresh_sample": will_refresh[:200],
+        "will_fast_list_sample": will_fast_list[:200],
+        "skipped_sample": skipped[:200],
+    }
+
+
+def _upsert_job_in_conn(
+    conn,
+    *,
+    source_type: str,
+    source_run_id: int,
+    mode: str,
+    opts: dict[str, Any],
+    now: str,
+) -> int:
+    existing = conn.execute(
+        "SELECT id, mode FROM wzyp_batch_list_jobs WHERE source_type = ? AND source_run_id = ?",
+        (source_type, int(source_run_id)),
+    ).fetchone()
+    if existing is not None:
+        job_id = int(existing["id"])
+        # 已是 auto_stream 的一条龙任务，保留 auto_stream 除非明确切换
+        eff_mode = mode if mode == JOB_MODE_AUTO_STREAM else str(existing["mode"] or mode)
+        conn.execute(
+            """
+            UPDATE wzyp_batch_list_jobs
+            SET mode = ?, status = ?, goods_id = ?, goods_name = ?, unit_cost = ?,
+                auto_generate_otp = ?, remove_repeat = ?, first_priority = ?,
+                skip_confirmed_plus = ?, refresh_workers = ?, max_retries = ?,
+                retry_base_delay_sec = ?, initial_delay_sec = ?, free_recheck_delay_sec = ?,
+                pause_reason = '', updated_at = ?, finished_at = ''
+            WHERE id = ?
+            """,
+            (
+                eff_mode,
+                JOB_STATUS_ACTIVE,
+                int(opts["goods_id"]),
+                str(opts["goods_name"]),
+                opts["unit_cost"],
+                int(bool(opts["auto_generate_otp"])),
+                int(bool(opts["remove_repeat"])),
+                int(bool(opts["first_priority"])),
+                int(bool(opts["skip_confirmed_plus"])),
+                int(opts["refresh_workers"]),
+                int(opts["max_retries"]),
+                int(opts["retry_base_delay_sec"]),
+                int(opts["initial_delay_sec"]),
+                int(opts["free_recheck_delay_sec"]),
+                now,
+                job_id,
+            ),
+        )
+        return job_id
+
+    cur = conn.execute(
+        """
+        INSERT INTO wzyp_batch_list_jobs(
+            source_type, source_run_id, mode, status, goods_id, goods_name, unit_cost,
+            auto_generate_otp, remove_repeat, first_priority, skip_confirmed_plus,
+            refresh_workers, max_retries, retry_base_delay_sec, initial_delay_sec,
+            free_recheck_delay_sec, pause_reason, created_at, updated_at, finished_at
+        )
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, '')
+        """,
+        (
+            source_type,
+            int(source_run_id),
+            mode,
+            JOB_STATUS_ACTIVE,
+            int(opts["goods_id"]),
+            str(opts["goods_name"]),
+            opts["unit_cost"],
+            int(bool(opts["auto_generate_otp"])),
+            int(bool(opts["remove_repeat"])),
+            int(bool(opts["first_priority"])),
+            int(bool(opts["skip_confirmed_plus"])),
+            int(opts["refresh_workers"]),
+            int(opts["max_retries"]),
+            int(opts["retry_base_delay_sec"]),
+            int(opts["initial_delay_sec"]),
+            int(opts["free_recheck_delay_sec"]),
+            now,
+            now,
+        ),
+    )
+    return int(cur.lastrowid)
+
+
+def _enqueue_items_in_conn(
+    conn,
+    d,
+    *,
+    job_id: int,
+    opts: dict[str, Any],
+    account_ids: list[int],
+    acc_map: dict[int, dict[str, Any]],
+    otp_gateway_ready: bool,
+    apply_initial_delay: bool,
+    retry_terminal_failures: bool,
+    now: str,
+    now_ts: float,
+) -> dict[str, int]:
+    """将目标账号幂等写入 wzyp_batch_list_items；已 listed 或进行中的不重复重置。"""
+    stats = {"enqueued": 0, "fast_list": 0, "skipped": 0, "already_active": 0, "already_listed": 0}
+    if not account_ids:
+        return stats
+
+    existing_rows = {
+        int(r["account_id"]): dict(r)
+        for r in conn.execute(
+            "SELECT * FROM wzyp_batch_list_items WHERE job_id = ? AND account_id IN (SELECT value FROM json_each(?))",
+            (int(job_id), json.dumps(account_ids)),
+        ).fetchall()
+    }
+
+    init_delay = int(opts.get("initial_delay_sec") or 0) if apply_initial_delay else 0
+    skip_plus = bool(opts.get("skip_confirmed_plus"))
+    auto_gen_otp = bool(opts.get("auto_generate_otp"))
+
+    for aid in account_ids:
+        prev = existing_rows.get(aid)
+        if prev is not None:
+            pst = str(prev.get("status") or "")
+            if pst == ITEM_STATUS_LISTED:
+                stats["already_listed"] += 1
+                continue
+            if pst in INFLIGHT_ITEM_STATUSES:
+                stats["already_active"] += 1
+                continue
+            if not retry_terminal_failures and pst in (ITEM_STATUS_FAILED, ITEM_STATUS_NOT_PLUS, ITEM_STATUS_SKIPPED):
+                stats["already_active"] += 1
+                continue
+
+        row = acc_map.get(aid)
+        email = str((row or {}).get("email") or (prev or {}).get("email") or "").strip()
+        ok, skip_code, skip_reason, _ = _preflight_account_for_list(
+            d, row, auto_generate_otp=auto_gen_otp, otp_gateway_ready=otp_gateway_ready,
+        )
+        if not ok:
+            stats["skipped"] += 1
+            if prev is None:
+                conn.execute(
+                    """
+                    INSERT INTO wzyp_batch_list_items(
+                        job_id, account_id, email, status, next_action, at_refreshed, free_rechecked,
+                        attempt_count, next_attempt_at, plan_detected, last_error, skip_code,
+                        goods_id, goods_name, unit_cost, created_at, updated_at, completed_at
+                    )
+                    VALUES(?, ?, ?, ?, ?, 0, 0, 0, 0, '', ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        job_id, aid, email, ITEM_STATUS_SKIPPED, ACTION_REFRESH_AT,
+                        skip_reason, skip_code, int(opts["goods_id"]), str(opts["goods_name"]),
+                        opts["unit_cost"], now, now, now,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE wzyp_batch_list_items
+                    SET email = ?, status = ?, last_error = ?, skip_code = ?,
+                        goods_id = ?, goods_name = ?, unit_cost = ?, updated_at = ?, completed_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        email, ITEM_STATUS_SKIPPED, skip_reason, skip_code,
+                        int(opts["goods_id"]), str(opts["goods_name"]), opts["unit_cost"], now, now,
+                        int(prev["id"]),
+                    ),
+                )
+            continue
+
+        # 判断是否可复用已刷好的 AT / 直接进入上架队列
+        next_status = ITEM_STATUS_WAITING_DELAY if init_delay > 0 else ITEM_STATUS_QUEUED_REFRESH
+        next_action = ACTION_REFRESH_AT
+        next_at = (now_ts + init_delay) if init_delay > 0 else 0.0
+        at_refreshed = 0
+        plan_detected = str((row or {}).get("current_plan_type") or (row or {}).get("plan_type") or "").strip()
+
+        if skip_plus and _is_recently_live_confirmed_plus(row):
+            next_status = ITEM_STATUS_QUEUED_LIST
+            next_action = ACTION_LIST_SHOP
+            next_at = 0.0
+            at_refreshed = 1
+            stats["fast_list"] += 1
+        elif prev is not None and int(prev.get("at_refreshed") or 0) == 1:
+            # 手动重试时：若此前已刷新过 AT 且确认 Plus（仅小铺推送失败），直接进入上架队列；
+            # 若仅套餐查询失败且新 AT 仍未过期，优先直接重查套餐，不重复刷 AT 登录。
+            from core import account_inspection_service
+            tok = str((row or {}).get("access_token") or "").strip()
+            tok_valid = bool(tok) and not account_inspection_service.token_needs_refresh(tok)
+            prev_action = str(prev.get("next_action") or "")
+            if prev_action == ACTION_LIST_SHOP and paid_ext.is_old_rule_paid_account(row):
+                next_status = ITEM_STATUS_QUEUED_LIST
+                next_action = ACTION_LIST_SHOP
+                next_at = 0.0
+                at_refreshed = 1
+                stats["fast_list"] += 1
+            elif prev.get("status") == ITEM_STATUS_FAILED and prev_action in (ACTION_RECHECK_PLAN, ACTION_RECHECK_FREE_PLAN) and tok_valid:
+                next_status = ITEM_STATUS_QUEUED_REFRESH
+                next_action = ACTION_RECHECK_PLAN
+                next_at = 0.0
+                at_refreshed = 1
+
+        stats["enqueued"] += 1
+        if prev is None:
+            conn.execute(
+                """
+                INSERT INTO wzyp_batch_list_items(
+                    job_id, account_id, email, status, next_action, at_refreshed, free_rechecked,
+                    attempt_count, next_attempt_at, plan_detected, last_error, skip_code,
+                    goods_id, goods_name, unit_cost, created_at, updated_at, completed_at
+                )
+                VALUES(?, ?, ?, ?, ?, ?, 0, 0, ?, ?, '', '', ?, ?, ?, ?, ?, '')
+                """,
+                (
+                    job_id, aid, email, next_status, next_action, at_refreshed, next_at, plan_detected,
+                    int(opts["goods_id"]), str(opts["goods_name"]), opts["unit_cost"], now, now,
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE wzyp_batch_list_items
+                SET email = ?, status = ?, next_action = ?, at_refreshed = ?, free_rechecked = 0,
+                    attempt_count = 0, next_attempt_at = ?, plan_detected = ?, last_error = '',
+                    skip_code = '', goods_id = ?, goods_name = ?, unit_cost = ?,
+                    updated_at = ?, completed_at = ''
+                WHERE id = ?
+                """,
+                (
+                    email, next_status, next_action, at_refreshed, next_at, plan_detected,
+                    int(opts["goods_id"]), str(opts["goods_name"]), opts["unit_cost"], now,
+                    int(prev["id"]),
+                ),
+            )
+
+    return stats
+
+
+def ensure_one_stop_stream_job(
+    run_id: int,
+    auto_list_options: dict[str, Any],
+    *,
+    db_module=None,
+    start_workers: bool = True,
+) -> dict[str, Any]:
+    """为一条龙任务创建（或更新）流式自动上架任务：成功一个即触发一个，无需等待全部完成。"""
+    from core import otp_gateway_ext as gw
+
+    d = db_module or _get_db()
+    ensure_schema(d)
+    opts = validate_auto_list_options(
+        auto_list_options, source_type=SOURCE_ONE_STOP, require_configured=True, db_module=d,
+    )
+    rid = int(run_id)
+    now = _now_sec()
+    now_ts = _now_ts()
+
+    # 若在一条龙运行中途开启，顺便把已经到账的账号纳入队列
+    existing_succeeded = _resolve_source_succeeded_ids(SOURCE_ONE_STOP, rid)
+    acc_map = _load_accounts_map(d, existing_succeeded)
+    gw_ready = bool(gw.get_gateway_status().get("configured"))
+
+    with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        job_id = _upsert_job_in_conn(
+            conn,
+            source_type=SOURCE_ONE_STOP,
+            source_run_id=rid,
+            mode=JOB_MODE_AUTO_STREAM,
+            opts=opts,
+            now=now,
+        )
+        enq_stats = _enqueue_items_in_conn(
+            conn,
+            d,
+            job_id=job_id,
+            opts=opts,
+            account_ids=existing_succeeded,
+            acc_map=acc_map,
+            otp_gateway_ready=gw_ready,
+            apply_initial_delay=False,
+            retry_terminal_failures=False,
+            now=now,
+            now_ts=now_ts,
+        )
+
+    if start_workers:
+        ensure_workers_started()
+        _DISPATCH_WAKE.set()
+        _SHOP_WAKE.set()
+    job = get_job(job_id, include_items=False, db_module=d) or {}
+    job["enqueue_stats"] = enq_stats
+    return job
+
+
+def on_one_stop_item_succeeded(run_id: int, account_id: int, *, db_module=None) -> bool:
+    """一条龙单账号确认到账时的轻量钩子：若该批次已预设自动上架且未手动暂停/停止，立刻入队处理。"""
+    from core import otp_gateway_ext as gw
+
+    d = db_module or _get_db()
+    ensure_schema(d)
+    rid = int(run_id or 0)
+    aid = int(account_id or 0)
+    if rid <= 0 or aid <= 0:
+        return False
+
+    with _read_ctx(d), closing(d._sqlite_conn()) as conn:
+        job_row = conn.execute(
+            "SELECT * FROM wzyp_batch_list_jobs WHERE source_type = ? AND source_run_id = ?",
+            (SOURCE_ONE_STOP, rid),
+        ).fetchone()
+    if job_row is None:
+        return False
+    job = dict(job_row)
+    if str(job.get("mode") or "") != JOB_MODE_AUTO_STREAM:
+        return False
+    if str(job.get("status") or "") in (JOB_STATUS_PAUSED, JOB_STATUS_STOPPED):
+        return False
+
+    acc_map = _load_accounts_map(d, [aid])
+    gw_ready = bool(gw.get_gateway_status().get("configured"))
+    now = _now_sec()
+    now_ts = _now_ts()
+
+    opts = {
+        "goods_id": int(job["goods_id"]),
+        "goods_name": str(job["goods_name"] or ""),
+        "unit_cost": job["unit_cost"],
+        "auto_generate_otp": bool(job["auto_generate_otp"]),
+        "remove_repeat": bool(job["remove_repeat"]),
+        "first_priority": bool(job["first_priority"]),
+        "skip_confirmed_plus": bool(job["skip_confirmed_plus"]),
+        "initial_delay_sec": int(job["initial_delay_sec"] or 0),
+    }
+
+    with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        # 若此前因一条龙暂时结束而标为 completed，随后同步/续跑又找回新到账，自动重新激活
+        if str(job.get("status") or "") == JOB_STATUS_COMPLETED:
+            conn.execute(
+                "UPDATE wzyp_batch_list_jobs SET status = ?, finished_at = '', updated_at = ? WHERE id = ?",
+                (JOB_STATUS_ACTIVE, now, int(job["id"])),
+            )
+        stats = _enqueue_items_in_conn(
+            conn,
+            d,
+            job_id=int(job["id"]),
+            opts=opts,
+            account_ids=[aid],
+            acc_map=acc_map,
+            otp_gateway_ready=gw_ready,
+            apply_initial_delay=True,
+            retry_terminal_failures=False,
+            now=now,
+            now_ts=now_ts,
+        )
+
+    if stats["enqueued"] > 0 or stats["fast_list"] > 0:
+        ensure_workers_started()
+        _DISPATCH_WAKE.set()
+        if stats["fast_list"] > 0:
+            _SHOP_WAKE.set()
+        return True
+    return False
+
+
+def start_batch_auto_list(
+    *,
+    source_type: str,
+    source_run_id: int,
+    options: dict[str, Any],
+    account_ids: list[int] | None = None,
+    mode: str | None = None,
+    retry_failed: bool = True,
+    db_module=None,
+    start_workers: bool = True,
+) -> dict[str, Any]:
+    """手动触发（或中途开启）一键上架小铺：对指定提链/一条龙批次成功账号发起先刷AT再验Plus上架。"""
+    from core import otp_gateway_ext as gw
+
+    d = db_module or _get_db()
+    ensure_schema(d)
+    st = _normalize_source_type(source_type)
+    rid = int(source_run_id or 0)
+    opts = validate_auto_list_options(options, source_type=st, require_configured=True, db_module=d)
+
+    all_succeeded_ids = _resolve_source_succeeded_ids(st, rid)
+    if account_ids is not None:
+        clean_req = sale_ext._validate_account_ids(account_ids)
+        allowed_set = set(all_succeeded_ids)
+        target_ids = [aid for aid in clean_req if aid in allowed_set]
+    else:
+        target_ids = list(all_succeeded_ids)
+
+    eff_mode = str(mode or "").strip().lower()
+    if eff_mode not in (JOB_MODE_MANUAL, JOB_MODE_AUTO_STREAM):
+        eff_mode = JOB_MODE_AUTO_STREAM if (st == SOURCE_ONE_STOP and _source_run_is_active(st, rid)) else JOB_MODE_MANUAL
+    if st != SOURCE_ONE_STOP:
+        eff_mode = JOB_MODE_MANUAL
+
+    if not target_ids and eff_mode != JOB_MODE_AUTO_STREAM:
+        raise ValueError("当前范围内暂无可上架的成功账号")
+
+    acc_map = _load_accounts_map(d, target_ids)
+    gw_ready = bool(gw.get_gateway_status().get("configured"))
+    now = _now_sec()
+    now_ts = _now_ts()
+
+    with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        job_id = _upsert_job_in_conn(
+            conn,
+            source_type=st,
+            source_run_id=rid,
+            mode=eff_mode,
+            opts=opts,
+            now=now,
+        )
+        enq_stats = _enqueue_items_in_conn(
+            conn,
+            d,
+            job_id=job_id,
+            opts=opts,
+            account_ids=target_ids,
+            acc_map=acc_map,
+            otp_gateway_ready=gw_ready,
+            apply_initial_delay=False,
+            retry_terminal_failures=retry_failed,
+            now=now,
+            now_ts=now_ts,
+        )
+        # 若为手动任务且所有项均已跳过/已上架无待处理，直接收口 completed
+        if eff_mode == JOB_MODE_MANUAL and enq_stats["enqueued"] == 0 and enq_stats["fast_list"] == 0:
+            inflight = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM wzyp_batch_list_items WHERE job_id = ? AND status IN ('waiting_delay','queued_refresh','refreshing_at','queued_list','listing')",
+                    (job_id,),
+                ).fetchone()[0]
+            )
+            if inflight == 0:
+                conn.execute(
+                    "UPDATE wzyp_batch_list_jobs SET status = ?, finished_at = ?, updated_at = ? WHERE id = ?",
+                    (JOB_STATUS_COMPLETED, now, now, job_id),
+                )
+
+    if start_workers and (enq_stats["enqueued"] > 0 or enq_stats["fast_list"] > 0 or eff_mode == JOB_MODE_AUTO_STREAM):
+        ensure_workers_started()
+        _DISPATCH_WAKE.set()
+        _SHOP_WAKE.set()
+
+    return {
+        "job": get_job(job_id, include_items=False, db_module=d),
+        "enqueue_stats": enq_stats,
+    }
+
+
+def retry_failed_items(
+    job_id: int,
+    *,
+    account_ids: list[int] | None = None,
+    include_not_plus: bool = False,
+    goods_id: int | None = None,
+    unit_cost: Any = _UNSET,
+    db_module=None,
+    start_workers: bool = True,
+) -> dict[str, Any]:
+    """手动一键重试失败项（支持全部失败、单个账号点击重试、可选含非 Plus 项及更新商品/成本）。"""
+    from core import otp_gateway_ext as gw
+
+    d = db_module or _get_db()
+    ensure_schema(d)
+    _require_wzyp_configured()
+    jid = int(job_id or 0)
+    if jid <= 0:
+        raise ValueError("任务 ID 无效")
+
+    with _read_ctx(d), closing(d._sqlite_conn()) as conn:
+        jrow = conn.execute("SELECT * FROM wzyp_batch_list_jobs WHERE id = ?", (jid,)).fetchone()
+    if jrow is None:
+        raise LookupError("批量上架任务不存在")
+    job = dict(jrow)
+
+    eff_goods_id = int(job["goods_id"])
+    eff_goods_name = str(job["goods_name"] or "")
+    if goods_id is not None and int(goods_id or 0) > 0:
+        g = _lookup_local_goods(d, int(goods_id))
+        eff_goods_id = int(g["goods_id"])
+        eff_goods_name = str(g.get("name") or f"商品#{eff_goods_id}")
+
+    should_cost, clean_cost = sale_ext._validate_optional_cost(unit_cost, allow_unset=True)
+    eff_cost = clean_cost if should_cost else job["unit_cost"]
+
+    if account_ids is not None:
+        req_ids = sale_ext._validate_account_ids(account_ids)
+        # 允许单账号点击直接补入本批次的新成功账号
+        source_ids = set(_resolve_source_succeeded_ids(str(job["source_type"]), int(job["source_run_id"])))
+        target_ids = [aid for aid in req_ids if aid in source_ids]
+        if not target_ids:
+            raise ValueError("所选账号不属于该批次的成功账号")
+    else:
+        statuses = [ITEM_STATUS_FAILED]
+        if include_not_plus:
+            statuses.append(ITEM_STATUS_NOT_PLUS)
+        marks = ",".join("?" for _ in statuses)
+        with _read_ctx(d), closing(d._sqlite_conn()) as conn:
+            rows = conn.execute(
+                f"SELECT account_id FROM wzyp_batch_list_items WHERE job_id = ? AND status IN ({marks}) ORDER BY id ASC",
+                [jid, *statuses],
+            ).fetchall()
+        target_ids = [int(r["account_id"]) for r in rows]
+
+    if not target_ids:
+        raise ValueError("当前没有可重试的失败账号")
+
+    acc_map = _load_accounts_map(d, target_ids)
+    gw_ready = bool(gw.get_gateway_status().get("configured"))
+    now = _now_sec()
+    now_ts = _now_ts()
+
+    opts = {
+        "goods_id": eff_goods_id,
+        "goods_name": eff_goods_name,
+        "unit_cost": eff_cost,
+        "auto_generate_otp": bool(job["auto_generate_otp"]),
+        "remove_repeat": bool(job["remove_repeat"]),
+        "first_priority": bool(job["first_priority"]),
+        "skip_confirmed_plus": bool(job["skip_confirmed_plus"]),
+        "initial_delay_sec": 0,
+    }
+
+    with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            UPDATE wzyp_batch_list_jobs
+            SET status = ?, goods_id = ?, goods_name = ?, unit_cost = ?,
+                pause_reason = '', finished_at = '', updated_at = ?
+            WHERE id = ?
+            """,
+            (JOB_STATUS_ACTIVE, eff_goods_id, eff_goods_name, eff_cost, now, jid),
+        )
+        # 仅重入处于可重试终态或尚无记录的账号（不打断 listed 或 in-flight）
+        enq_stats = _enqueue_items_in_conn(
+            conn,
+            d,
+            job_id=jid,
+            opts=opts,
+            account_ids=target_ids,
+            acc_map=acc_map,
+            otp_gateway_ready=gw_ready,
+            apply_initial_delay=False,
+            retry_terminal_failures=True,
+            now=now,
+            now_ts=now_ts,
+        )
+        if enq_stats["enqueued"] == 0 and enq_stats["fast_list"] == 0:
+            inflight = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM wzyp_batch_list_items WHERE job_id = ? AND status IN ('waiting_delay','queued_refresh','refreshing_at','queued_list','listing')",
+                    (jid,),
+                ).fetchone()[0]
+            )
+            keep_stream = (
+                str(job["mode"]) == JOB_MODE_AUTO_STREAM
+                and _source_run_is_active(str(job["source_type"]), int(job["source_run_id"]))
+            )
+            if inflight == 0 and not keep_stream:
+                conn.execute(
+                    "UPDATE wzyp_batch_list_jobs SET status = ?, finished_at = ?, updated_at = ? WHERE id = ?",
+                    (JOB_STATUS_COMPLETED, now, now, jid),
+                )
+
+    if start_workers and (enq_stats["enqueued"] > 0 or enq_stats["fast_list"] > 0):
+        ensure_workers_started()
+        _DISPATCH_WAKE.set()
+        _SHOP_WAKE.set()
+
+    return {
+        "job": get_job(jid, include_items=False, db_module=d),
+        "enqueue_stats": enq_stats,
+        "retried_count": enq_stats["enqueued"],
+    }
+
+
+def pause_job(job_id: int, *, reason: str = "用户手动暂停", db_module=None) -> dict[str, Any]:
+    d = db_module or _get_db()
+    ensure_schema(d)
+    jid = int(job_id or 0)
+    now = _now_sec()
+    with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT id, status FROM wzyp_batch_list_jobs WHERE id = ?", (jid,)).fetchone()
+        if row is None:
+            raise LookupError("批量上架任务不存在")
+        conn.execute(
+            "UPDATE wzyp_batch_list_jobs SET status = ?, pause_reason = ?, updated_at = ? WHERE id = ?",
+            (JOB_STATUS_PAUSED, str(reason or "已暂停")[:300], now, jid),
+        )
+    return get_job(jid, include_items=False, db_module=d) or {}
+
+
+def resume_job(job_id: int, *, db_module=None, start_workers: bool = True) -> dict[str, Any]:
+    d = db_module or _get_db()
+    ensure_schema(d)
+    _require_wzyp_configured()
+    jid = int(job_id or 0)
+    now = _now_sec()
+    with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT id, status FROM wzyp_batch_list_jobs WHERE id = ?", (jid,)).fetchone()
+        if row is None:
+            raise LookupError("批量上架任务不存在")
+        conn.execute(
+            "UPDATE wzyp_batch_list_jobs SET status = ?, pause_reason = '', finished_at = '', updated_at = ? WHERE id = ?",
+            (JOB_STATUS_ACTIVE, now, jid),
+        )
+    if start_workers:
+        ensure_workers_started()
+        _DISPATCH_WAKE.set()
+        _SHOP_WAKE.set()
+    return get_job(jid, include_items=False, db_module=d) or {}
+
+
+def stop_job(job_id: int, *, db_module=None) -> dict[str, Any]:
+    """停止任务：已上架的不受影响，尚未开始的队列/延时项标记为 failed（可后续手动补上架）。"""
+    d = db_module or _get_db()
+    ensure_schema(d)
+    jid = int(job_id or 0)
+    now = _now_sec()
+    with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT id FROM wzyp_batch_list_jobs WHERE id = ?", (jid,)).fetchone()
+        if row is None:
+            raise LookupError("批量上架任务不存在")
+        conn.execute(
+            """
+            UPDATE wzyp_batch_list_items
+            SET status = ?, last_error = '已手动停止自动上架（可随时手动点击重试上架）',
+                next_attempt_at = 0, updated_at = ?, completed_at = ?
+            WHERE job_id = ? AND status IN ('waiting_delay', 'queued_refresh', 'queued_list')
+            """,
+            (ITEM_STATUS_FAILED, now, now, jid),
+        )
+        conn.execute(
+            "UPDATE wzyp_batch_list_jobs SET status = ?, pause_reason = '', finished_at = ?, updated_at = ? WHERE id = ?",
+            (JOB_STATUS_STOPPED, now, now, jid),
+        )
+    return get_job(jid, include_items=False, db_module=d) or {}
+
+
+# ---------- 查询与 UI 状态透出 ----------
+def _format_job_row(conn, row: Any) -> dict[str, Any]:
+    job = dict(row)
+    jid = int(job["id"])
+    counts = {
+        "total_count": 0,
+        "waiting_delay_count": 0,
+        "queued_refresh_count": 0,
+        "refreshing_at_count": 0,
+        "queued_list_count": 0,
+        "listing_count": 0,
+        "listed_count": 0,
+        "not_plus_count": 0,
+        "skipped_count": 0,
+        "failed_count": 0,
+    }
+    for cr in conn.execute(
+        "SELECT status, COUNT(*) AS cnt FROM wzyp_batch_list_items WHERE job_id = ? GROUP BY status",
+        (jid,),
+    ).fetchall():
+        st = str(cr["status"] or "")
+        cnt = int(cr["cnt"] or 0)
+        counts["total_count"] += cnt
+        key = f"{st}_count"
+        if key in counts:
+            counts[key] += cnt
+
+    counts["inflight_count"] = (
+        counts["waiting_delay_count"]
+        + counts["queued_refresh_count"]
+        + counts["refreshing_at_count"]
+        + counts["queued_list_count"]
+        + counts["listing_count"]
+    )
+    g_row = conn.execute(
+        "SELECT default_cost, price, name FROM wzyp_goods WHERE goods_id = ?",
+        (int(job["goods_id"]),),
+    ).fetchone()
+    goods_default_cost = shop_ext._opt_money(g_row["default_cost"]) if g_row else None
+    goods_price = shop_ext._round_money(g_row["price"]) if g_row else 0.0
+    goods_name = str(g_row["name"] or job.get("goods_name") or f"商品#{job['goods_id']}") if g_row else str(job.get("goods_name") or "")
+
+    unit_cost = shop_ext._opt_money(job.get("unit_cost"))
+    return {
+        "id": jid,
+        "source_type": str(job["source_type"]),
+        "source_run_id": int(job["source_run_id"]),
+        "mode": str(job["mode"]),
+        "status": str(job["status"]),
+        "goods_id": int(job["goods_id"]),
+        "goods_name": goods_name,
+        "goods_price": goods_price,
+        "goods_default_cost": goods_default_cost,
+        "unit_cost": unit_cost,
+        "inherit_goods_cost": unit_cost is None,
+        "effective_unit_cost": unit_cost if unit_cost is not None else goods_default_cost,
+        "auto_generate_otp": bool(job["auto_generate_otp"]),
+        "remove_repeat": bool(job["remove_repeat"]),
+        "first_priority": bool(job["first_priority"]),
+        "skip_confirmed_plus": bool(job["skip_confirmed_plus"]),
+        "refresh_workers": int(job["refresh_workers"]),
+        "max_retries": int(job["max_retries"]),
+        "retry_base_delay_sec": int(job["retry_base_delay_sec"]),
+        "initial_delay_sec": int(job["initial_delay_sec"]),
+        "free_recheck_delay_sec": int(job["free_recheck_delay_sec"]),
+        "pause_reason": str(job.get("pause_reason") or ""),
+        "created_at": str(job.get("created_at") or ""),
+        "updated_at": str(job.get("updated_at") or ""),
+        "finished_at": str(job.get("finished_at") or ""),
+        **counts,
+    }
+
+
+def _format_item_row(row: Any, *, now_ts: float | None = None) -> dict[str, Any]:
+    it = dict(row)
+    cur_ts = _now_ts() if now_ts is None else now_ts
+    nxt = float(it.get("next_attempt_at") or 0.0)
+    wait_sec = max(0, int(round(nxt - cur_ts))) if (it.get("status") == ITEM_STATUS_WAITING_DELAY and nxt > cur_ts) else 0
+    return {
+        "id": int(it["id"]),
+        "job_id": int(it["job_id"]),
+        "account_id": int(it["account_id"]),
+        "email": str(it.get("email") or ""),
+        "status": str(it.get("status") or ""),
+        "next_action": str(it.get("next_action") or ""),
+        "at_refreshed": bool(it.get("at_refreshed")),
+        "free_rechecked": bool(it.get("free_rechecked")),
+        "attempt_count": int(it.get("attempt_count") or 0),
+        "wait_seconds": wait_sec,
+        "plan_detected": str(it.get("plan_detected") or ""),
+        "last_error": str(it.get("last_error") or ""),
+        "skip_code": str(it.get("skip_code") or ""),
+        "goods_id": int(it.get("goods_id") or 0),
+        "goods_name": str(it.get("goods_name") or ""),
+        "unit_cost": shop_ext._opt_money(it.get("unit_cost")),
+        "remote_card_id": it.get("remote_card_id"),
+        "listed_at": str(it.get("listed_at") or ""),
+        "updated_at": str(it.get("updated_at") or ""),
+        "completed_at": str(it.get("completed_at") or ""),
+    }
+
+
+def get_job(
+    job_id: int,
+    *,
+    include_items: bool = True,
+    account_ids: list[int] | None = None,
+    db_module=None,
+) -> dict[str, Any] | None:
+    d = db_module or _get_db()
+    ensure_schema(d)
+    jid = int(job_id or 0)
+    if jid <= 0:
+        return None
+    with _read_ctx(d), closing(d._sqlite_conn()) as conn:
+        row = conn.execute("SELECT * FROM wzyp_batch_list_jobs WHERE id = ?", (jid,)).fetchone()
+        if row is None:
+            return None
+        out = _format_job_row(conn, row)
+        if include_items:
+            now_ts = _now_ts()
+            if account_ids is not None:
+                clean_ids = [int(x) for x in account_ids if int(x or 0) > 0]
+                if clean_ids:
+                    item_rows = conn.execute(
+                        "SELECT * FROM wzyp_batch_list_items WHERE job_id = ? AND account_id IN (SELECT value FROM json_each(?)) ORDER BY id DESC",
+                        (jid, json.dumps(clean_ids)),
+                    ).fetchall()
+                else:
+                    item_rows = []
+            else:
+                item_rows = conn.execute(
+                    "SELECT * FROM wzyp_batch_list_items WHERE job_id = ? ORDER BY updated_at DESC, id DESC LIMIT 1000",
+                    (jid,),
+                ).fetchall()
+            items = [_format_item_row(r, now_ts=now_ts) for r in item_rows]
+            out["items"] = items
+            out["items_by_account"] = {str(it["account_id"]): it for it in items}
+    return out
+
+
+def get_job_by_source(
+    source_type: str,
+    source_run_id: int,
+    *,
+    include_items: bool = True,
+    account_ids: list[int] | None = None,
+    db_module=None,
+) -> dict[str, Any] | None:
+    d = db_module or _get_db()
+    ensure_schema(d)
+    st = _normalize_source_type(source_type)
+    rid = int(source_run_id or 0)
+    if rid <= 0:
+        return None
+    with _read_ctx(d), closing(d._sqlite_conn()) as conn:
+        row = conn.execute(
+            "SELECT id FROM wzyp_batch_list_jobs WHERE source_type = ? AND source_run_id = ?",
+            (st, rid),
+        ).fetchone()
+    if row is None:
+        return None
+    return get_job(int(row["id"]), include_items=include_items, account_ids=account_ids, db_module=d)
+
+
+def attach_run_detail_fields(
+    source_type: str,
+    source_run_id: int,
+    detail: dict[str, Any],
+    *,
+    db_module=None,
+) -> dict[str, Any]:
+    """将批次上架任务摘要与各成功账号的实时上架/销售状态挂到提链或一条龙详情返回体。"""
+    if not isinstance(detail, dict):
+        return detail
+    d = db_module or _get_db()
+    ensure_schema(d)
+    succeeded = detail.get("succeeded") or []
+    acc_ids = [int(it.get("account_id") or 0) for it in succeeded if int(it.get("account_id") or 0) > 0]
+
+    job = get_job_by_source(source_type, source_run_id, include_items=True, account_ids=acc_ids, db_module=d)
+    items_by_acc = (job.pop("items_by_account", {}) if isinstance(job, dict) else {}) or {}
+    if isinstance(job, dict):
+        job.pop("items", None)
+    detail["wzyp_list_job"] = job
+
+    # 即使未建批次上架任务，也透出账号当前统一销售状态（listed/sold/unlisted），便于界面展示「已上架/已售」
+    if acc_ids:
+        sale_map = sale_ext._fetch_compact_sale_status_map(d, acc_ids)
+        for it in succeeded:
+            aid = int(it.get("account_id") or 0)
+            s_info = sale_map.get(aid)
+            if s_info:
+                it["sale_status"] = s_info.get("sale_status")
+                if s_info.get("sale_goods_name"):
+                    it["sale_goods_name"] = s_info["sale_goods_name"]
+                if s_info.get("sale_goods_id"):
+                    it["sale_goods_id"] = s_info["sale_goods_id"]
+                if s_info.get("sale_cost") is not None:
+                    it["sale_cost"] = s_info["sale_cost"]
+            l_item = items_by_acc.get(str(aid))
+            if l_item:
+                it["wzyp_list_item"] = l_item
+    return detail
+
+
+# ---------- 后台流水线调度：刷新 AT / 查套餐 / 重试 ----------
+def _compute_backoff_delay(base_delay_sec: int, attempt_number: int) -> float:
+    base = max(1.0, float(base_delay_sec or DEFAULT_RETRY_BASE_DELAY_SEC))
+    delay = min(_MAX_RETRY_BACKOFF_CAP_SEC, base * (2 ** max(0, int(attempt_number) - 1)))
+    if RETRY_JITTER_RATIO > 0:
+        jitter = delay * RETRY_JITTER_RATIO
+        delay = max(1.0, delay + random.uniform(-jitter, jitter))
+    return round(delay, 2)
+
+
+def _item_job_is_stopped(conn, item_id: int) -> bool:
+    row = conn.execute(
+        """
+        SELECT j.status
+        FROM wzyp_batch_list_items i
+        JOIN wzyp_batch_list_jobs j ON j.id = i.job_id
+        WHERE i.id = ?
+        """,
+        (int(item_id),),
+    ).fetchone()
+    return bool(row is not None and str(row["status"] or "") == JOB_STATUS_STOPPED)
+
+
+def _schedule_retry_or_fail_in_db(
+    d,
+    *,
+    item_id: int,
+    max_retries: int,
+    retry_base_delay_sec: int,
+    attempt_count: int,
+    next_action: str,
+    at_refreshed: int,
+    free_rechecked: int,
+    plan_detected: str,
+    error: str,
+) -> str:
+    now = _now_sec()
+    err_text = str(error or "操作失败")[:500]
+    if attempt_count < max_retries:
+        next_attempt = attempt_count + 1
+        delay = _compute_backoff_delay(retry_base_delay_sec, next_attempt)
+        due_ts = _now_ts() + delay
+        with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if _item_job_is_stopped(conn, item_id):
+                conn.execute(
+                    """
+                    UPDATE wzyp_batch_list_items
+                    SET status = ?, next_action = ?, at_refreshed = ?, free_rechecked = ?,
+                        next_attempt_at = 0, plan_detected = ?, last_error = ?,
+                        updated_at = ?, completed_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        ITEM_STATUS_FAILED, next_action, int(at_refreshed), int(free_rechecked),
+                        plan_detected, f"已手动停止自动上架（上次错误：{err_text}）"[:500], now, now, int(item_id),
+                    ),
+                )
+                return ITEM_STATUS_FAILED
+            conn.execute(
+                """
+                UPDATE wzyp_batch_list_items
+                SET status = ?, next_action = ?, at_refreshed = ?, free_rechecked = ?,
+                    attempt_count = ?, next_attempt_at = ?, plan_detected = ?, last_error = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    ITEM_STATUS_WAITING_DELAY, next_action, int(at_refreshed), int(free_rechecked),
+                    next_attempt, due_ts, plan_detected, err_text, now, int(item_id),
+                ),
+            )
+        _DISPATCH_WAKE.set()
+        return ITEM_STATUS_WAITING_DELAY
+
+    with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            UPDATE wzyp_batch_list_items
+            SET status = ?, next_action = ?, at_refreshed = ?, free_rechecked = ?,
+                next_attempt_at = 0, plan_detected = ?, last_error = ?,
+                updated_at = ?, completed_at = ?
+            WHERE id = ?
+            """,
+            (
+                ITEM_STATUS_FAILED, next_action, int(at_refreshed), int(free_rechecked),
+                plan_detected, err_text, now, now, int(item_id),
+            ),
+        )
+    _DISPATCH_WAKE.set()
+    return ITEM_STATUS_FAILED
+
+
+def _mark_item_terminal_in_db(
+    d,
+    *,
+    item_id: int,
+    status: str,
+    plan_detected: str = "",
+    last_error: str = "",
+    skip_code: str = "",
+    at_refreshed: int | None = None,
+    free_rechecked: int | None = None,
+) -> None:
+    now = _now_sec()
+    sets = [
+        "status = ?",
+        "next_attempt_at = 0",
+        "plan_detected = ?",
+        "last_error = ?",
+        "skip_code = ?",
+        "updated_at = ?",
+        "completed_at = ?",
+    ]
+    params: list[Any] = [status, plan_detected, str(last_error or "")[:500], skip_code, now, now]
+    if at_refreshed is not None:
+        sets.append("at_refreshed = ?")
+        params.append(int(at_refreshed))
+    if free_rechecked is not None:
+        sets.append("free_rechecked = ?")
+        params.append(int(free_rechecked))
+    params.append(int(item_id))
+    with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(f"UPDATE wzyp_batch_list_items SET {', '.join(sets)} WHERE id = ?", params)
+    _DISPATCH_WAKE.set()
+
+
+def _mark_item_queued_list_in_db(
+    d,
+    *,
+    item_id: int,
+    plan_detected: str,
+    at_refreshed: int = 1,
+) -> str:
+    now = _now_sec()
+    with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if _item_job_is_stopped(conn, item_id):
+            conn.execute(
+                """
+                UPDATE wzyp_batch_list_items
+                SET status = ?, next_action = ?, at_refreshed = ?, next_attempt_at = 0,
+                    plan_detected = ?, last_error = '已手动停止自动上架（已验 Plus，可直接手动点击一键上架）',
+                    skip_code = '', updated_at = ?, completed_at = ?
+                WHERE id = ?
+                """,
+                (ITEM_STATUS_FAILED, ACTION_LIST_SHOP, int(at_refreshed), plan_detected, now, now, int(item_id)),
+            )
+            return ITEM_STATUS_FAILED
+        conn.execute(
+            """
+            UPDATE wzyp_batch_list_items
+            SET status = ?, next_action = ?, at_refreshed = ?, next_attempt_at = 0,
+                plan_detected = ?, last_error = '', skip_code = '', updated_at = ?
+            WHERE id = ?
+            """,
+            (ITEM_STATUS_QUEUED_LIST, ACTION_LIST_SHOP, int(at_refreshed), plan_detected, now, int(item_id)),
+        )
+    _SHOP_WAKE.set()
+    return ITEM_STATUS_QUEUED_LIST
+
+
+def _schedule_free_plan_recheck_in_db(
+    d,
+    *,
+    item_id: int,
+    delay_sec: int,
+    plan_detected: str,
+) -> str:
+    now = _now_sec()
+    due_ts = _now_ts() + max(1, int(delay_sec))
+    msg = f"首次检测到套餐为 {plan_detected or 'free'}，将在 {int(delay_sec)} 秒后用新 AT 自动复查 1 次"
+    with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if _item_job_is_stopped(conn, item_id):
+            conn.execute(
+                """
+                UPDATE wzyp_batch_list_items
+                SET status = ?, next_action = ?, at_refreshed = 1, free_rechecked = 1,
+                    next_attempt_at = 0, plan_detected = ?,
+                    last_error = '已手动停止自动上架（可随时手动点击重试上架）',
+                    updated_at = ?, completed_at = ?
+                WHERE id = ?
+                """,
+                (ITEM_STATUS_FAILED, ACTION_RECHECK_FREE_PLAN, plan_detected, now, now, int(item_id)),
+            )
+            return ITEM_STATUS_FAILED
+        conn.execute(
+            """
+            UPDATE wzyp_batch_list_items
+            SET status = ?, next_action = ?, at_refreshed = 1, free_rechecked = 1,
+                next_attempt_at = ?, plan_detected = ?, last_error = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (ITEM_STATUS_WAITING_DELAY, ACTION_RECHECK_FREE_PLAN, due_ts, plan_detected, msg, now, int(item_id)),
+        )
+    _DISPATCH_WAKE.set()
+    return ITEM_STATUS_WAITING_DELAY
+
+
+def _run_refresh_step_for_item(job: dict[str, Any], item: dict[str, Any], *, db_module=None) -> str:
+    """执行单条账号的刷新 AT 或仅重查套餐步骤（不阻塞主调度循环）。"""
+    from core import account_inspection_service, live_check_service, plan_check_service
+
+    d = db_module or _get_db()
+    item_id = int(item["id"])
+    aid = int(item["account_id"])
+    action = str(item.get("next_action") or ACTION_REFRESH_AT)
+    attempt_count = int(item.get("attempt_count") or 0)
+    at_refreshed = int(item.get("at_refreshed") or 0)
+    free_rechecked = int(item.get("free_rechecked") or 0)
+    max_retries = int(job.get("max_retries") or 0)
+    retry_base = int(job.get("retry_base_delay_sec") or DEFAULT_RETRY_BASE_DELAY_SEC)
+    free_delay = int(job.get("free_recheck_delay_sec") or 0)
+
+    acc = d.get_account(aid)
+    ok, skip_code, skip_reason, _ = _preflight_account_for_list(
+        d, acc, auto_generate_otp=bool(job.get("auto_generate_otp")),
+    )
+    if not ok:
+        _mark_item_terminal_in_db(
+            d, item_id=item_id, status=ITEM_STATUS_SKIPPED, last_error=skip_reason, skip_code=skip_code,
+        )
+        return ITEM_STATUS_SKIPPED
+
+    assert acc is not None
+    email = str(acc.get("email") or item.get("email") or "").strip()
+
+    # 若开启了「跳过已确认 Plus 且近期查活正常的账号」，直接放行上架
+    if bool(job.get("skip_confirmed_plus")) and _is_recently_live_confirmed_plus(acc):
+        plan_lbl = _extract_plan_label(None, acc) or "plus"
+        return _mark_item_queued_list_in_db(d, item_id=item_id, plan_detected=plan_lbl, at_refreshed=1)
+
+    # 分支 1：已刷出新 AT，仅重查套餐（失败重试或 60s free 复查）— 绝不重复刷 AT 登录
+    if action in (ACTION_RECHECK_PLAN, ACTION_RECHECK_FREE_PLAN):
+        token = str(acc.get("access_token") or "").strip()
+        if not token or account_inspection_service.token_needs_refresh(token):
+            # 本地已过期/缺 AT，回退走重新登录刷新
+            action = ACTION_REFRESH_AT
+            at_refreshed = 0
+        else:
+            queued = plan_check_service.enqueue_account_plan_check(
+                account_id=aid,
+                email=email,
+                access_token=token,
+                trigger="wzyp_auto_list_plan",
+                return_future=True,
+                executor=_PLAN_EXECUTOR,
+            )
+            if not queued.get("accepted"):
+                return _schedule_retry_or_fail_in_db(
+                    d,
+                    item_id=item_id,
+                    max_retries=max_retries,
+                    retry_base_delay_sec=retry_base,
+                    attempt_count=attempt_count,
+                    next_action=action,
+                    at_refreshed=1,
+                    free_rechecked=free_rechecked,
+                    plan_detected=str(item.get("plan_detected") or ""),
+                    error=str(queued.get("error") or "套餐查询排队繁忙"),
+                )
+            plan_res = queued["future"].result()
+            if isinstance(plan_res, dict) and plan_res.get("ok"):
+                latest_acc = d.get_account(aid) or acc
+                plan_lbl = _extract_plan_label(plan_res, latest_acc)
+                if _is_confirmed_plus(plan_res, latest_acc):
+                    return _mark_item_queued_list_in_db(d, item_id=item_id, plan_detected=plan_lbl or "plus", at_refreshed=1)
+                # 首次从 plan_retry 查到 free 且尚未做过 60s 复查，再复查 1 次
+                if action == ACTION_RECHECK_PLAN and free_rechecked == 0 and free_delay > 0:
+                    return _schedule_free_plan_recheck_in_db(d, item_id=item_id, delay_sec=free_delay, plan_detected=plan_lbl)
+                _mark_item_terminal_in_db(
+                    d,
+                    item_id=item_id,
+                    status=ITEM_STATUS_NOT_PLUS,
+                    plan_detected=plan_lbl,
+                    last_error=f"检测套餐为 {plan_lbl or 'free'}（非 Plus，未上架）",
+                    at_refreshed=1,
+                    free_rechecked=1 if action == ACTION_RECHECK_FREE_PLAN else free_rechecked,
+                )
+                return ITEM_STATUS_NOT_PLUS
+
+            # 套餐查询失败：仅 401/AT 失效才切回 refresh_at，否则继续用新 AT 延时重查套餐
+            err_msg = str((plan_res or {}).get("error") or "套餐查询失败")
+            if _plan_result_needs_relogin(plan_res):
+                return _schedule_retry_or_fail_in_db(
+                    d,
+                    item_id=item_id,
+                    max_retries=max_retries,
+                    retry_base_delay_sec=retry_base,
+                    attempt_count=attempt_count,
+                    next_action=ACTION_REFRESH_AT,
+                    at_refreshed=0,
+                    free_rechecked=free_rechecked,
+                    plan_detected=str(item.get("plan_detected") or ""),
+                    error=f"套餐接口提示 AT 失效，将延时重新刷新 AT：{err_msg}",
+                )
+            return _schedule_retry_or_fail_in_db(
+                d,
+                item_id=item_id,
+                max_retries=max_retries,
+                retry_base_delay_sec=retry_base,
+                attempt_count=attempt_count,
+                next_action=action,
+                at_refreshed=1,
+                free_rechecked=free_rechecked,
+                plan_detected=str(item.get("plan_detected") or ""),
+                error=f"套餐查询失败（保留新 AT，稍后直接重查套餐）：{err_msg}",
+            )
+
+    # 分支 2：执行完整刷新 AT + 同会话自动查套餐
+    queued = live_check_service.enqueue_account_live_check(
+        account_id=aid,
+        email=email,
+        trigger="wzyp_auto_list",
+        return_future=True,
+        executor=_LIVE_EXECUTOR,
+    )
+    if not queued.get("accepted"):
+        return _schedule_retry_or_fail_in_db(
+            d,
+            item_id=item_id,
+            max_retries=max_retries,
+            retry_base_delay_sec=retry_base,
+            attempt_count=attempt_count,
+            next_action=ACTION_REFRESH_AT,
+            at_refreshed=0,
+            free_rechecked=free_rechecked,
+            plan_detected=str(item.get("plan_detected") or ""),
+            error=str(queued.get("error") or "查活刷新 AT 排队繁忙"),
+        )
+
+    live_res = queued["future"].result()
+    if not isinstance(live_res, dict):
+        live_res = {"ok": False, "status": "failed", "error": "查活未返回有效结果"}
+
+    if str(live_res.get("status") or "").strip().lower() == "deactivated":
+        _mark_item_terminal_in_db(
+            d,
+            item_id=item_id,
+            status=ITEM_STATUS_SKIPPED,
+            last_error=f"账号已废（{live_res.get('error') or 'deactivated'}），不予上架",
+            skip_code="deactivated",
+            at_refreshed=0,
+        )
+        return ITEM_STATUS_SKIPPED
+
+    if not live_res.get("ok"):
+        return _schedule_retry_or_fail_in_db(
+            d,
+            item_id=item_id,
+            max_retries=max_retries,
+            retry_base_delay_sec=retry_base,
+            attempt_count=attempt_count,
+            next_action=ACTION_REFRESH_AT,
+            at_refreshed=0,
+            free_rechecked=free_rechecked,
+            plan_detected=str(item.get("plan_detected") or ""),
+            error=f"刷新 AT 失败：{live_res.get('error') or '未知错误'}",
+        )
+
+    # AT 刷新成功！检查同会话自动查套餐结果
+    plan_res = live_res.get("plan_result")
+    if isinstance(plan_res, dict) and plan_res.get("ok"):
+        latest_acc = d.get_account(aid) or acc
+        plan_lbl = _extract_plan_label(plan_res, latest_acc)
+        if _is_confirmed_plus(plan_res, latest_acc):
+            return _mark_item_queued_list_in_db(d, item_id=item_id, plan_detected=plan_lbl or "plus", at_refreshed=1)
+        if free_rechecked == 0 and free_delay > 0:
+            return _schedule_free_plan_recheck_in_db(d, item_id=item_id, delay_sec=free_delay, plan_detected=plan_lbl)
+        _mark_item_terminal_in_db(
+            d,
+            item_id=item_id,
+            status=ITEM_STATUS_NOT_PLUS,
+            plan_detected=plan_lbl,
+            last_error=f"检测套餐为 {plan_lbl or 'free'}（非 Plus，未上架）",
+            at_refreshed=1,
+            free_rechecked=free_rechecked,
+        )
+        return ITEM_STATUS_NOT_PLUS
+
+    # AT 刷新成功，但仅套餐查询失败 -> 下次延时重试优先直接用新 AT 重查套餐（不重复登录）
+    plan_err = str((plan_res or {}).get("error") or "自动查套餐失败") if isinstance(plan_res, dict) else "未返回套餐结果"
+    next_act = ACTION_REFRESH_AT if _plan_result_needs_relogin(plan_res) else ACTION_RECHECK_PLAN
+    return _schedule_retry_or_fail_in_db(
+        d,
+        item_id=item_id,
+        max_retries=max_retries,
+        retry_base_delay_sec=retry_base,
+        attempt_count=attempt_count,
+        next_action=next_act,
+        at_refreshed=0 if next_act == ACTION_REFRESH_AT else 1,
+        free_rechecked=free_rechecked,
+        plan_detected=str(item.get("plan_detected") or ""),
+        error=f"AT 刷新成功，但查套餐失败（稍后优先用新 AT 直接重查）：{plan_err}",
+    )
+
+
+def _promote_due_shop_retries(d) -> int:
+    """将已到期的推送小铺延时重试项转入 queued_list 并唤醒串行小铺线程，不占刷新 AT 并发槽。"""
+    now_ts = _now_ts()
+    now_iso = _now_sec()
+    with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        cur = conn.execute(
+            """
+            UPDATE wzyp_batch_list_items
+            SET status = ?, next_attempt_at = 0, updated_at = ?
+            WHERE status = 'waiting_delay'
+              AND next_action = ?
+              AND next_attempt_at <= ?
+              AND job_id IN (SELECT id FROM wzyp_batch_list_jobs WHERE status = 'active')
+            """,
+            (ITEM_STATUS_QUEUED_LIST, now_iso, ACTION_LIST_SHOP, now_ts),
+        )
+        promoted = int(cur.rowcount or 0)
+    if promoted > 0:
+        _SHOP_WAKE.set()
+    return promoted
+
+
+def _claim_next_due_refresh_item(d) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """按并发上限与到期时间，原子领取一条待刷新 AT / 待复查套餐的账号明细。"""
+    global _ACTIVE_REFRESH_TOTAL
+    now_ts = _now_ts()
+    now_iso = _now_sec()
+    with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = conn.execute(
+            """
+            SELECT i.*, j.refresh_workers AS _j_workers
+            FROM wzyp_batch_list_items i
+            JOIN wzyp_batch_list_jobs j ON j.id = i.job_id
+            WHERE j.status = 'active'
+              AND i.next_action != ?
+              AND (
+                  i.status = 'queued_refresh'
+                  OR (i.status = 'waiting_delay' AND i.next_attempt_at <= ?)
+              )
+            ORDER BY
+                CASE WHEN i.next_action IN ('recheck_plan', 'recheck_free_plan') THEN 0 ELSE 1 END,
+                i.attempt_count ASC,
+                i.next_attempt_at ASC,
+                i.id ASC
+            LIMIT 32
+            """,
+            (ACTION_LIST_SHOP, now_ts),
+        ).fetchall()
+        chosen = None
+        with _WORKER_LOCK:
+            if _ACTIVE_REFRESH_TOTAL >= MAX_REFRESH_WORKERS:
+                return None
+            for r in rows:
+                jid = int(r["job_id"])
+                cap = max(1, min(MAX_REFRESH_WORKERS, int(r["_j_workers"] or DEFAULT_REFRESH_WORKERS)))
+                if _ACTIVE_REFRESH_COUNTS.get(jid, 0) < cap:
+                    chosen = dict(r)
+                    _ACTIVE_REFRESH_COUNTS[jid] = _ACTIVE_REFRESH_COUNTS.get(jid, 0) + 1
+                    break
+            if chosen is None:
+                return None
+            _ACTIVE_REFRESH_TOTAL += 1
+
+        cur = conn.execute(
+            "UPDATE wzyp_batch_list_items SET status = ?, updated_at = ? WHERE id = ? AND status IN ('queued_refresh', 'waiting_delay')",
+            (ITEM_STATUS_REFRESHING_AT, now_iso, int(chosen["id"])),
+        )
+        if int(cur.rowcount or 0) <= 0:
+            with _WORKER_LOCK:
+                jid = int(chosen["job_id"])
+                _ACTIVE_REFRESH_COUNTS[jid] = max(0, _ACTIVE_REFRESH_COUNTS.get(jid, 1) - 1)
+                _ACTIVE_REFRESH_TOTAL = max(0, _ACTIVE_REFRESH_TOTAL - 1)
+            return None
+        job_row = conn.execute("SELECT * FROM wzyp_batch_list_jobs WHERE id = ?", (int(chosen["job_id"]),)).fetchone()
+        if job_row is None:
+            with _WORKER_LOCK:
+                jid = int(chosen["job_id"])
+                _ACTIVE_REFRESH_COUNTS[jid] = max(0, _ACTIVE_REFRESH_COUNTS.get(jid, 1) - 1)
+                _ACTIVE_REFRESH_TOTAL = max(0, _ACTIVE_REFRESH_TOTAL - 1)
+            return None
+        chosen["status"] = ITEM_STATUS_REFRESHING_AT
+        return dict(job_row), chosen
+
+
+def _finalize_completed_jobs(d) -> None:
+    """将所有明细已达终态且来源任务已结束的 active 任务收口为 completed。"""
+    now = _now_sec()
+    with _read_ctx(d), closing(d._sqlite_conn()) as conn:
+        active_jobs = conn.execute(
+            "SELECT id, source_type, source_run_id, mode FROM wzyp_batch_list_jobs WHERE status = 'active'"
+        ).fetchall()
+    if not active_jobs:
+        return
+    for jrow in active_jobs:
+        jid = int(jrow["id"])
+        if str(jrow["mode"]) == JOB_MODE_AUTO_STREAM and _source_run_is_active(str(jrow["source_type"]), int(jrow["source_run_id"])):
+            continue
+        with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            inflight = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*) FROM wzyp_batch_list_items
+                    WHERE job_id = ? AND status IN ('waiting_delay','queued_refresh','refreshing_at','queued_list','listing')
+                    """,
+                    (jid,),
+                ).fetchone()[0]
+            )
+            if inflight == 0:
+                conn.execute(
+                    "UPDATE wzyp_batch_list_jobs SET status = ?, finished_at = ?, updated_at = ? WHERE id = ? AND status = 'active'",
+                    (JOB_STATUS_COMPLETED, now, now, jid),
+                )
+
+
+def _next_wakeup_timeout(d) -> float:
+    """计算距离下一条 waiting_delay 到期项的等待秒数（上限 5s）。"""
+    now_ts = _now_ts()
+    with _read_ctx(d), closing(d._sqlite_conn()) as conn:
+        row = conn.execute(
+            """
+            SELECT MIN(i.next_attempt_at) AS min_ts
+            FROM wzyp_batch_list_items i
+            JOIN wzyp_batch_list_jobs j ON j.id = i.job_id
+            WHERE j.status = 'active' AND i.status = 'waiting_delay' AND i.next_attempt_at > 0
+            """
+        ).fetchone()
+    if row is None or row["min_ts"] is None:
+        return 5.0
+    remain = float(row["min_ts"]) - now_ts
+    return max(0.05, min(5.0, remain))
+
+
+def _dispatch_refresh_worker(d, job: dict[str, Any], item: dict[str, Any]) -> None:
+    global _ACTIVE_REFRESH_TOTAL
+    jid = int(job["id"])
+    item_id = int(item["id"])
+    try:
+        _run_refresh_step_for_item(job, item, db_module=d)
+    except Exception as exc:
+        logger.exception("[WZYP自动上架] 刷新AT/查套餐异常 job_id=%s item_id=%s", jid, item_id)
+        try:
+            _schedule_retry_or_fail_in_db(
+                d,
+                item_id=item_id,
+                max_retries=int(job.get("max_retries") or 0),
+                retry_base_delay_sec=int(job.get("retry_base_delay_sec") or DEFAULT_RETRY_BASE_DELAY_SEC),
+                attempt_count=int(item.get("attempt_count") or 0),
+                next_action=str(item.get("next_action") or ACTION_REFRESH_AT),
+                at_refreshed=int(item.get("at_refreshed") or 0),
+                free_rechecked=int(item.get("free_rechecked") or 0),
+                plan_detected=str(item.get("plan_detected") or ""),
+                error=f"{type(exc).__name__}: {str(exc)[:300]}",
+            )
+        except Exception:
+            logger.exception("[WZYP自动上架] 回写异常重试失败 item_id=%s", item_id)
+    finally:
+        with _WORKER_LOCK:
+            _ACTIVE_REFRESH_COUNTS[jid] = max(0, _ACTIVE_REFRESH_COUNTS.get(jid, 1) - 1)
+            _ACTIVE_REFRESH_TOTAL = max(0, _ACTIVE_REFRESH_TOTAL - 1)
+        _DISPATCH_WAKE.set()
+
+
+def _dispatcher_loop() -> None:
+    global _LAST_DISPATCH_MONO, _ACTIVE_REFRESH_TOTAL
+    logger.info("[WZYP自动上架] 刷新 AT / 验 Plus 调度线程已启动")
+    while not _STOP_EVENT.is_set():
+        _DISPATCH_WAKE.clear()
+        try:
+            d = _get_db()
+            ensure_schema(d)
+            _promote_due_shop_retries(d)
+            dispatched_any = False
+            while not _STOP_EVENT.is_set():
+                # 起步节流：避免一批到账账号同毫秒并发打爆代理与邮箱服务
+                gap = float(DISPATCH_MIN_GAP_SEC or 0.0)
+                if gap > 0 and _LAST_DISPATCH_MONO > 0:
+                    wait_gap = gap - (time.monotonic() - _LAST_DISPATCH_MONO)
+                    if wait_gap > 0:
+                        if _STOP_EVENT.wait(timeout=min(wait_gap, 0.5)):
+                            break
+                        if (time.monotonic() - _LAST_DISPATCH_MONO) < gap:
+                            continue
+                claimed = _claim_next_due_refresh_item(d)
+                if claimed is None:
+                    break
+                job, item = claimed
+                t = threading.Thread(
+                    target=_dispatch_refresh_worker,
+                    args=(d, job, item),
+                    name=f"wzyp-refresh-{item['account_id']}",
+                    daemon=True,
+                )
+                try:
+                    t.start()
+                except Exception:
+                    jid = int(job["id"])
+                    with _WORKER_LOCK:
+                        _ACTIVE_REFRESH_COUNTS[jid] = max(0, _ACTIVE_REFRESH_COUNTS.get(jid, 1) - 1)
+                        _ACTIVE_REFRESH_TOTAL = max(0, _ACTIVE_REFRESH_TOTAL - 1)
+                    with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+                        conn.execute(
+                            "UPDATE wzyp_batch_list_items SET status = ?, updated_at = ? WHERE id = ? AND status = ?",
+                            (ITEM_STATUS_QUEUED_REFRESH, _now_sec(), int(item["id"]), ITEM_STATUS_REFRESHING_AT),
+                        )
+                    raise
+                _LAST_DISPATCH_MONO = time.monotonic()
+                dispatched_any = True
+            _finalize_completed_jobs(d)
+            timeout = 0.2 if dispatched_any else _next_wakeup_timeout(d)
+        except Exception:
+            logger.exception("[WZYP自动上架] 调度循环异常")
+            timeout = 3.0
+        _DISPATCH_WAKE.wait(timeout=timeout)
+
+
+# ---------- 后台串行上架链动小铺消费器 ----------
+def _claim_next_shop_batch(d) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
+    """按任务领取同商品同成本的一批已确认 Plus 待上架账号（单线程串行推送防限频）。"""
+    now = _now_sec()
+    with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        first_row = conn.execute(
+            """
+            SELECT i.job_id
+            FROM wzyp_batch_list_items i
+            JOIN wzyp_batch_list_jobs j ON j.id = i.job_id
+            WHERE j.status = 'active' AND i.status = 'queued_list'
+            ORDER BY i.updated_at ASC, i.id ASC
+            LIMIT 1
+            """
+        ).fetchone()
+        if first_row is None:
+            return None
+        jid = int(first_row["job_id"])
+        job_row = conn.execute("SELECT * FROM wzyp_batch_list_jobs WHERE id = ?", (jid,)).fetchone()
+        if job_row is None:
+            return None
+        item_rows = conn.execute(
+            """
+            SELECT * FROM wzyp_batch_list_items
+            WHERE job_id = ? AND status = 'queued_list'
+            ORDER BY id ASC
+            LIMIT ?
+            """,
+            (jid, _MAX_BATCH_PUSH_SIZE),
+        ).fetchall()
+        if not item_rows:
+            return None
+        ids = [int(r["id"]) for r in item_rows]
+        conn.execute(
+            "UPDATE wzyp_batch_list_items SET status = ?, updated_at = ? WHERE id IN (SELECT value FROM json_each(?))",
+            (ITEM_STATUS_LISTING, now, json.dumps(ids)),
+        )
+        return dict(job_row), [dict(r) for r in item_rows]
+
+
+def _process_shop_batch(
+    job: dict[str, Any],
+    items: list[dict[str, Any]],
+    *,
+    db_module=None,
+    client=None,
+) -> dict[str, Any]:
+    """推送一批已确认 Plus 的账号到链动小铺，并精准回写每条流水线状态。"""
+    d = db_module or _get_db()
+    jid = int(job["id"])
+    gid = int(job["goods_id"])
+    unit_cost = shop_ext._opt_money(job.get("unit_cost"))
+    item_by_acc = {int(it["account_id"]): it for it in items}
+    acc_ids = list(item_by_acc.keys())
+    max_retries = int(job.get("max_retries") or 0)
+    retry_base = int(job.get("retry_base_delay_sec") or DEFAULT_RETRY_BASE_DELAY_SEC)
+
+    try:
+        res = shop_ext.execute_auto_list(
+            account_ids=acc_ids,
+            goods_id=gid,
+            unit_cost=unit_cost,
+            save_as_default_cost=False,
+            auto_generate_otp=bool(job.get("auto_generate_otp")),
+            first=bool(job.get("first_priority")),
+            remove_repeat=bool(job.get("remove_repeat")),
+            lookup_by_keyword=(len(acc_ids) <= _SMALL_BATCH_KEYWORD_LOOKUP_LIMIT),
+            db_module=d,
+            client=client,
+        )
+    except (WzypAuthError, WzypRateLimitError) as exc:
+        # 鉴权失效或风控限频：立即暂停任务并放回 queued_list，绝不继续高频撞接口
+        err_msg = str(exc)[:400]
+        now = _now_sec()
+        item_ids = [int(it["id"]) for it in items]
+        with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cur_job = conn.execute("SELECT status FROM wzyp_batch_list_jobs WHERE id = ?", (jid,)).fetchone()
+            is_stopped = bool(cur_job is not None and str(cur_job["status"] or "") == JOB_STATUS_STOPPED)
+            if is_stopped:
+                conn.execute(
+                    """
+                    UPDATE wzyp_batch_list_items
+                    SET status = ?, last_error = ?, updated_at = ?, completed_at = ?
+                    WHERE id IN (SELECT value FROM json_each(?))
+                    """,
+                    (ITEM_STATUS_FAILED, f"已停止且小铺异常：{err_msg}"[:500], now, now, json.dumps(item_ids)),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE wzyp_batch_list_items
+                    SET status = ?, last_error = ?, updated_at = ?
+                    WHERE id IN (SELECT value FROM json_each(?))
+                    """,
+                    (ITEM_STATUS_QUEUED_LIST, f"小铺已熔断暂停：{err_msg}"[:500], now, json.dumps(item_ids)),
+                )
+                conn.execute(
+                    "UPDATE wzyp_batch_list_jobs SET status = ?, pause_reason = ?, updated_at = ? WHERE id = ? AND status != ?",
+                    (JOB_STATUS_PAUSED, err_msg, now, jid, JOB_STATUS_STOPPED),
+                )
+        logger.warning("[WZYP自动上架] 触发熔断暂停 job_id=%s reason=%s", jid, err_msg)
+        return {"paused": True, "error": err_msg}
+    except Exception as exc:
+        err_msg = f"推送链动小铺失败：{exc}"
+        logger.warning("[WZYP自动上架] 推送小铺异常 job_id=%s err=%s", jid, exc)
+        for it in items:
+            _schedule_retry_or_fail_in_db(
+                d,
+                item_id=int(it["id"]),
+                max_retries=max_retries,
+                retry_base_delay_sec=retry_base,
+                attempt_count=int(it.get("attempt_count") or 0),
+                next_action=ACTION_LIST_SHOP,
+                at_refreshed=1,
+                free_rechecked=int(it.get("free_rechecked") or 0),
+                plan_detected=str(it.get("plan_detected") or "plus"),
+                error=err_msg,
+            )
+        return {"error": err_msg}
+
+    listed_set = {int(x) for x in (res.get("listed_ids") or [])}
+    skipped_by_acc = {int(s["id"]): s for s in (res.get("skipped") or []) if int(s.get("id") or 0) > 0}
+    goods_name = str(res.get("goods_name") or job.get("goods_name") or f"商品#{gid}")
+    now = _now_sec()
+
+    # 读取刚绑定的 remote_card_id
+    card_id_map: dict[int, int | None] = {}
+    if listed_set:
+        with _read_ctx(d), closing(d._sqlite_conn()) as conn:
+            for r in conn.execute(
+                """
+                SELECT account_id, remote_card_id FROM wzyp_listings
+                WHERE status = 'listed' AND goods_id = ? AND account_id IN (SELECT value FROM json_each(?))
+                ORDER BY id DESC
+                """,
+                (gid, json.dumps(list(listed_set))),
+            ).fetchall():
+                aid = int(r["account_id"])
+                if aid not in card_id_map:
+                    card_id_map[aid] = r["remote_card_id"]
+
+    retry_otp_items: list[tuple[dict[str, Any], str]] = []
+    with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        for aid, it in item_by_acc.items():
+            iid = int(it["id"])
+            if aid in listed_set:
+                conn.execute(
+                    """
+                    UPDATE wzyp_batch_list_items
+                    SET status = ?, next_action = ?, goods_id = ?, goods_name = ?, unit_cost = ?,
+                        remote_card_id = ?, listed_at = ?, last_error = '', skip_code = '',
+                        next_attempt_at = 0, updated_at = ?, completed_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        ITEM_STATUS_LISTED, ACTION_LIST_SHOP, gid, goods_name, unit_cost,
+                        card_id_map.get(aid), now, now, now, iid,
+                    ),
+                )
+            elif aid in skipped_by_acc:
+                sk = skipped_by_acc[aid]
+                code = str(sk.get("code") or "skipped")
+                reason = str(sk.get("reason") or "已跳过")
+                if code == "otp_generate_failed":
+                    retry_otp_items.append((it, reason))
+                else:
+                    conn.execute(
+                        """
+                        UPDATE wzyp_batch_list_items
+                        SET status = ?, skip_code = ?, last_error = ?,
+                            next_attempt_at = 0, updated_at = ?, completed_at = ?
+                        WHERE id = ?
+                        """,
+                        (ITEM_STATUS_SKIPPED, code, reason[:500], now, now, iid),
+                    )
+            else:
+                conn.execute(
+                    """
+                    UPDATE wzyp_batch_list_items
+                    SET status = ?, last_error = '未在本次上架结果中返回，请手动核对后重试',
+                        next_attempt_at = 0, updated_at = ?, completed_at = ?
+                    WHERE id = ?
+                    """,
+                    (ITEM_STATUS_FAILED, now, now, iid),
+                )
+
+    for it, reason in retry_otp_items:
+        _schedule_retry_or_fail_in_db(
+            d,
+            item_id=int(it["id"]),
+            max_retries=max_retries,
+            retry_base_delay_sec=retry_base,
+            attempt_count=int(it.get("attempt_count") or 0),
+            next_action=ACTION_LIST_SHOP,
+            at_refreshed=1,
+            free_rechecked=int(it.get("free_rechecked") or 0),
+            plan_detected=str(it.get("plan_detected") or "plus"),
+            error=reason,
+        )
+
+    _DISPATCH_WAKE.set()
+    return res
+
+
+def _shop_lister_loop() -> None:
+    global _LAST_SHOP_PUSH_MONO
+    logger.info("[WZYP自动上架] 串行链动小铺上架线程已启动")
+    while not _STOP_EVENT.is_set():
+        _SHOP_WAKE.clear()
+        try:
+            d = _get_db()
+            ensure_schema(d)
+            while not _STOP_EVENT.is_set():
+                cfg_gap = max(0.0, int(getattr(wzyp_cfg, "WZYP_REQUEST_DELAY_MS", 800) or 0) / 1000.0)
+                min_gap = max(float(SHOP_PUSH_MIN_GAP_SEC or 0.0), cfg_gap) if SHOP_PUSH_MIN_GAP_SEC > 0 else 0.0
+                if min_gap > 0 and _LAST_SHOP_PUSH_MONO > 0:
+                    wait_gap = min_gap - (time.monotonic() - _LAST_SHOP_PUSH_MONO)
+                    if wait_gap > 0:
+                        if _STOP_EVENT.wait(timeout=min(wait_gap, 0.5)):
+                            break
+                        if (time.monotonic() - _LAST_SHOP_PUSH_MONO) < min_gap:
+                            continue
+                claimed = _claim_next_shop_batch(d)
+                if claimed is None:
+                    break
+                job, batch_items = claimed
+                _process_shop_batch(job, batch_items, db_module=d)
+                _LAST_SHOP_PUSH_MONO = time.monotonic()
+            _finalize_completed_jobs(d)
+        except Exception:
+            logger.exception("[WZYP自动上架] 串行上架循环异常")
+        _SHOP_WAKE.wait(timeout=5.0)
+
+
+def ensure_workers_started() -> None:
+    global _DISPATCH_THREAD, _SHOP_THREAD
+    with _WORKER_LOCK:
+        _STOP_EVENT.clear()
+        if _DISPATCH_THREAD is None or not _DISPATCH_THREAD.is_alive():
+            t1 = threading.Thread(target=_dispatcher_loop, name="wzyp-auto-list-dispatch", daemon=True)
+            t1.start()
+            _DISPATCH_THREAD = t1
+        if _SHOP_THREAD is None or not _SHOP_THREAD.is_alive():
+            t2 = threading.Thread(target=_shop_lister_loop, name="wzyp-auto-list-shop", daemon=True)
+            t2.start()
+            _SHOP_THREAD = t2
+
+
+def recover_interrupted_jobs(*, db_module=None, start_workers: bool = False) -> int:
+    """进程重启恢复：将中断在 refreshing_at 的项退回 queued_refresh；listing 项安全标 failed 待人工确认。"""
+    d = db_module or _get_db()
+    ensure_schema(d)
+    now = _now_sec()
+    recovered = 0
+    has_active = False
+    with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        c1 = conn.execute(
+            "UPDATE wzyp_batch_list_items SET status = ?, updated_at = ? WHERE status = ?",
+            (ITEM_STATUS_QUEUED_REFRESH, now, ITEM_STATUS_REFRESHING_AT),
+        )
+        c2 = conn.execute(
+            """
+            UPDATE wzyp_batch_list_items
+            SET status = ?, next_action = ?, last_error = 'WebUI 重启导致上架推送中断，请核对库存后点击重试上架',
+                next_attempt_at = 0, updated_at = ?, completed_at = ?
+            WHERE status = ?
+            """,
+            (ITEM_STATUS_FAILED, ACTION_LIST_SHOP, now, now, ITEM_STATUS_LISTING),
+        )
+        recovered = int(c1.rowcount or 0) + int(c2.rowcount or 0)
+        has_active = bool(
+            conn.execute("SELECT 1 FROM wzyp_batch_list_jobs WHERE status = 'active' LIMIT 1").fetchone()
+        )
+    if start_workers and has_active:
+        ensure_workers_started()
+        _DISPATCH_WAKE.set()
+        _SHOP_WAKE.set()
+    return recovered
+
+
+# ---------- 扩展挂载入口 ----------
+def install_db(db_module) -> None:
+    global _INSTALLED_DB, db
+    with _INSTALL_LOCK:
+        if _INSTALLED_DB:
+            return
+        d = db_module
+        db = d
+        orig_ensure_sqlite = d._ensure_sqlite
+
+        @wraps(orig_ensure_sqlite)
+        def _ensure_sqlite_with_batch_list() -> None:
+            global _SCHEMA_PATH
+            active_path = d._active_sqlite_path()
+            if d._SQLITE_READY and d._SQLITE_READY_PATH == active_path and _SCHEMA_PATH == active_path:
+                return
+            with d._SQLITE_LOCK:
+                active_path = d._active_sqlite_path()
+                was_ready = bool(d._SQLITE_READY and d._SQLITE_READY_PATH == active_path)
+                if was_ready and _SCHEMA_PATH == active_path:
+                    return
+                orig_ensure_sqlite()
+                if not was_ready:
+                    _SCHEMA_PATH = None
+                _ensure_schema_locked(d)
+
+        d._ensure_sqlite = _ensure_sqlite_with_batch_list
+        _INSTALLED_DB = True
+
+
+def install_webui(app) -> None:
+    install_db(_get_db())
+    from webui.batch_auto_list_routes import register_routes
+
+    register_routes(app)
+    if not app.config.get("TESTING") and "unittest" not in sys.modules:
+        try:
+            recover_interrupted_jobs(start_workers=True)
+        except Exception:
+            logger.exception("[WZYP自动上架] 启动恢复中断任务异常")

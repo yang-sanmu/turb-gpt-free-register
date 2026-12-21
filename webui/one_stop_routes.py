@@ -43,6 +43,7 @@ def _request_options(data: dict) -> dict:
         "source_run_id",
         "provider",
         "provider_options",
+        "auto_list",
     }
     unknown = set(data) - allowed
     if unknown:
