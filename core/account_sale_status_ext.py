@@ -1,24 +1,30 @@
 # -*- coding: utf-8 -*-
-"""账号售出/上架状态管理与多行粘贴批量识别扩展模块（独立模块，最小化上游改动）。
+"""账号统一销售状态分类、成本/利润元数据与多行粘贴批量识别扩展模块（独立模块，最小化上游改动）。
 
-提供以下能力（不修改 accounts 表结构，不侵入上游 core/db.py 与 webui/app.py 主逻辑）：
-1. 两个独立状态（存储在 accounts.payload JSON 中）：
-   - `sold` / `sold_at`：已售（true）/ 未售（false，缺省）
-   - `listed` / `listed_at`：已上架（true）/ 未上架（false，缺省）
-2. 列表筛选与表达式索引：
-   - 支持 `sold_status`（`unsold` / `sold` / `all`）与 `listed_status`（`unlisted` / `listed` / `all`），
-     未知非空值按 fail-closed（`1 = 0`）处理，避免误把筛选范围静默放宽为全部账号；
-   - 自动创建 SQLite 表达式索引 `idx_accounts_sale_status_expr`、`idx_accounts_sold_status_expr`
-     与 `idx_accounts_listed_status_expr`，加速默认筛选（未售 + 未上架）与分页查询；
-   - 透传到 `/api/accounts`、`/api/accounts/plan-check-status`（同步附带字段与 revision 签名）、
-     巡检/批量任务 `filtered` 范围、一键提链 `filtered` 范围与 OTP 取码链接 `filtered` 范围。
-3. 批量修改与多行粘贴识别：
-   - `POST /api/accounts/sale-status/bulk`：按 ID 批量/单个标记已售/未售或已上架/未上架（保留已是目标状态的原时间戳）；
-   - `POST /api/accounts/sale-status/preview-by-text`：解析多行文本（纯邮箱、`账号---密码---2FA`、
-     `账号---密码---2FA---邮箱取码链接`、`邮箱----链接`、完整导出行等），去重并预览待更新/已是目标状态/未找到/
-     已归档排除/无法识别明细；
-   - `POST /api/accounts/sale-status/apply-by-text`：单事务原子解析并更新（供直接 API 调用）。
-   - 所有状态写/预览接口均设置 `Cache-Control: no-store`，且绝不在响应中回显密码、2FA 密钥或取码链接。
+遵循 AGENTS.md：不修改上游 `accounts` 表结构与 `core/db.py` / `webui/app.py` 主逻辑。
+
+提供以下能力：
+1. 统一「销售状态」分类（单一状态机，互斥，存储在 accounts.payload JSON 中，同时保持 `sold`/`listed` 兼容字段严格一致）：
+   - `unlisted`（未上架，缺省）：`sold=false, listed=false`
+   - `listed`（已上架/在售）：`sold=false, listed=true`
+   - `sold`（已售）：`sold=true, listed=false`（保留历史 `listed_at` 以便溯源）
+   - 历史遗留同时含 `sold=true` 与 `listed=true` 的旧记录，按 `sold` 优先自动归一化为 `sold`。
+2. 销售成本与利润元数据（供自动上架与链动小铺同步复用）：
+   - `sale_cost`（单号成本）、`sale_goods_id`、`sale_goods_name`、`sale_card_id`、
+     `sale_trade_no`、`sale_price`、`sale_fee`、`sale_net_income`、`sale_profit`、`sale_refunded`。
+3. 列表筛选与表达式索引：
+   - 支持统一参数 `sale_status`（`unlisted` / `listed` / `unsold` / `sold` / `all`），
+     并向下兼容 `sold_status` / `listed_status`（基于统一互斥状态计算）；
+   - 未知非空值按 fail-closed（`1 = 0`）处理，避免静默放宽筛选范围；
+   - 自动创建 SQLite 表达式索引，加速默认筛选（未上架）与分页查询；
+   - 透传到 `/api/accounts`、`/api/accounts/plan-check-status`（含 revision 签名）、
+     巡检/批量任务、一键提链、一条龙与 OTP 取码链接 `filtered` 范围。
+4. 批量状态/成本修改与多行粘贴识别：
+   - `POST /api/accounts/sale-status/bulk`：支持统一 `status`（`unlisted`/`listed`/`sold`）及旧版 `field`/`value`，
+     支持可选同步更新 `sale_cost`；
+   - `POST /api/accounts/sale-cost/bulk`：按 ID 批量/单个设置或清空单号成本（并联动重算已同步订单利润）；
+   - `POST /api/accounts/sale-status/preview-by-text` / `apply-by-text`：解析多行文本并安全预览/原子更新，
+     `Cache-Control: no-store`，绝不回显密码、2FA 密钥或取码链接。
 """
 from __future__ import annotations
 
@@ -27,6 +33,7 @@ from contextvars import ContextVar
 from functools import wraps
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import sys
@@ -48,6 +55,11 @@ def _get_db():
     return db
 
 
+SALE_STATUS_UNLISTED = "unlisted"
+SALE_STATUS_LISTED = "listed"
+SALE_STATUS_SOLD = "sold"
+VALID_SALE_STATUSES = frozenset({SALE_STATUS_UNLISTED, SALE_STATUS_LISTED, SALE_STATUS_SOLD})
+
 _VALID_FIELDS = frozenset({"sold", "listed"})
 _TRUTHY_FLAGS = frozenset({"1", "true", "yes", "on"})
 _WILDCARD_VALUES = frozenset({"", "all", "any", "*"})
@@ -55,6 +67,18 @@ _SOLD_TRUE_ALIASES = frozenset({"sold", "1", "true", "yes", "on"})
 _SOLD_FALSE_ALIASES = frozenset({"unsold", "0", "false", "no", "off", "not_sold", "available", "none"})
 _LISTED_TRUE_ALIASES = frozenset({"listed", "1", "true", "yes", "on"})
 _LISTED_FALSE_ALIASES = frozenset({"unlisted", "0", "false", "no", "off", "not_listed", "none"})
+_SALE_STATUS_FILTER_ALIASES = {
+    "unlisted": "unlisted",
+    "not_listed": "unlisted",
+    "available": "unlisted",
+    "none": "unlisted",
+    "listed": "listed",
+    "on_sale": "listed",
+    "selling": "listed",
+    "unsold": "unsold",
+    "not_sold": "unsold",
+    "sold": "sold",
+}
 _FILTER_INVALID = "__invalid__"
 
 _SQL_WS_CHARS = "' ' || char(9, 10, 13)"
@@ -82,13 +106,30 @@ def _sql_bool_flag_expr(json_path: str) -> str:
     )
 
 
-SOLD_FLAG_SQL_EXPR = _sql_bool_flag_expr("$.sold")
-LISTED_FLAG_SQL_EXPR = _sql_bool_flag_expr("$.listed")
+_RAW_SALE_STATUS_SQL_EXPR = (
+    f"lower(trim(COALESCE(CAST(json_extract(payload, '$.sale_status') AS TEXT), ''), {_SQL_WS_CHARS}))"
+)
+_RAW_SOLD_BOOL_SQL_EXPR = _sql_bool_flag_expr("$.sold")
+_RAW_LISTED_BOOL_SQL_EXPR = _sql_bool_flag_expr("$.listed")
+
+# 统一销售状态 SQL 表达式：已售优先，其次已上架，其余未上架（自动归一化历史同时含 sold+listed 的记录）
+SALE_STATUS_SQL_EXPR = (
+    f"(CASE "
+    f"WHEN {_RAW_SOLD_BOOL_SQL_EXPR} = 1 OR {_RAW_SALE_STATUS_SQL_EXPR} = 'sold' THEN 'sold' "
+    f"WHEN {_RAW_LISTED_BOOL_SQL_EXPR} = 1 OR {_RAW_SALE_STATUS_SQL_EXPR} = 'listed' THEN 'listed' "
+    f"ELSE 'unlisted' END)"
+)
+SOLD_FLAG_SQL_EXPR = f"(CASE WHEN {SALE_STATUS_SQL_EXPR} = 'sold' THEN 1 ELSE 0 END)"
+LISTED_FLAG_SQL_EXPR = f"(CASE WHEN {SALE_STATUS_SQL_EXPR} = 'listed' THEN 1 ELSE 0 END)"
 
 _INSTALL_LOCK = threading.RLock()
 _INSTALLED_DB = False
 _INDEXED_PATH: Path | None = None
 
+_ACTIVE_SALE_STATUS: ContextVar[str | None] = ContextVar(
+    "account_sale_status_active_unified",
+    default=None,
+)
 _ACTIVE_SOLD_STATUS: ContextVar[str | None] = ContextVar(
     "account_sale_status_active_sold",
     default=None,
@@ -113,21 +154,97 @@ def _clean_timestamp(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def compact_sale_status_fields(row: dict[str, Any] | None) -> dict[str, Any]:
-    """返回账号列表/轮询使用的售出与上架状态字段。"""
+def _clean_text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _clean_optional_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str) and not value.strip():
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num):
+        return None
+    return round(num, 4)
+
+
+def _clean_optional_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str) and not value.strip():
+        return None
+    try:
+        num = int(value)
+    except (TypeError, ValueError):
+        return None
+    return num if num > 0 else None
+
+
+def resolve_account_sale_status(row: dict[str, Any] | None) -> str:
+    """将账号记录归一化为单一互斥销售状态：unlisted / listed / sold。"""
     if not isinstance(row, dict):
-        return {"sold": False, "listed": False}
+        return SALE_STATUS_UNLISTED
+    raw_status = str(row.get("sale_status") or "").strip().lower()
+    if is_truthy_flag(row.get("sold")) or raw_status == SALE_STATUS_SOLD:
+        return SALE_STATUS_SOLD
+    if is_truthy_flag(row.get("listed")) or raw_status == SALE_STATUS_LISTED:
+        return SALE_STATUS_LISTED
+    return SALE_STATUS_UNLISTED
+
+
+def compact_sale_status_fields(row: dict[str, Any] | None) -> dict[str, Any]:
+    """返回账号列表/轮询使用的统一销售状态、成本与利润摘要字段。"""
+    status = resolve_account_sale_status(row)
     out: dict[str, Any] = {
-        "sold": is_truthy_flag(row.get("sold")),
-        "listed": is_truthy_flag(row.get("listed")),
+        "sale_status": status,
+        "sold": status == SALE_STATUS_SOLD,
+        "listed": status == SALE_STATUS_LISTED,
     }
+    if not isinstance(row, dict):
+        return out
+
     sold_at = _clean_timestamp(row.get("sold_at"))
     listed_at = _clean_timestamp(row.get("listed_at"))
     if sold_at:
         out["sold_at"] = sold_at
     if listed_at:
         out["listed_at"] = listed_at
+
+    sale_cost = _clean_optional_float(row.get("sale_cost"))
+    if sale_cost is not None:
+        out["sale_cost"] = sale_cost
+    sale_goods_id = _clean_optional_int(row.get("sale_goods_id"))
+    if sale_goods_id is not None:
+        out["sale_goods_id"] = sale_goods_id
+    sale_goods_name = _clean_text(row.get("sale_goods_name"))
+    if sale_goods_name:
+        out["sale_goods_name"] = sale_goods_name
+    sale_card_id = _clean_optional_int(row.get("sale_card_id"))
+    if sale_card_id is not None:
+        out["sale_card_id"] = sale_card_id
+    sale_trade_no = _clean_text(row.get("sale_trade_no"))
+    if sale_trade_no:
+        out["sale_trade_no"] = sale_trade_no
+    for key in ("sale_price", "sale_fee", "sale_net_income", "sale_profit"):
+        val = _clean_optional_float(row.get(key))
+        if val is not None:
+            out[key] = val
+    if is_truthy_flag(row.get("sale_refunded")):
+        out["sale_refunded"] = True
     return out
+
+
+def normalize_sale_status_filter(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    if text in _WILDCARD_VALUES:
+        return None
+    return _SALE_STATUS_FILTER_ALIASES.get(text, _FILTER_INVALID)
 
 
 def normalize_sold_filter(value: Any) -> str | None:
@@ -156,14 +273,25 @@ def normalize_listed_filter(value: Any) -> str | None:
     return _FILTER_INVALID
 
 
+def sale_status_filter_sql(sale_status: Any) -> tuple[list[str], list[Any]]:
+    norm = normalize_sale_status_filter(sale_status)
+    if norm is None:
+        return [], []
+    if norm in (SALE_STATUS_UNLISTED, SALE_STATUS_LISTED, SALE_STATUS_SOLD):
+        return [f"{SALE_STATUS_SQL_EXPR} = ?"], [norm]
+    if norm == "unsold":
+        return [f"{SALE_STATUS_SQL_EXPR} != ?"], [SALE_STATUS_SOLD]
+    return ["1 = 0"], []
+
+
 def sold_filter_sql(sold_status: Any) -> tuple[list[str], list[Any]]:
     norm = normalize_sold_filter(sold_status)
     if norm is None:
         return [], []
     if norm == "sold":
-        return [f"{SOLD_FLAG_SQL_EXPR} = ?"], [1]
+        return [f"{SALE_STATUS_SQL_EXPR} = ?"], [SALE_STATUS_SOLD]
     if norm == "unsold":
-        return [f"{SOLD_FLAG_SQL_EXPR} = ?"], [0]
+        return [f"{SALE_STATUS_SQL_EXPR} != ?"], [SALE_STATUS_SOLD]
     return ["1 = 0"], []
 
 
@@ -172,10 +300,22 @@ def listed_filter_sql(listed_status: Any) -> tuple[list[str], list[Any]]:
     if norm is None:
         return [], []
     if norm == "listed":
-        return [f"{LISTED_FLAG_SQL_EXPR} = ?"], [1]
+        return [f"{SALE_STATUS_SQL_EXPR} = ?"], [SALE_STATUS_LISTED]
     if norm == "unlisted":
-        return [f"{LISTED_FLAG_SQL_EXPR} = ?"], [0]
+        return [f"{SALE_STATUS_SQL_EXPR} != ?"], [SALE_STATUS_LISTED]
     return ["1 = 0"], []
+
+
+def account_matches_sale_status_filter(row: dict[str, Any] | None, sale_status: Any) -> bool:
+    norm = normalize_sale_status_filter(sale_status)
+    if norm is None:
+        return True
+    if norm == _FILTER_INVALID:
+        return False
+    cur = resolve_account_sale_status(row)
+    if norm == "unsold":
+        return cur != SALE_STATUS_SOLD
+    return cur == norm
 
 
 def account_matches_sold_filter(row: dict[str, Any] | None, sold_status: Any) -> bool:
@@ -184,8 +324,8 @@ def account_matches_sold_filter(row: dict[str, Any] | None, sold_status: Any) ->
         return True
     if norm == _FILTER_INVALID:
         return False
-    flag = is_truthy_flag(row.get("sold")) if isinstance(row, dict) else False
-    return flag if norm == "sold" else (not flag)
+    is_sold = resolve_account_sale_status(row) == SALE_STATUS_SOLD
+    return is_sold if norm == "sold" else (not is_sold)
 
 
 def account_matches_listed_filter(row: dict[str, Any] | None, listed_status: Any) -> bool:
@@ -194,8 +334,8 @@ def account_matches_listed_filter(row: dict[str, Any] | None, listed_status: Any
         return True
     if norm == _FILTER_INVALID:
         return False
-    flag = is_truthy_flag(row.get("listed")) if isinstance(row, dict) else False
-    return flag if norm == "listed" else (not flag)
+    is_listed = resolve_account_sale_status(row) == SALE_STATUS_LISTED
+    return is_listed if norm == "listed" else (not is_listed)
 
 
 def _is_valid_email(candidate: str) -> bool:
@@ -223,7 +363,6 @@ def _safe_invalid_preview(head: str) -> str:
         return "（首列为空）"
     if text.lower().startswith(("http://", "https://")):
         return "（仅包含链接，缺少账号邮箱）"
-    # 仅保留首个分隔符前的片段，避免误贴 `user:pass` / `user,pass` / `user pass` / `:pass` 时回显后续凭据
     parts = _SENSITIVE_PREVIEW_SPLIT_RE.split(text, 1)
     safe = parts[0].strip()
     has_more = len(parts) > 1 and bool(parts[1].strip())
@@ -235,17 +374,7 @@ def _safe_invalid_preview(head: str) -> str:
 
 
 def extract_email_from_line(raw_line: str) -> str | None:
-    """从单行账号或凭据文本中提取规范化（小写）邮箱。
-
-    支持：
-    - 纯邮箱：`user@example.com`
-    - 3 段凭据：`user@example.com---密码---2FA`
-    - 4 段凭据：`user@example.com---密码---2FA---邮箱取码链接`
-    - `----` 分隔：`user@example.com----邮箱取码链接`
-    - 完整导出行：`user@example.com---取码API---密码---https://2fa.run/----2FA:密钥`
-    - 带序号/标签/空白/冒号/竖线/逗号/Tab 的首列：`1. user@example.com---...`、`邮箱：user@example.com`
-    注意：始终只解析第一个 `---` 之前的首列，且忽略 URL，避免从取码链接 query 中误抓邮箱。
-    """
+    """从单行账号或凭据文本中提取规范化（小写）邮箱。"""
     cleaned = str(raw_line or "").translate(_ZERO_WIDTH_TRANS).strip()
     if not cleaned:
         return None
@@ -326,13 +455,53 @@ def parse_account_lines(
     }
 
 
-def _validate_field_and_value(field: Any, value: Any) -> tuple[str, bool]:
+def _resolve_target_status(
+    *,
+    status: Any = None,
+    field: Any = None,
+    value: Any = None,
+) -> tuple[str, str, bool]:
+    """将统一 `status` 或旧版 `(field, value)` 解析为 `(target_status, compat_field, compat_value)`。"""
+    if status is not None and str(status).strip() != "":
+        norm = str(status).strip().lower()
+        if norm not in VALID_SALE_STATUSES:
+            raise ValueError("status 必须为 unlisted、listed 或 sold")
+        if norm == SALE_STATUS_SOLD:
+            return SALE_STATUS_SOLD, "sold", True
+        if norm == SALE_STATUS_LISTED:
+            return SALE_STATUS_LISTED, "listed", True
+        return SALE_STATUS_UNLISTED, "listed", False
+
     norm_field = str(field or "").strip().lower()
     if norm_field not in _VALID_FIELDS:
-        raise ValueError("field 必须为 sold 或 listed")
+        raise ValueError("status 必须为 unlisted/listed/sold，或提供 field（sold/listed）与布尔 value")
     if not isinstance(value, bool):
         raise ValueError("value 必须为布尔值（true 或 false）")
-    return norm_field, value
+    if norm_field == "sold":
+        return (SALE_STATUS_SOLD if value else SALE_STATUS_UNLISTED), "sold", value
+    return (SALE_STATUS_LISTED if value else SALE_STATUS_UNLISTED), "listed", value
+
+
+def _validate_optional_cost(raw_cost: Any, *, allow_unset: bool = True) -> tuple[bool, float | None]:
+    """校验可选单号成本；返回 `(should_update, cost_value)`。"""
+    if raw_cost is _UNSET:
+        return False, None
+    if raw_cost is None or (isinstance(raw_cost, str) and not raw_cost.strip()):
+        if not allow_unset:
+            raise ValueError("成本不能为空")
+        return True, None
+    if isinstance(raw_cost, bool):
+        raise ValueError("成本必须是非负数字")
+    try:
+        val = float(raw_cost)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("成本必须是非负数字") from exc
+    if not math.isfinite(val) or val < 0 or val > 1_000_000:
+        raise ValueError("成本必须是 0 到 1000000 之间的数字")
+    return True, round(val, 4)
+
+
+_UNSET = object()
 
 
 def _validate_account_ids(account_ids: Any) -> list[int]:
@@ -395,6 +564,8 @@ def _ensure_sale_status_indexes_locked(db_module) -> None:
     with closing(db_module._sqlite_conn()) as conn, conn:
         conn.executescript(
             f"""
+            CREATE INDEX IF NOT EXISTS idx_accounts_unified_sale_status_expr
+                ON accounts(archived, {SALE_STATUS_SQL_EXPR}, id DESC);
             CREATE INDEX IF NOT EXISTS idx_accounts_sale_status_expr
                 ON accounts(archived, {SOLD_FLAG_SQL_EXPR}, {LISTED_FLAG_SQL_EXPR}, id DESC);
             CREATE INDEX IF NOT EXISTS idx_accounts_sold_status_expr
@@ -432,10 +603,21 @@ def _fetch_compact_sale_status_map(db_module, acc_ids: list[int]) -> dict[int, d
             marks = ",".join("?" for _ in chunk)
             rows = conn.execute(
                 "SELECT id, "
+                "json_extract(payload, '$.sale_status') AS sale_status, "
                 "json_extract(payload, '$.sold') AS sold, "
                 "json_extract(payload, '$.sold_at') AS sold_at, "
                 "json_extract(payload, '$.listed') AS listed, "
-                "json_extract(payload, '$.listed_at') AS listed_at "
+                "json_extract(payload, '$.listed_at') AS listed_at, "
+                "json_extract(payload, '$.sale_cost') AS sale_cost, "
+                "json_extract(payload, '$.sale_goods_id') AS sale_goods_id, "
+                "json_extract(payload, '$.sale_goods_name') AS sale_goods_name, "
+                "json_extract(payload, '$.sale_card_id') AS sale_card_id, "
+                "json_extract(payload, '$.sale_trade_no') AS sale_trade_no, "
+                "json_extract(payload, '$.sale_price') AS sale_price, "
+                "json_extract(payload, '$.sale_fee') AS sale_fee, "
+                "json_extract(payload, '$.sale_net_income') AS sale_net_income, "
+                "json_extract(payload, '$.sale_profit') AS sale_profit, "
+                "json_extract(payload, '$.sale_refunded') AS sale_refunded "
                 f"FROM accounts WHERE id IN ({marks})",
                 chunk,
             ).fetchall()
@@ -448,8 +630,7 @@ def _resolve_emails_in_conn(
     conn,
     *,
     emails: list[str],
-    field: str,
-    value: bool,
+    target_status: str,
     include_archived: bool,
 ) -> dict[str, Any]:
     by_email: dict[str, list[dict[str, Any]]] = {}
@@ -458,7 +639,7 @@ def _resolve_emails_in_conn(
         marks = ",".join("?" for _ in chunk)
         rows = conn.execute(
             "SELECT id, email, archived, "
-            f"json_extract(payload, '$.{field}') AS cur_val "
+            f"{SALE_STATUS_SQL_EXPR} AS cur_status "
             f"FROM accounts WHERE account_email_lower(email) IN ({marks}) "
             "ORDER BY archived ASC, id DESC",
             chunk,
@@ -469,7 +650,7 @@ def _resolve_emails_in_conn(
                 "id": int(rec["id"]),
                 "email": str(rec["email"] or ""),
                 "archived": bool(int(rec["archived"] or 0)),
-                "cur_val": is_truthy_flag(rec["cur_val"]),
+                "cur_status": str(rec["cur_status"] or SALE_STATUS_UNLISTED),
             })
 
     will_update_ids: list[int] = []
@@ -505,8 +686,13 @@ def _resolve_emails_in_conn(
             seen_row_ids.add(rid)
             if m["archived"]:
                 archived_matched_count += 1
-            item = {"id": rid, "email": m["email"], "archived": m["archived"]}
-            if m["cur_val"] == value:
+            item = {
+                "id": rid,
+                "email": m["email"],
+                "archived": m["archived"],
+                "current_status": m["cur_status"],
+            }
+            if m["cur_status"] == target_status:
                 already_ids.append(rid)
                 if len(already_sample) < _MAX_SAMPLE_ITEMS:
                     already_sample.append(item)
@@ -537,63 +723,113 @@ def _resolve_emails_in_conn(
     }
 
 
-def _apply_status_update_in_conn(
+def apply_unified_sale_status_in_conn(
     conn,
     *,
-    field: str,
-    value: bool,
+    target_status: str,
     target_ids: list[int],
     now: str,
+    update_cost: bool = False,
+    sale_cost: float | None = None,
+    extra_fields: dict[str, Any] | None = None,
 ) -> int:
+    """在已加锁 SQLite 事务中原子写入统一互斥销售状态及可选元数据。"""
     if not target_ids:
         return 0
-    json_bool_sql = "json('true')" if value else "json('false')"
-    ts_val = now if value else None
-    ts_key = f"$.{field}_at"
-    flag_key = f"$.{field}"
+    if target_status not in VALID_SALE_STATUSES:
+        raise ValueError("target_status 必须为 unlisted、listed 或 sold")
+
     total_changed = 0
+    extra = dict(extra_fields or {})
     for start in range(0, len(target_ids), 400):
         chunk = target_ids[start : start + 400]
         marks = ",".join("?" for _ in chunk)
-        cur = conn.execute(
-            f"""
-            UPDATE accounts
-            SET updated_at = ?,
-                payload = json_set(
-                    payload,
-                    '{flag_key}', {json_bool_sql},
-                    '{ts_key}', ?,
-                    '$.updated_at', ?
-                )
-            WHERE id IN ({marks})
-            """,
-            [now, ts_val, now, *chunk],
-        )
-        total_changed += int(cur.rowcount or 0)
+        rows = conn.execute(
+            f"SELECT id, payload FROM accounts WHERE id IN ({marks})",
+            chunk,
+        ).fetchall()
+        for rec in rows:
+            try:
+                payload = json.loads(rec["payload"] or "{}")
+            except Exception:
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+
+            prev_status = resolve_account_sale_status(payload)
+            payload["sale_status"] = target_status
+            if target_status == SALE_STATUS_SOLD:
+                payload["sold"] = True
+                if prev_status != SALE_STATUS_SOLD or not _clean_timestamp(payload.get("sold_at")):
+                    payload["sold_at"] = extra.get("sold_at") or now
+                payload["listed"] = False
+                # 保留历史 listed_at，方便后续追溯上架时间
+            elif target_status == SALE_STATUS_LISTED:
+                payload["listed"] = True
+                if prev_status != SALE_STATUS_LISTED or not _clean_timestamp(payload.get("listed_at")):
+                    payload["listed_at"] = extra.get("listed_at") or now
+                payload["sold"] = False
+                payload["sold_at"] = None
+                payload["sale_trade_no"] = None
+                payload["sale_fee"] = None
+                payload["sale_net_income"] = None
+                payload["sale_profit"] = None
+                payload["sale_refunded"] = False
+            else:
+                payload["sold"] = False
+                payload["sold_at"] = None
+                payload["listed"] = False
+                payload["listed_at"] = None
+                payload["sale_goods_id"] = None
+                payload["sale_goods_name"] = None
+                payload["sale_card_id"] = None
+                payload["sale_trade_no"] = None
+                payload["sale_price"] = None
+                payload["sale_fee"] = None
+                payload["sale_net_income"] = None
+                payload["sale_profit"] = None
+                payload["sale_refunded"] = False
+
+            if update_cost:
+                payload["sale_cost"] = sale_cost
+                # 若已有实收，顺便重算单号快照利润
+                net_inc = _clean_optional_float(payload.get("sale_net_income"))
+                if net_inc is not None:
+                    payload["sale_profit"] = round(net_inc - sale_cost, 4) if sale_cost is not None else None
+
+            for k, v in extra.items():
+                if k in ("sold_at", "listed_at"):
+                    continue
+                payload[k] = v
+
+            payload["updated_at"] = now
+            cur = conn.execute(
+                "UPDATE accounts SET updated_at = ?, payload = ? WHERE id = ?",
+                (now, json.dumps(payload, ensure_ascii=False), int(rec["id"])),
+            )
+            total_changed += int(cur.rowcount or 0)
     return total_changed
 
 
 def update_accounts_sale_status_by_ids(
     db_module=None,
     *,
-    field: str,
-    value: bool,
+    status: str | None = None,
+    field: str | None = None,
+    value: bool | None = None,
     account_ids: list[int],
     expected_emails: dict[Any, str] | None = None,
     exclude_archived: bool = False,
+    sale_cost: Any = _UNSET,
 ) -> dict[str, Any]:
-    """按账号 ID 原子批量更新 sold 或 listed 状态（保留已是目标状态的原时间戳）。
-
-    可选参数：
-    - `expected_emails`：预览阶段记录的 `{id: email}`，若事务内发现账号已换绑则跳过并在 `email_changed_ids` 返回；
-    - `exclude_archived`：为 True 时跳过事务内已变为归档状态的账号并在 `archived_skipped_ids` 返回。
-    """
+    """按账号 ID 原子批量更新统一销售状态（互斥：unlisted / listed / sold），支持可选同步写入单号成本。"""
     d = db_module or _get_db()
-    norm_field, target_val = _validate_field_and_value(field, value)
+    target_status, compat_field, compat_val = _resolve_target_status(status=status, field=field, value=value)
     ordered_ids = _validate_account_ids(account_ids)
     norm_expected = _validate_expected_emails(expected_emails)
     if not isinstance(exclude_archived, bool):
         raise ValueError("exclude_archived 必须为布尔值")
+    should_update_cost, clean_cost = _validate_optional_cost(sale_cost)
 
     d._ensure_sqlite()
     with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
@@ -604,7 +840,10 @@ def update_accounts_sale_status_by_ids(
             marks = ",".join("?" for _ in chunk)
             for rec in conn.execute(
                 "SELECT id, email, archived, "
-                f"json_extract(payload, '$.{norm_field}') AS cur_val "
+                f"{SALE_STATUS_SQL_EXPR} AS cur_status, "
+                "json_extract(payload, '$.sold') AS raw_sold, "
+                "json_extract(payload, '$.listed') AS raw_listed, "
+                "json_extract(payload, '$.sale_cost') AS cur_cost "
                 f"FROM accounts WHERE id IN ({marks})",
                 chunk,
             ).fetchall():
@@ -612,7 +851,10 @@ def update_accounts_sale_status_by_ids(
                     "id": int(rec["id"]),
                     "email": str(rec["email"] or ""),
                     "archived": bool(int(rec["archived"] or 0)),
-                    "cur_val": is_truthy_flag(rec["cur_val"]),
+                    "cur_status": str(rec["cur_status"] or SALE_STATUS_UNLISTED),
+                    "raw_sold": is_truthy_flag(rec["raw_sold"]),
+                    "raw_listed": is_truthy_flag(rec["raw_listed"]),
+                    "cur_cost": _clean_optional_float(rec["cur_cost"]),
                 }
 
         to_update_ids: list[int] = []
@@ -633,7 +875,9 @@ def update_accounts_sale_status_by_ids(
             if exclude_archived and rec["archived"]:
                 archived_skipped_ids.append(aid)
                 continue
-            if rec["cur_val"] == target_val:
+            same_status = rec["cur_status"] == target_status and not (rec["raw_sold"] and rec["raw_listed"])
+            same_cost = (not should_update_cost) or (rec["cur_cost"] == clean_cost)
+            if same_status and same_cost:
                 already_ids.append(aid)
                 continue
             to_update_ids.append(aid)
@@ -642,21 +886,31 @@ def update_accounts_sale_status_by_ids(
                     "id": aid,
                     "email": rec["email"],
                     "archived": rec["archived"],
-                    norm_field: target_val,
+                    "sale_status": target_status,
+                    "sold": target_status == SALE_STATUS_SOLD,
+                    "listed": target_status == SALE_STATUS_LISTED,
                 })
 
         now = d._now()
-        updated_count = _apply_status_update_in_conn(
+        updated_count = apply_unified_sale_status_in_conn(
             conn,
-            field=norm_field,
-            value=target_val,
+            target_status=target_status,
             target_ids=to_update_ids,
             now=now,
+            update_cost=should_update_cost,
+            sale_cost=clean_cost,
         )
 
+    if to_update_ids:
+        _notify_wzyp_status_changed(d, to_update_ids, target_status)
+    if should_update_cost and to_update_ids:
+        _notify_wzyp_cost_changed(d, to_update_ids, clean_cost)
+
     return {
-        "field": norm_field,
-        "value": target_val,
+        "status": target_status,
+        "sale_status": target_status,
+        "field": compat_field,
+        "value": compat_val,
         "requested_count": len(ordered_ids),
         "updated_count": updated_count,
         "updated_ids": to_update_ids,
@@ -673,17 +927,107 @@ def update_accounts_sale_status_by_ids(
     }
 
 
+def update_accounts_sale_cost_by_ids(
+    db_module=None,
+    *,
+    account_ids: list[int],
+    sale_cost: Any,
+) -> dict[str, Any]:
+    """按账号 ID 批量/单个设置或清空单号成本（不改变销售状态，并联动重算关联卡网订单利润）。"""
+    d = db_module or _get_db()
+    ordered_ids = _validate_account_ids(account_ids)
+    _, clean_cost = _validate_optional_cost(sale_cost, allow_unset=True)
+
+    d._ensure_sqlite()
+    updated_ids: list[int] = []
+    not_found_ids: list[int] = []
+    now = d._now()
+    with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        found_rows: dict[int, str] = {}
+        for start in range(0, len(ordered_ids), 400):
+            chunk = ordered_ids[start : start + 400]
+            marks = ",".join("?" for _ in chunk)
+            for rec in conn.execute(
+                f"SELECT id, payload FROM accounts WHERE id IN ({marks})",
+                chunk,
+            ).fetchall():
+                found_rows[int(rec["id"])] = str(rec["payload"] or "{}")
+
+        for aid in ordered_ids:
+            raw_payload = found_rows.get(aid)
+            if raw_payload is None:
+                not_found_ids.append(aid)
+                continue
+            try:
+                payload = json.loads(raw_payload)
+            except Exception:
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            payload["sale_cost"] = clean_cost
+            net_inc = _clean_optional_float(payload.get("sale_net_income"))
+            if net_inc is not None:
+                payload["sale_profit"] = round(net_inc - clean_cost, 4) if clean_cost is not None else None
+            payload["updated_at"] = now
+            conn.execute(
+                "UPDATE accounts SET updated_at = ?, payload = ? WHERE id = ?",
+                (now, json.dumps(payload, ensure_ascii=False), aid),
+            )
+            updated_ids.append(aid)
+
+    recalculated_orders = _notify_wzyp_cost_changed(d, updated_ids, clean_cost)
+    return {
+        "sale_cost": clean_cost,
+        "requested_count": len(ordered_ids),
+        "updated_count": len(updated_ids),
+        "updated_ids": updated_ids,
+        "not_found_count": len(not_found_ids),
+        "not_found_ids": not_found_ids,
+        "recalculated_orders": recalculated_orders,
+        "updated_at": now if updated_ids else None,
+    }
+
+
+def _notify_wzyp_cost_changed(db_module, account_ids: list[int], sale_cost: float | None) -> int:
+    """若已加载链动小铺扩展，联动同步 wzyp_listings / wzyp_order_items 成本并重算订单利润。"""
+    if not account_ids:
+        return 0
+    try:
+        from core import wzyp_shop_ext
+        fn = getattr(wzyp_shop_ext, "on_accounts_cost_updated", None)
+        if callable(fn):
+            return int(fn(db_module, account_ids, sale_cost) or 0)
+    except Exception:
+        return 0
+    return 0
+
+
+def _notify_wzyp_status_changed(db_module, account_ids: list[int], target_status: str) -> None:
+    """若已加载链动小铺扩展，在手动变更销售状态时同步更新 wzyp_listings 状态。"""
+    if not account_ids:
+        return
+    try:
+        from core import wzyp_shop_ext
+        fn = getattr(wzyp_shop_ext, "on_accounts_sale_status_updated", None)
+        if callable(fn):
+            fn(db_module, account_ids, target_status)
+    except Exception:
+        return
+
+
 def preview_accounts_sale_status_by_text(
     db_module=None,
     *,
-    field: str,
-    value: bool,
+    status: str | None = None,
+    field: str | None = None,
+    value: bool | None = None,
     text: str,
     include_archived: bool = True,
 ) -> dict[str, Any]:
     """解析多行粘贴文本并只读预览命中情况（走 WAL 并发读，不回显凭据敏感段）。"""
     d = db_module or _get_db()
-    norm_field, target_val = _validate_field_and_value(field, value)
+    target_status, compat_field, compat_val = _resolve_target_status(status=status, field=field, value=value)
     if not isinstance(include_archived, bool):
         raise ValueError("include_archived 必须为布尔值")
     parsed = parse_account_lines(text)
@@ -691,8 +1035,10 @@ def preview_accounts_sale_status_by_text(
 
     if not emails:
         return {
-            "field": norm_field,
-            "value": target_val,
+            "status": target_status,
+            "sale_status": target_status,
+            "field": compat_field,
+            "value": compat_val,
             "include_archived": include_archived,
             **parsed,
             "will_update_ids": [],
@@ -719,13 +1065,14 @@ def preview_accounts_sale_status_by_text(
         resolved = _resolve_emails_in_conn(
             conn,
             emails=emails,
-            field=norm_field,
-            value=target_val,
+            target_status=target_status,
             include_archived=include_archived,
         )
     return {
-        "field": norm_field,
-        "value": target_val,
+        "status": target_status,
+        "sale_status": target_status,
+        "field": compat_field,
+        "value": compat_val,
         "include_archived": include_archived,
         **parsed,
         **resolved,
@@ -735,16 +1082,19 @@ def preview_accounts_sale_status_by_text(
 def apply_accounts_sale_status_by_text(
     db_module=None,
     *,
-    field: str,
-    value: bool,
+    status: str | None = None,
+    field: str | None = None,
+    value: bool | None = None,
     text: str,
     include_archived: bool = True,
+    sale_cost: Any = _UNSET,
 ) -> dict[str, Any]:
-    """单事务原子解析多行粘贴文本并更新命中账号的状态。"""
+    """单事务原子解析多行粘贴文本并更新命中账号的统一销售状态。"""
     d = db_module or _get_db()
-    norm_field, target_val = _validate_field_and_value(field, value)
+    target_status, compat_field, compat_val = _resolve_target_status(status=status, field=field, value=value)
     if not isinstance(include_archived, bool):
         raise ValueError("include_archived 必须为布尔值")
+    should_update_cost, clean_cost = _validate_optional_cost(sale_cost)
     parsed = parse_account_lines(text)
     if parsed["non_empty_lines"] == 0:
         raise ValueError("请先粘贴至少一行账号内容")
@@ -756,21 +1106,27 @@ def apply_accounts_sale_status_by_text(
         resolved = _resolve_emails_in_conn(
             conn,
             emails=emails,
-            field=norm_field,
-            value=target_val,
+            target_status=target_status,
             include_archived=include_archived,
         )
         now = d._now()
-        updated_count = _apply_status_update_in_conn(
+        updated_count = apply_unified_sale_status_in_conn(
             conn,
-            field=norm_field,
-            value=target_val,
+            target_status=target_status,
             target_ids=resolved["will_update_ids"],
             now=now,
+            update_cost=should_update_cost,
+            sale_cost=clean_cost,
         )
+    if resolved["will_update_ids"]:
+        _notify_wzyp_status_changed(d, resolved["will_update_ids"], target_status)
+    if should_update_cost and resolved["will_update_ids"]:
+        _notify_wzyp_cost_changed(d, resolved["will_update_ids"], clean_cost)
     return {
-        "field": norm_field,
-        "value": target_val,
+        "status": target_status,
+        "sale_status": target_status,
+        "field": compat_field,
+        "value": compat_val,
         "include_archived": include_archived,
         **parsed,
         **resolved,
@@ -781,7 +1137,7 @@ def apply_accounts_sale_status_by_text(
 
 
 def install_db(db_module) -> None:
-    """将售出/上架状态筛选与表达式索引挂载到 core.db（幂等，零侵入上游 SQL 主逻辑）。"""
+    """将统一销售状态筛选与表达式索引挂载到 core.db（幂等，零侵入上游 SQL 主逻辑）。"""
     global _INSTALLED_DB, db
     with _INSTALL_LOCK:
         if _INSTALLED_DB:
@@ -815,6 +1171,7 @@ def install_db(db_module) -> None:
         @wraps(orig_account_filter_sql)
         def _account_filter_sql_with_sale_status(
             *args,
+            sale_status: Any = None,
             sold_status: Any = None,
             sold_filter: Any = None,
             listed_status: Any = None,
@@ -822,6 +1179,15 @@ def install_db(db_module) -> None:
             **kwargs,
         ) -> tuple[list[str], list[Any]]:
             where, params = orig_account_filter_sql(*args, **kwargs)
+            eff_unified = (
+                normalize_sale_status_filter(sale_status)
+                if sale_status is not None
+                else _ACTIVE_SALE_STATUS.get()
+            )
+            if eff_unified:
+                u_where, u_params = sale_status_filter_sql(eff_unified)
+                where = [*where, *u_where]
+                params = [*params, *u_params]
             explicit_sold = sold_status if sold_status is not None else sold_filter
             explicit_listed = listed_status if listed_status is not None else listed_filter
             eff_sold = normalize_sold_filter(explicit_sold) if explicit_sold is not None else _ACTIVE_SOLD_STATUS.get()
@@ -844,18 +1210,22 @@ def install_db(db_module) -> None:
             @wraps(fn)
             def _wrapped(
                 *args,
+                sale_status: Any = None,
                 sold_status: Any = None,
                 sold_filter: Any = None,
                 listed_status: Any = None,
                 listed_filter: Any = None,
                 **kwargs,
             ):
+                cur_unified = _ACTIVE_SALE_STATUS.get()
                 cur_sold = _ACTIVE_SOLD_STATUS.get()
                 cur_listed = _ACTIVE_LISTED_STATUS.get()
+                eff_unified = normalize_sale_status_filter(sale_status) if sale_status is not None else cur_unified
                 explicit_sold = sold_status if sold_status is not None else sold_filter
                 explicit_listed = listed_status if listed_status is not None else listed_filter
                 eff_sold = normalize_sold_filter(explicit_sold) if explicit_sold is not None else cur_sold
                 eff_listed = normalize_listed_filter(explicit_listed) if explicit_listed is not None else cur_listed
+                tok_unified = _ACTIVE_SALE_STATUS.set(eff_unified) if eff_unified != cur_unified else None
                 tok_sold = _ACTIVE_SOLD_STATUS.set(eff_sold) if eff_sold != cur_sold else None
                 tok_listed = _ACTIVE_LISTED_STATUS.set(eff_listed) if eff_listed != cur_listed else None
                 try:
@@ -865,24 +1235,30 @@ def install_db(db_module) -> None:
                         _ACTIVE_LISTED_STATUS.reset(tok_listed)
                     if tok_sold is not None:
                         _ACTIVE_SOLD_STATUS.reset(tok_sold)
+                    if tok_unified is not None:
+                        _ACTIVE_SALE_STATUS.reset(tok_unified)
 
             return _wrapped
 
         @wraps(orig_list_plan_statuses)
         def _list_plan_statuses_with_sale_status(
             *args,
+            sale_status: Any = None,
             sold_status: Any = None,
             sold_filter: Any = None,
             listed_status: Any = None,
             listed_filter: Any = None,
             **kwargs,
         ):
+            cur_unified = _ACTIVE_SALE_STATUS.get()
             cur_sold = _ACTIVE_SOLD_STATUS.get()
             cur_listed = _ACTIVE_LISTED_STATUS.get()
+            eff_unified = normalize_sale_status_filter(sale_status) if sale_status is not None else cur_unified
             explicit_sold = sold_status if sold_status is not None else sold_filter
             explicit_listed = listed_status if listed_status is not None else listed_filter
             eff_sold = normalize_sold_filter(explicit_sold) if explicit_sold is not None else cur_sold
             eff_listed = normalize_listed_filter(explicit_listed) if explicit_listed is not None else cur_listed
+            tok_unified = _ACTIVE_SALE_STATUS.set(eff_unified) if eff_unified != cur_unified else None
             tok_sold = _ACTIVE_SOLD_STATUS.set(eff_sold) if eff_sold != cur_sold else None
             tok_listed = _ACTIVE_LISTED_STATUS.set(eff_listed) if eff_listed != cur_listed else None
             try:
@@ -892,6 +1268,8 @@ def install_db(db_module) -> None:
                     _ACTIVE_LISTED_STATUS.reset(tok_listed)
                 if tok_sold is not None:
                     _ACTIVE_SOLD_STATUS.reset(tok_sold)
+                if tok_unified is not None:
+                    _ACTIVE_SALE_STATUS.reset(tok_unified)
 
             if isinstance(snapshot, dict):
                 items = snapshot.get("items") or []
@@ -902,20 +1280,36 @@ def install_db(db_module) -> None:
                     if not isinstance(it, dict) or it.get("id") is None:
                         continue
                     aid = int(it["id"])
-                    fields = status_map.get(aid) or {"sold": False, "listed": False}
-                    # 显式下发 None 以便前端 Object.assign 在撤销已售/已上架时清除旧时间戳
+                    fields = status_map.get(aid) or {
+                        "sale_status": SALE_STATUS_UNLISTED,
+                        "sold": False,
+                        "listed": False,
+                    }
                     it.update({
+                        "sale_status": fields.get("sale_status", SALE_STATUS_UNLISTED),
                         "sold": bool(fields.get("sold", False)),
                         "sold_at": fields.get("sold_at") or None,
                         "listed": bool(fields.get("listed", False)),
                         "listed_at": fields.get("listed_at") or None,
+                        "sale_cost": fields.get("sale_cost"),
+                        "sale_goods_id": fields.get("sale_goods_id"),
+                        "sale_goods_name": fields.get("sale_goods_name") or None,
+                        "sale_card_id": fields.get("sale_card_id"),
+                        "sale_trade_no": fields.get("sale_trade_no") or None,
+                        "sale_price": fields.get("sale_price"),
+                        "sale_fee": fields.get("sale_fee"),
+                        "sale_net_income": fields.get("sale_net_income"),
+                        "sale_profit": fields.get("sale_profit"),
+                        "sale_refunded": bool(fields.get("sale_refunded", False)),
                     })
                     sig_rows.append((
                         aid,
-                        bool(fields.get("sold", False)),
+                        fields.get("sale_status", SALE_STATUS_UNLISTED),
                         fields.get("sold_at", ""),
-                        bool(fields.get("listed", False)),
                         fields.get("listed_at", ""),
+                        fields.get("sale_cost"),
+                        fields.get("sale_profit"),
+                        bool(fields.get("sale_refunded", False)),
                     ))
                 sig = hashlib.sha1(
                     json.dumps(sig_rows, separators=(",", ":")).encode("utf-8")
@@ -926,10 +1320,13 @@ def install_db(db_module) -> None:
         @wraps(orig_inspection_selection_ids)
         def _inspection_selection_ids_with_sale_status(conn, *, archived, mode, selection, only_account_id=None):
             flt = (selection or {}).get("filters") if (selection or {}).get("scope") == "filtered" else None
+            eff_unified = normalize_sale_status_filter((flt or {}).get("sale_status"))
             eff_sold = normalize_sold_filter((flt or {}).get("sold_status"))
             eff_listed = normalize_listed_filter((flt or {}).get("listed_status"))
+            cur_unified = _ACTIVE_SALE_STATUS.get()
             cur_sold = _ACTIVE_SOLD_STATUS.get()
             cur_listed = _ACTIVE_LISTED_STATUS.get()
+            tok_unified = _ACTIVE_SALE_STATUS.set(eff_unified) if eff_unified != cur_unified else None
             tok_sold = _ACTIVE_SOLD_STATUS.set(eff_sold) if eff_sold != cur_sold else None
             tok_listed = _ACTIVE_LISTED_STATUS.set(eff_listed) if eff_listed != cur_listed else None
             try:
@@ -945,6 +1342,8 @@ def install_db(db_module) -> None:
                     _ACTIVE_LISTED_STATUS.reset(tok_listed)
                 if tok_sold is not None:
                     _ACTIVE_SOLD_STATUS.reset(tok_sold)
+                if tok_unified is not None:
+                    _ACTIVE_SALE_STATUS.reset(tok_unified)
 
         d._ensure_sqlite = _ensure_sqlite_with_sale_status_indexes
         d._account_filter_sql = _account_filter_sql_with_sale_status
@@ -953,10 +1352,16 @@ def install_db(db_module) -> None:
         d.list_account_plan_check_statuses = _list_plan_statuses_with_sale_status
         d._inspection_selection_ids = _inspection_selection_ids_with_sale_status
         d.update_accounts_sale_status = lambda **kw: update_accounts_sale_status_by_ids(d, **kw)
+        d.update_accounts_sale_cost = lambda **kw: update_accounts_sale_cost_by_ids(d, **kw)
         d.preview_accounts_sale_status_by_text = lambda **kw: preview_accounts_sale_status_by_text(d, **kw)
         d.apply_accounts_sale_status_by_text = lambda **kw: apply_accounts_sale_status_by_text(d, **kw)
 
         _INSTALLED_DB = True
+
+
+def _extract_request_sale_status_arg(request_obj) -> str | None:
+    raw = request_obj.args.get("sale_status") or ""
+    return normalize_sale_status_filter(raw)
 
 
 def _extract_request_sold_arg(request_obj) -> str | None:
@@ -981,7 +1386,7 @@ def _read_json_body(request_obj) -> dict[str, Any]:
 
 
 def install_webui(app) -> None:
-    """挂载售出/上架列表字段、筛选透传与批量/粘贴接口到 Flask app（幂等）。"""
+    """挂载统一销售状态列表字段、筛选透传与批量/成本/粘贴接口到 Flask app（幂等）。"""
     from flask import jsonify, make_response, request
     from webui import app as webui_app_mod
 
@@ -993,7 +1398,7 @@ def install_webui(app) -> None:
         resp.headers["Pragma"] = "no-cache"
         return resp
 
-    # 1) 账号精简列表附带 sold / listed 及时间戳
+    # 1) 账号精简列表附带统一 sale_status、sold / listed 及成本利润元数据
     orig_compact = webui_app_mod._compact_account_for_list
     if not getattr(orig_compact, "_sale_status_ext_wrapped", False):
         @wraps(orig_compact)
@@ -1005,7 +1410,7 @@ def install_webui(app) -> None:
         _compact_with_sale_status._sale_status_ext_wrapped = True
         webui_app_mod._compact_account_for_list = _compact_with_sale_status
 
-    # 2) /api/accounts 与 /api/accounts/plan-check-status 透传 sold_status / listed_status
+    # 2) /api/accounts 与 /api/accounts/plan-check-status 透传 sale_status / sold_status / listed_status
     for endpoint in ("api_accounts", "api_account_plan_check_status"):
         orig_view = app.view_functions.get(endpoint)
         if orig_view is None or getattr(orig_view, "_sale_status_ext_wrapped", False):
@@ -1014,10 +1419,13 @@ def install_webui(app) -> None:
         def _make_wrapped(view_fn):
             @wraps(view_fn)
             def _wrapped(*args, **kwargs):
+                eff_unified = _extract_request_sale_status_arg(request)
                 eff_sold = _extract_request_sold_arg(request)
                 eff_listed = _extract_request_listed_arg(request)
+                cur_unified = _ACTIVE_SALE_STATUS.get()
                 cur_sold = _ACTIVE_SOLD_STATUS.get()
                 cur_listed = _ACTIVE_LISTED_STATUS.get()
+                tok_unified = _ACTIVE_SALE_STATUS.set(eff_unified) if eff_unified != cur_unified else None
                 tok_sold = _ACTIVE_SOLD_STATUS.set(eff_sold) if eff_sold != cur_sold else None
                 tok_listed = _ACTIVE_LISTED_STATUS.set(eff_listed) if eff_listed != cur_listed else None
                 try:
@@ -1027,32 +1435,56 @@ def install_webui(app) -> None:
                         _ACTIVE_LISTED_STATUS.reset(tok_listed)
                     if tok_sold is not None:
                         _ACTIVE_SOLD_STATUS.reset(tok_sold)
+                    if tok_unified is not None:
+                        _ACTIVE_SALE_STATUS.reset(tok_unified)
 
             _wrapped._sale_status_ext_wrapped = True
             return _wrapped
 
         app.view_functions[endpoint] = _make_wrapped(orig_view)
 
-    # 3) 按 ID 批量/单个更新接口
+    # 3) 按 ID 批量/单个更新销售状态（支持 status 或旧版 field/value，及可选 sale_cost）
     if "api_accounts_sale_status_bulk" not in app.view_functions:
         @app.post("/api/accounts/sale-status/bulk")
         def api_accounts_sale_status_bulk():
             try:
                 body = _read_json_body(request)
                 ids = body.get("account_ids") if "account_ids" in body else body.get("ids")
+                raw_cost = body["sale_cost"] if "sale_cost" in body else _UNSET
                 result = update_accounts_sale_status_by_ids(
                     _get_db(),
+                    status=body.get("status") if "status" in body else body.get("sale_status"),
                     field=body.get("field"),
                     value=body.get("value"),
                     account_ids=ids,
                     expected_emails=body.get("expected_emails"),
                     exclude_archived=body.get("exclude_archived", False),
+                    sale_cost=raw_cost,
                 )
             except ValueError as exc:
                 return _no_store({"ok": False, "error": str(exc)}, 400)
             return _no_store({"ok": True, **result})
 
-    # 4) 多行粘贴预览接口（不修改数据，不回显敏感凭据段）
+    # 4) 按 ID 批量/单个更新单号成本
+    if "api_accounts_sale_cost_bulk" not in app.view_functions:
+        @app.post("/api/accounts/sale-cost/bulk")
+        def api_accounts_sale_cost_bulk():
+            try:
+                body = _read_json_body(request)
+                ids = body.get("account_ids") if "account_ids" in body else body.get("ids")
+                if "sale_cost" not in body and "cost" not in body:
+                    raise ValueError("缺少 sale_cost 字段")
+                raw_cost = body["sale_cost"] if "sale_cost" in body else body.get("cost")
+                result = update_accounts_sale_cost_by_ids(
+                    _get_db(),
+                    account_ids=ids,
+                    sale_cost=raw_cost,
+                )
+            except ValueError as exc:
+                return _no_store({"ok": False, "error": str(exc)}, 400)
+            return _no_store({"ok": True, **result})
+
+    # 5) 多行粘贴预览接口（不修改数据，不回显敏感凭据段）
     if "api_accounts_sale_status_preview_by_text" not in app.view_functions:
         @app.post("/api/accounts/sale-status/preview-by-text")
         def api_accounts_sale_status_preview_by_text():
@@ -1061,6 +1493,7 @@ def install_webui(app) -> None:
                 include_archived = body.get("include_archived", True)
                 result = preview_accounts_sale_status_by_text(
                     _get_db(),
+                    status=body.get("status") if "status" in body else body.get("sale_status"),
                     field=body.get("field"),
                     value=body.get("value"),
                     text=body.get("text", ""),
@@ -1070,19 +1503,22 @@ def install_webui(app) -> None:
                 return _no_store({"ok": False, "error": str(exc)}, 400)
             return _no_store({"ok": True, **result})
 
-    # 5) 多行粘贴原子更新接口
+    # 6) 多行粘贴原子更新接口
     if "api_accounts_sale_status_apply_by_text" not in app.view_functions:
         @app.post("/api/accounts/sale-status/apply-by-text")
         def api_accounts_sale_status_apply_by_text():
             try:
                 body = _read_json_body(request)
                 include_archived = body.get("include_archived", True)
+                raw_cost = body["sale_cost"] if "sale_cost" in body else _UNSET
                 result = apply_accounts_sale_status_by_text(
                     _get_db(),
+                    status=body.get("status") if "status" in body else body.get("sale_status"),
                     field=body.get("field"),
                     value=body.get("value"),
                     text=body.get("text", ""),
                     include_archived=include_archived,
+                    sale_cost=raw_cost,
                 )
             except ValueError as exc:
                 return _no_store({"ok": False, "error": str(exc)}, 400)

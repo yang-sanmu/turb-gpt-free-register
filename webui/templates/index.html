@@ -2130,6 +2130,13 @@
       </svg>
       <span class="sidebar-item-label">配置</span>
     </button>
+    <button type="button" data-tab="wzyp" class="sidebar-item" title="链动小铺自动上架、同步与销售利润统计">
+      <svg class="sidebar-item-icon" viewBox="0 0 24 24" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/>
+      </svg>
+      <span class="sidebar-item-label">卡网统计</span>
+      <span class="ss-disc-dot" id="wzypSidebarDiscBadge" hidden>0</span>
+    </button>
   </nav>
   <div class="sidebar-footer">
     <a href="https://t.me/+gu_cvEKq_vcyZWRl" target="_blank" rel="noopener noreferrer">
@@ -2342,18 +2349,13 @@
               <option value="unset">取码链接：未设</option>
             </select>
           </label>
-          <label class="acc-v2-inline" title="按售出状态筛选账号（默认始终为未售）">
-            <select id="soldStatusFilterV2" autocomplete="off">
-              <option value="unsold" selected>售出：未售</option>
-              <option value="sold">售出：已售</option>
-              <option value="all">售出：全部</option>
-            </select>
-          </label>
-          <label class="acc-v2-inline" title="按上架状态筛选账号（默认始终为未上架）">
-            <select id="listedStatusFilterV2" autocomplete="off">
-              <option value="unlisted" selected>上架：未上架</option>
-              <option value="listed">上架：已上架</option>
-              <option value="all">上架：全部</option>
+          <label class="acc-v2-inline" title="按统一销售状态筛选账号（默认始终为未上架）">
+            <select id="saleStatusFilterV2" autocomplete="off">
+              <option value="unlisted" selected>销售状态：未上架</option>
+              <option value="listed">销售状态：已上架</option>
+              <option value="unsold">销售状态：未售（含已上架）</option>
+              <option value="sold">销售状态：已售</option>
+              <option value="all">销售状态：全部</option>
             </select>
           </label>
           <label class="acc-v2-inline" title="按邮箱后缀（域名）筛选账号">
@@ -2401,10 +2403,13 @@
         </div>
         <div class="acc-v2-btn-group">
           <span class="acc-v2-btn-group-title">售卖/上架</span>
+          <button type="button" class="jobs-tb-btn ss-tb-btn--shop" id="btnWzypAutoListV2" disabled title="将选中账号按「邮箱---密码---2FA---取码链接」自动上架到链动小铺并记录成本">自动上架卡网</button>
           <button type="button" class="jobs-tb-btn ss-tb-btn--sold" id="btnMarkSelectedSoldV2" disabled title="将选中账号批量标记为「已售」（带确认弹窗）">批量已售</button>
           <button type="button" class="jobs-tb-btn ss-tb-btn--listed" id="btnMarkSelectedListedV2" disabled title="将选中账号批量标记为「已上架」（带确认弹窗）">批量已上架</button>
           <button type="button" class="jobs-tb-btn ss-tb-btn--sold" id="btnPasteMarkSoldV2" title="打开弹窗，多行粘贴邮箱或完整凭据（支持 --- 分隔）批量标记为已售">粘贴标记已售</button>
           <button type="button" class="jobs-tb-btn ss-tb-btn--listed" id="btnPasteMarkListedV2" title="打开弹窗，多行粘贴邮箱或完整凭据（支持 --- 分隔）批量标记为已上架">粘贴标记已上架</button>
+          <button type="button" class="jobs-tb-btn ss-tb-btn--shop" id="btnWzypQuickSyncV2" title="手动触发一次链动小铺增量订单与在售库存同步">同步卡网</button>
+          <button type="button" class="jobs-tb-btn ss-tb-btn--shop" id="btnWzypOpenTabV2" title="切换到链动小铺对接、同步差异确认与销售利润统计标签页">卡网统计<span class="ss-disc-dot" id="wzypDiscBadgeV2" hidden>0</span></button>
         </div>
         <div class="acc-v2-btn-group">
           <span class="acc-v2-btn-group-title">批量</span>
@@ -2437,7 +2442,7 @@
         <table class="accounts-table-v2">
           <colgroup>
             <col class="col-check"><col class="col-id"><col class="col-email"><col class="col-source">
-            <col class="col-token"><col class="col-password"><col class="col-plan"><col class="col-note"><col class="col-small"><col class="col-otp-link"><col class="col-sold"><col class="col-listed">
+            <col class="col-token"><col class="col-password"><col class="col-plan"><col class="col-note"><col class="col-small"><col class="col-otp-link"><col class="col-sale-status">
             <col class="col-status"><col class="col-time"><col class="col-actions">
           </colgroup>
           <thead>
@@ -2452,8 +2457,7 @@
               <th class="col-note">备注</th>
               <th class="col-small">2FA</th>
               <th class="col-otp-link">取码链接</th>
-              <th class="col-sold">售出</th>
-              <th class="col-listed">上架</th>
+              <th class="col-sale-status">销售状态</th>
               <th class="col-status">Codex</th>
               <th class="col-time">创建时间</th>
               <th class="col-actions">操作</th>
@@ -2671,6 +2675,9 @@
       </div>
     </div>
   </div>
+
+  <!-- ============ 卡网统计 ============ -->
+  {% include 'wzyp_shop_tab.html' %}
 </main>
 
 <div id="toast"></div>
@@ -3047,7 +3054,7 @@ function debounce(fn, wait=250) {
 
 // ---------- Tab 切换 ----------
 function activateTab(tab, persist=true) {
-  const allowed = ['register','accounts','codex','outlook','config'];
+  const allowed = ['register','accounts','codex','outlook','config','wzyp'];
   if (!allowed.includes(tab)) tab = 'register';
   $$('nav button').forEach(x => x.classList.toggle('active', x.dataset.tab === tab));
   allowed.forEach(t => $('#tab-'+t).classList.toggle('hidden', t !== tab));
@@ -3057,6 +3064,7 @@ function activateTab(tab, persist=true) {
   if (tab === 'codex') loadCodex();
   if (tab === 'outlook') loadOutlook();
   if (tab === 'config') loadConfig();
+  if (tab === 'wzyp' && typeof loadWzypShopTab === 'function') loadWzypShopTab();
   if (tab === 'register') refreshJobs();
 }
 $$('nav button').forEach(b => b.addEventListener('click', () => activateTab(b.dataset.tab)));
@@ -3538,15 +3546,22 @@ function getAccountsOtpLinkFilter() {
   const el = document.getElementById('otpLinkStatusFilterV2');
   return (el ? el.value : '').trim();
 }
-function getAccountsSoldFilter() {
-  const el = document.getElementById('soldStatusFilterV2');
+function getAccountsSaleStatusFilter() {
+  const el = document.getElementById('saleStatusFilterV2');
   const v = (el ? el.value : '').trim().toLowerCase();
-  return (v === 'sold' || v === 'unsold' || v === 'all') ? v : 'unsold';
+  return ['unlisted', 'listed', 'unsold', 'sold', 'all'].includes(v) ? v : 'unlisted';
+}
+function getAccountsSoldFilter() {
+  const st = getAccountsSaleStatusFilter();
+  if (st === 'sold') return 'sold';
+  if (st === 'all') return 'all';
+  return 'unsold';
 }
 function getAccountsListedFilter() {
-  const el = document.getElementById('listedStatusFilterV2');
-  const v = (el ? el.value : '').trim().toLowerCase();
-  return (v === 'listed' || v === 'unlisted' || v === 'all') ? v : 'unlisted';
+  const st = getAccountsSaleStatusFilter();
+  if (st === 'listed') return 'listed';
+  if (st === 'unlisted') return 'unlisted';
+  return 'all';
 }
 async function loadAccounts() {
   if (accountsLoading) { accountsReloadPending = true; return; }
@@ -3566,10 +3581,9 @@ async function loadAccounts() {
     const emailSuffix = (document.getElementById('emailSuffixFilterV2')?.value || '').trim();
     const extractLinkStatus = typeof getAccountsExtractLinkFilter === 'function' ? getAccountsExtractLinkFilter() : '';
     const otpLinkStatus = typeof getAccountsOtpLinkFilter === 'function' ? getAccountsOtpLinkFilter() : '';
-    const soldStatus = typeof getAccountsSoldFilter === 'function' ? getAccountsSoldFilter() : 'unsold';
-    const listedStatus = typeof getAccountsListedFilter === 'function' ? getAccountsListedFilter() : 'unlisted';
+    const saleStatus = typeof getAccountsSaleStatusFilter === 'function' ? getAccountsSaleStatusFilter() : 'unlisted';
     const p = PAGERS.accounts;
-    const res = await api(`/api/accounts?paged=1&page=${encodeURIComponent(p.page)}&page_size=${encodeURIComponent(p.size)}&archived=${encodeURIComponent(archived)}&plan=${encodeURIComponent(plan)}&codex_status=${encodeURIComponent(codex)}&totp_status=${encodeURIComponent(totp)}&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}&paid_from=${encodeURIComponent(paidFrom)}&paid_to=${encodeURIComponent(paidTo)}&email_suffix=${encodeURIComponent(emailSuffix)}&extract_link_status=${encodeURIComponent(extractLinkStatus)}&otp_link_status=${encodeURIComponent(otpLinkStatus)}&sold_status=${encodeURIComponent(soldStatus)}&listed_status=${encodeURIComponent(listedStatus)}`, {signal: controller.signal});
+    const res = await api(`/api/accounts?paged=1&page=${encodeURIComponent(p.page)}&page_size=${encodeURIComponent(p.size)}&archived=${encodeURIComponent(archived)}&plan=${encodeURIComponent(plan)}&codex_status=${encodeURIComponent(codex)}&totp_status=${encodeURIComponent(totp)}&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}&paid_from=${encodeURIComponent(paidFrom)}&paid_to=${encodeURIComponent(paidTo)}&email_suffix=${encodeURIComponent(emailSuffix)}&extract_link_status=${encodeURIComponent(extractLinkStatus)}&otp_link_status=${encodeURIComponent(otpLinkStatus)}&sale_status=${encodeURIComponent(saleStatus)}`, {signal: controller.signal});
     // 有更新请求时丢弃旧快照，finally 合并读取最新列表。
     if (accountsReloadPending) return;
     ACCOUNTS = res.items || [];
@@ -3621,10 +3635,9 @@ async function pollAccountPlanStatuses() {
     const emailSuffix = (document.getElementById('emailSuffixFilterV2')?.value || '').trim();
     const extractLinkStatus = typeof getAccountsExtractLinkFilter === 'function' ? getAccountsExtractLinkFilter() : '';
     const otpLinkStatus = typeof getAccountsOtpLinkFilter === 'function' ? getAccountsOtpLinkFilter() : '';
-    const soldStatus = typeof getAccountsSoldFilter === 'function' ? getAccountsSoldFilter() : 'unsold';
-    const listedStatus = typeof getAccountsListedFilter === 'function' ? getAccountsListedFilter() : 'unlisted';
+    const saleStatus = typeof getAccountsSaleStatusFilter === 'function' ? getAccountsSaleStatusFilter() : 'unlisted';
     const p = PAGERS.accounts;
-    const snapshot = await api(`/api/accounts/plan-check-status?page=${encodeURIComponent(p.page)}&page_size=${encodeURIComponent(p.size)}&archived=${encodeURIComponent(archived)}&plan=${encodeURIComponent(plan)}&codex_status=${encodeURIComponent(codex)}&totp_status=${encodeURIComponent(totp)}&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}&paid_from=${encodeURIComponent(paidFrom)}&paid_to=${encodeURIComponent(paidTo)}&email_suffix=${encodeURIComponent(emailSuffix)}&extract_link_status=${encodeURIComponent(extractLinkStatus)}&otp_link_status=${encodeURIComponent(otpLinkStatus)}&sold_status=${encodeURIComponent(soldStatus)}&listed_status=${encodeURIComponent(listedStatus)}`);
+    const snapshot = await api(`/api/accounts/plan-check-status?page=${encodeURIComponent(p.page)}&page_size=${encodeURIComponent(p.size)}&archived=${encodeURIComponent(archived)}&plan=${encodeURIComponent(plan)}&codex_status=${encodeURIComponent(codex)}&totp_status=${encodeURIComponent(totp)}&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}&paid_from=${encodeURIComponent(paidFrom)}&paid_to=${encodeURIComponent(paidTo)}&email_suffix=${encodeURIComponent(emailSuffix)}&extract_link_status=${encodeURIComponent(extractLinkStatus)}&otp_link_status=${encodeURIComponent(otpLinkStatus)}&sale_status=${encodeURIComponent(saleStatus)}`);
     const items = snapshot.items || [];
     const accountById = new Map(ACCOUNTS.map(r => [Number(r.id), r]));
     const hasUnknown = items.some(item => !accountById.has(Number(item.id)));
@@ -4087,8 +4100,7 @@ function renderAccounts() {
       <td class="col-note" title="${esc(r.note || '')}">${r.note ? esc(short(r.note, 80)) : '<span class="acc-v2-muted">-</span>'}</td>
       <td class="col-small">${_totpCellV2(r)}</td>
       <td class="col-otp-link">${typeof renderOtpLinkCellV2 === 'function' ? renderOtpLinkCellV2(r) : (r.otp_link_set ? '<span class="pill status-success">已设</span>' : '<span class="pill status-used">未设</span>')}</td>
-      <td class="col-sold">${typeof renderSoldCellV2 === 'function' ? renderSoldCellV2(r) : (r.sold ? '<span class="pill status-running">已售</span>' : '<span class="pill status-used">未售</span>')}</td>
-      <td class="col-listed">${typeof renderListedCellV2 === 'function' ? renderListedCellV2(r) : (r.listed ? '<span class="pill status-success">已上架</span>' : '<span class="pill status-used">未上架</span>')}</td>
+      <td class="col-sale-status">${typeof renderSaleStatusCellV2 === 'function' ? renderSaleStatusCellV2(r) : (r.sold ? '<span class="pill status-running">已售</span>' : (r.listed ? '<span class="pill status-success">已上架</span>' : '<span class="pill status-used">未上架</span>'))}</td>
       <td class="col-status">${_codexCellV2(r)}</td>
       <td class="col-time" title="${esc(r.created_at || '-')}">${esc(r.created_at || '-')}</td>
       <td class="col-actions">
@@ -4104,7 +4116,7 @@ function renderAccounts() {
 
   const bodyV2 = $('#accountsBodyV2');
   if (bodyV2) {
-    bodyV2.innerHTML = rows.map(rowHtmlV2).join('') || '<tr><td colspan="15" style="text-align:center;color:#909399;padding:28px;">暂无账号</td></tr>';
+    bodyV2.innerHTML = rows.map(rowHtmlV2).join('') || '<tr><td colspan="14" style="text-align:center;color:#909399;padding:28px;">暂无账号</td></tr>';
   }
   updateAccountSelectionUi(rows);
   _renderPager('accounts', total);
@@ -4121,7 +4133,7 @@ function updateAccountSelectionUi(pageRows = null) {
     'btnCheckSelectedPlansV2', 'btnCheckSelectedQuotasV2', 'btnExtractSelectedLinksV2',
     'btnRetrySelectedCodexV2', 'btnDownloadSelectedCpaV2', 'btnStopSelectedCodexV2',
     'btnResumeSelectedRegistrationV2', 'btnSetupSelectedTotpV2', 'btnSetupSelectedPasswordsV2', 'btnChangeSelectedEmailsV2', 'btnNoteSelectedAccountsV2', 'btnCopySelectedLinesV2', 'btnCopySelectedTokensV2', 'btnCopySelectedEmailsV2',
-    'btnDownloadSelectedTxtV2', 'btnDownloadSelectedFullExportV2', 'btnCopySelectedFullExportV2', 'btnCopySelectedLoginCredentialsV2', 'btnCopySelectedLoginCredentialsWithOtpV2', 'btnMarkSelectedSoldV2', 'btnMarkSelectedListedV2', 'btnArchiveSelectedAccountsV2', 'btnDeleteSelectedAccountsV2',
+    'btnDownloadSelectedTxtV2', 'btnDownloadSelectedFullExportV2', 'btnCopySelectedFullExportV2', 'btnCopySelectedLoginCredentialsV2', 'btnCopySelectedLoginCredentialsWithOtpV2', 'btnWzypAutoListV2', 'btnMarkSelectedSoldV2', 'btnMarkSelectedListedV2', 'btnArchiveSelectedAccountsV2', 'btnDeleteSelectedAccountsV2',
   ];
   v2Ids.forEach(id => {
     const el = document.getElementById(id);
@@ -4739,20 +4751,10 @@ async function refreshAccountsList(btn) {
     PAGERS.accounts.page = 1;
     loadAccounts();
   });
-  const soldV2 = $('#soldStatusFilterV2');
-  if (soldV2) {
-    soldV2.value = 'unsold';
-    soldV2.addEventListener('change', () => {
-      ACCOUNT_SELECTED.clear();
-      PAGERS.accounts.page = 1;
-      updateAccountSelectionUi();
-      loadAccounts();
-    });
-  }
-  const listedV2 = $('#listedStatusFilterV2');
-  if (listedV2) {
-    listedV2.value = 'unlisted';
-    listedV2.addEventListener('change', () => {
+  const saleStatusV2 = $('#saleStatusFilterV2');
+  if (saleStatusV2) {
+    saleStatusV2.value = 'unlisted';
+    saleStatusV2.addEventListener('change', () => {
       ACCOUNT_SELECTED.clear();
       PAGERS.accounts.page = 1;
       updateAccountSelectionUi();
@@ -6436,6 +6438,9 @@ $('#emailChangeModalV2').addEventListener('click', e => { if (e.target.id === 'e
   bind('btnCopySelectedFullExportV2', copySelectedAccountFullExport);
   bind('btnCopySelectedLoginCredentialsV2', copySelectedAccountLoginCredentials);
   bind('btnCopySelectedLoginCredentialsWithOtpV2', () => { if (typeof copySelectedAccountLoginCredentialsWithOtp === 'function') copySelectedAccountLoginCredentialsWithOtp(); });
+  bind('btnWzypAutoListV2', () => { if (typeof openWzypAutoListDialog === 'function') openWzypAutoListDialog(); });
+  bind('btnWzypQuickSyncV2', () => { if (typeof triggerWzypQuickSync === 'function') triggerWzypQuickSync(); });
+  bind('btnWzypOpenTabV2', () => { if (typeof openWzypShopTab === 'function') openWzypShopTab(); else activateTab('wzyp'); });
   bind('btnMarkSelectedSoldV2', () => { if (typeof openBulkSaleStatusConfirm === 'function') openBulkSaleStatusConfirm('sold'); });
   bind('btnMarkSelectedListedV2', () => { if (typeof openBulkSaleStatusConfirm === 'function') openBulkSaleStatusConfirm('listed'); });
   bind('btnPasteMarkSoldV2', () => { if (typeof openPasteMarkSoldDialog === 'function') openPasteMarkSoldDialog(); });
@@ -8240,7 +8245,8 @@ document.addEventListener('click', (e) => {
 
 // ---------- 初始化 ----------
 loadSummary();
-activateTab(localStorage.getItem('gpt_console_active_tab') || 'register', false);
+const _initTabFromQuery = new URLSearchParams(location.search).get('tab');
+activateTab(_initTabFromQuery || localStorage.getItem('gpt_console_active_tab') || 'register', Boolean(_initTabFromQuery));
 jobsTimer = setInterval(() => { if (!$('#tab-register').classList.contains('hidden')) refreshJobs(); }, 10000);
 setInterval(loadSummary, 30000);
 setInterval(() => { if (!$('#tab-accounts').classList.contains('hidden')) pollAccountPlanStatuses(); }, 10000);
@@ -8251,5 +8257,6 @@ setInterval(() => { if (!$('#tab-accounts').classList.contains('hidden')) pollAc
 {% include 'one_stop_dialog.html' %}
 {% include 'otp_gateway_dialog.html' %}
 {% include 'account_sale_status_dialog.html' %}
+{% include 'wzyp_list_dialog.html' %}
 </body>
 </html>

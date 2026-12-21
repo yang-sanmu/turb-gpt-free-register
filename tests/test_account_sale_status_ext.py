@@ -167,18 +167,30 @@ class AccountSaleStatusDbAndWebuiTest(unittest.TestCase):
             names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
             plan_rows = conn.execute(
                 f"EXPLAIN QUERY PLAN SELECT id FROM accounts WHERE archived=0 "
-                f"AND {ext.SOLD_FLAG_SQL_EXPR}=? AND {ext.LISTED_FLAG_SQL_EXPR}=? ORDER BY id DESC LIMIT 50",
-                (0, 0),
+                f"AND {ext.SALE_STATUS_SQL_EXPR}=? ORDER BY id DESC LIMIT 50",
+                ("unlisted",),
             ).fetchall()
+        self.assertIn("idx_accounts_unified_sale_status_expr", names)
         self.assertIn("idx_accounts_sale_status_expr", names)
         self.assertIn("idx_accounts_sold_status_expr", names)
         self.assertIn("idx_accounts_listed_status_expr", names)
         plan_text = " ".join(str(r["detail"]) for r in plan_rows)
-        self.assertIn("idx_accounts_sale_status_expr", plan_text)
+        self.assertIn("idx_accounts_unified_sale_status_expr", plan_text)
 
     def test_filter_combinations_and_sql_python_parity(self):
         all_rows = db.list_accounts(archived="0")
         self.assertEqual([r["id"] for r in all_rows], [6, 4, 3, 2, 1])
+
+        # Legacy row #4 (sold=True, listed=True) normalizes to unified 'sold' (mutually exclusive!)
+        for uv in [None, "", "all", "unlisted", "listed", "unsold", "sold", "bogus"]:
+            sql_ids = [r["id"] for r in db.list_accounts(archived="0", sale_status=uv)]
+            py_ids = [r["id"] for r in all_rows if ext.account_matches_sale_status_filter(r, uv)]
+            self.assertEqual(sql_ids, py_ids, f"mismatch for sale_status={uv!r}")
+        self.assertEqual([r["id"] for r in db.list_accounts(archived="0", sale_status="unlisted")], [6, 1])
+        self.assertEqual([r["id"] for r in db.list_accounts(archived="0", sale_status="listed")], [2])
+        self.assertEqual([r["id"] for r in db.list_accounts(archived="0", sale_status="unsold")], [6, 2, 1])
+        self.assertEqual([r["id"] for r in db.list_accounts(archived="0", sale_status="sold")], [4, 3])
+        self.assertEqual(db.list_accounts(archived="0", sale_status="unknown"), [])
 
         sold_vals = [None, "", "all", "unsold", "sold", "0", "1", "true", "false", "bogus"]
         listed_vals = [None, "", "all", "unlisted", "listed", "0", "1", "bogus"]
@@ -192,7 +204,7 @@ class AccountSaleStatusDbAndWebuiTest(unittest.TestCase):
                 ]
                 self.assertEqual(sql_ids, py_ids, f"mismatch for sold={sv!r}, listed={lv!r}")
 
-        # Default UI filter pair: unsold + unlisted
+        # Default UI filter pair: unsold + unlisted == unlisted
         default_ids = [r["id"] for r in db.list_accounts(archived="0", sold_status="unsold", listed_status="unlisted")]
         self.assertEqual(default_ids, [6, 1])
 
@@ -200,40 +212,49 @@ class AccountSaleStatusDbAndWebuiTest(unittest.TestCase):
         self.assertEqual(db.list_accounts(archived="0", sold_status="unknown"), [])
         self.assertEqual(db.list_accounts(archived="0", listed_status="unknown"), [])
 
-    def test_bulk_update_independence_and_timestamp_preservation(self):
+    def test_bulk_update_mutually_exclusive_and_timestamp_preservation(self):
         res = ext.update_accounts_sale_status_by_ids(
             db,
-            field="sold",
-            value=True,
+            status="sold",
             account_ids=[1, 2, 3, 999, 1],
+            sale_cost=2.5,
         )
         self.assertEqual(res["requested_count"], 4)
-        self.assertEqual(res["updated_count"], 2)
-        self.assertEqual(res["updated_ids"], [1, 2])
-        self.assertEqual(res["already_target_count"], 1)
-        self.assertEqual(res["already_target_ids"], [3])
+        # #3 also updates because sale_cost changed from None -> 2.5
+        self.assertEqual(res["updated_count"], 3)
+        self.assertEqual(res["updated_ids"], [1, 2, 3])
         self.assertEqual(res["not_found_count"], 1)
         self.assertEqual(res["not_found_ids"], [999])
 
         # Existing sold_at on #3 is preserved
         acc3 = db.get_account(3)
         self.assertEqual(acc3["sold_at"], "2026-12-03T10:00:00")
-        # listed on #2 is untouched
+        self.assertEqual(acc3["sale_cost"], 2.5)
+        # Transitioning #2 from listed -> sold clears listed flag (mutually exclusive!) while preserving listed_at history
         acc2 = db.get_account(2)
+        self.assertEqual(acc2["sale_status"], "sold")
         self.assertTrue(acc2["sold"])
-        self.assertTrue(acc2["listed"])
+        self.assertFalse(acc2["listed"])
         self.assertEqual(acc2["listed_at"], "2026-12-02T10:00:00")
-        # listed on #1 stays false/absent
+        # #1 is now sold with listed=False
         acc1 = db.get_account(1)
+        self.assertEqual(acc1["sale_status"], "sold")
         self.assertTrue(acc1["sold"])
         self.assertFalse(ext.is_truthy_flag(acc1.get("listed")))
 
-        # Revert #1 back to unsold clears sold_at
-        rev = ext.update_accounts_sale_status_by_ids(db, field="sold", value=False, account_ids=[1])
+        # Revert #1 back to unlisted clears sold_at & listed_at
+        rev = ext.update_accounts_sale_status_by_ids(db, status="unlisted", account_ids=[1])
         self.assertEqual(rev["updated_count"], 1)
         acc1_after = db.get_account(1)
+        self.assertEqual(acc1_after["sale_status"], "unlisted")
         self.assertFalse(acc1_after["sold"])
         self.assertIsNone(acc1_after["sold_at"])
+
+        # Independent cost update preserves status
+        cost_res = ext.update_accounts_sale_cost_by_ids(db, account_ids=[1], sale_cost=1.8)
+        self.assertEqual(cost_res["updated_count"], 1)
+        self.assertEqual(db.get_account(1)["sale_cost"], 1.8)
+        self.assertEqual(db.get_account(1)["sale_status"], "unlisted")
 
         # Concurrent email-change & archive guards
         guarded = ext.update_accounts_sale_status_by_ids(
@@ -298,7 +319,7 @@ class AccountSaleStatusDbAndWebuiTest(unittest.TestCase):
             ids = db._inspection_selection_ids(conn, archived=archived, mode=mode, selection=sel)
         self.assertEqual(ids, [2])
 
-        # Batch extract link
+        # Batch extract link: under unified status, sold (#3 and legacy #4) both match sold_status='sold'
         req = batch_extract_link_service._validate_request(
             scope="filtered",
             archived="0",
@@ -316,7 +337,7 @@ class AccountSaleStatusDbAndWebuiTest(unittest.TestCase):
                 include_succeeded=True,
             )
             e_ids = [r[0] for r in conn.execute(f"SELECT id FROM accounts WHERE {' AND '.join(w)} ORDER BY id", p).fetchall()]
-        self.assertEqual(e_ids, [3])
+        self.assertEqual(e_ids, [3, 4])
 
         # OTP gateway
         gw_rows = otp_gateway_ext.resolve_scope_accounts(
@@ -338,21 +359,22 @@ class AccountSaleStatusDbAndWebuiTest(unittest.TestCase):
         unauth_a = client.post("/api/accounts/sale-status/apply-by-text", json={"field": "sold", "value": True, "text": "a@b.com"})
         self.assertEqual(unauth_a.status_code, 401)
 
-        # GET / renders Jinja2 index.html + account_sale_status_dialog.html cleanly
+        # GET / renders Jinja2 index.html + unified saleStatusFilterV2 + dialogs cleanly
         page = client.get("/", headers=headers)
         self.assertEqual(page.status_code, 200)
         html = page.get_data(as_text=True)
-        self.assertIn('id="soldStatusFilterV2"', html)
-        self.assertIn('id="listedStatusFilterV2"', html)
+        self.assertIn('id="saleStatusFilterV2"', html)
         self.assertIn('id="pasteMarkSoldDialog"', html)
         self.assertIn('id="pasteMarkListedDialog"', html)
         self.assertIn('id="saleStatusConfirmDialog"', html)
+        self.assertIn('id="wzypAutoListDialog"', html)
 
-        # GET /api/accounts with sold_status & listed_status
-        r = client.get("/api/accounts?paged=1&sold_status=unsold&listed_status=unlisted", headers=headers)
+        # GET /api/accounts with unified sale_status=unlisted
+        r = client.get("/api/accounts?paged=1&sale_status=unlisted", headers=headers)
         self.assertEqual(r.status_code, 200)
         data = r.get_json()
         self.assertEqual([it["id"] for it in data["items"]], [6, 1])
+        self.assertEqual(data["items"][0]["sale_status"], "unlisted")
         self.assertIs(data["items"][0]["sold"], False)
         self.assertIs(data["items"][0]["listed"], False)
 

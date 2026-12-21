@@ -1055,6 +1055,8 @@ def install_db(db_module) -> None:
         otp_gateway_ext.install_db(db)
         from core import account_sale_status_ext
         account_sale_status_ext.install_db(db)
+        from core import wzyp_shop_ext
+        wzyp_shop_ext.install_db(db)
 
         _INSTALLED_DB = True
 
@@ -1152,3 +1154,5 @@ def install_webui(app) -> None:
     otp_gateway_ext.install_webui(app)
     from core import account_sale_status_ext
     account_sale_status_ext.install_webui(app)
+    from core import wzyp_shop_ext
+    wzyp_shop_ext.install_webui(app)

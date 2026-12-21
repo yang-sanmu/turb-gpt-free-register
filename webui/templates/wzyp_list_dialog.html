@@ -1,0 +1,435 @@
+<style>
+  .wz-dialog {
+    width: min(860px, calc(100vw - 36px)); max-width: none; max-height: 90vh; max-height: 90dvh;
+    margin: auto; padding: 0; border: 1px solid var(--line, #d9e2ec); border-radius: 16px;
+    background: var(--surface, #fff); color: var(--text, #172033);
+    box-shadow: 0 24px 80px rgba(15, 23, 42, .22); font: inherit;
+  }
+  .wz-dialog::backdrop { background: rgba(15, 23, 42, .45); backdrop-filter: blur(3px); }
+  .wz-dialog[open] { display: flex; flex-direction: column; }
+  .wz-dialog [hidden] { display: none !important; }
+  .wz-header {
+    display: flex; align-items: flex-start; gap: 12px; padding: 16px 22px;
+    border-bottom: 1px solid var(--line, #d9e2ec); border-top: 4px solid #059669; flex-shrink: 0;
+  }
+  .wz-heading { flex: 1; min-width: 0; }
+  .wz-heading h3 { margin: 0; font-size: 17px; font-weight: 750; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .wz-heading p { margin: 4px 0 0; font-size: 12px; color: var(--muted, #667085); line-height: 1.55; }
+  .wz-body { padding: 16px 22px; overflow: auto; min-height: 0; flex: 1; }
+  .wz-footer {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 12px 22px; border-top: 1px solid var(--line, #d9e2ec);
+    background: var(--soft, #f7f9fc); font-size: 12px; color: var(--muted, #667085);
+    flex-shrink: 0; flex-wrap: wrap;
+  }
+  .wz-grid2 { display: grid; grid-template-columns: 1.4fr 1fr; gap: 12px; margin-bottom: 12px; }
+  .wz-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 600; }
+  .wz-field-row { display: flex; align-items: center; gap: 8px; }
+  .wz-field select, .wz-field input[type="number"] {
+    width: 100%; min-height: 36px; padding: 6px 10px; border: 1px solid var(--line, #d9e2ec);
+    border-radius: 8px; background: #fff; color: var(--text, #172033); font: inherit; font-size: 13px;
+  }
+  .wz-opts {
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 12px;
+    padding: 10px 12px; border: 1px solid var(--line, #d9e2ec); border-radius: 10px; background: var(--soft, #f7f9fc);
+    font-size: 12px;
+  }
+  .wz-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 500; }
+  .wz-check input[type="checkbox"] {
+    width: 15px; height: 15px; min-height: 0; margin: 0; padding: 0; border: none; accent-color: #059669; cursor: pointer;
+  }
+  .wz-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+  .wz-kpi { padding: 9px 11px; border: 1px solid var(--line, #d9e2ec); border-radius: 10px; background: var(--soft, #f7f9fc); }
+  .wz-kpi-label { font-size: 11px; color: var(--muted, #667085); }
+  .wz-kpi-val { font-size: 19px; font-weight: 750; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .wz-kpi--good .wz-kpi-val { color: #059669; }
+  .wz-kpi--info .wz-kpi-val { color: #2563eb; }
+  .wz-kpi--warn .wz-kpi-val { color: #b45309; }
+  .wz-btn--good { background: #059669; border-color: #059669; color: #fff; }
+  .wz-btn--good:hover:not(:disabled) { background: #047857; border-color: #047857; }
+  @media (max-width: 720px) {
+    .wz-grid2 { grid-template-columns: 1fr; }
+    .wz-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+</style>
+
+<!-- 链动小铺自动上架弹窗 -->
+<dialog id="wzypAutoListDialog" class="wz-dialog" aria-labelledby="wzListTitle">
+  <div class="wz-header">
+    <div class="wz-heading">
+      <h3 id="wzListTitle">
+        自动上架到链动小铺
+        <span class="ss-badge" style="background:#d1fae5;color:#065f46;">格式：邮箱---密码---2FA---取码链接</span>
+      </h3>
+      <p>自动校验所选账号凭据并推送至链动小铺库存，记录单号成本并将销售状态流转为「已上架」；缺少密码或 2FA 的账号将强制跳过。</p>
+    </div>
+    <button type="button" class="ss-btn ss-close" id="wzListCloseBtn" aria-label="关闭">×</button>
+  </div>
+  <div class="wz-body">
+    <div id="wzListConfigNotice" class="ss-notice ss-notice--warn" hidden>
+      尚未配置链动小铺连接凭证，请先前往 <button type="button" class="ss-btn ss-btn--sm" id="wzListGoConfigBtn" style="margin:0 4px;">卡网统计 · 连接配置</button> 填写 Merchant-Token 或登录。
+    </div>
+
+    <div class="wz-grid2">
+      <label class="wz-field">
+        目标商品
+        <div class="wz-field-row">
+          <select id="wzListGoodsSelect">
+            <option value="">加载商品列表中…</option>
+          </select>
+          <button type="button" class="ss-btn ss-btn--sm" id="wzListRefreshGoodsBtn" title="从链动小铺拉取最新商品列表">刷新</button>
+        </div>
+      </label>
+      <label class="wz-field">
+        本批单号成本（元，用于自动计算利润）
+        <div class="wz-field-row">
+          <input type="number" id="wzListUnitCost" min="0" max="1000000" step="0.01" placeholder="如 2.50（可留空后续补录）">
+        </div>
+      </label>
+    </div>
+
+    <div class="wz-opts">
+      <label class="wz-check">
+        <input type="checkbox" id="wzListAutoGenOtp" checked>
+        自动为缺失账号一键生成取码链接后再上架
+      </label>
+      <label class="wz-check">
+        <input type="checkbox" id="wzListSaveDefaultCost">
+        将本次成本保存为该商品默认成本
+      </label>
+      <label class="wz-check">
+        <input type="checkbox" id="wzListRemoveRepeat" checked>
+        去重卡密
+      </label>
+      <label class="wz-check">
+        <input type="checkbox" id="wzListPriorityFirst">
+        优先售出
+      </label>
+    </div>
+
+    <div id="wzListBanner" class="ss-notice" hidden></div>
+
+    <div class="wz-kpis">
+      <div class="wz-kpi wz-kpi--good"><div class="wz-kpi-label">预计上架总数</div><div class="wz-kpi-val" id="wzKpiTotal">0</div></div>
+      <div class="wz-kpi"><div class="wz-kpi-label">已有取码链接</div><div class="wz-kpi-val" id="wzKpiReady">0</div></div>
+      <div class="wz-kpi wz-kpi--info"><div class="wz-kpi-label">需补生成取码链接</div><div class="wz-kpi-val" id="wzKpiNeedOtp">0</div></div>
+      <div class="wz-kpi wz-kpi--warn"><div class="wz-kpi-label">强制跳过</div><div class="wz-kpi-val" id="wzKpiSkipped">0</div></div>
+    </div>
+
+    <div class="ss-tabs" id="wzListTabs">
+      <button type="button" class="ss-tab is-active" data-wz-tab="ready" id="wzTabReady">已就绪 (0)</button>
+      <button type="button" class="ss-tab" data-wz-tab="need_otp" id="wzTabNeedOtp">缺取码链接 (0)</button>
+      <button type="button" class="ss-tab" data-wz-tab="skipped" id="wzTabSkipped">已跳过 (0)</button>
+    </div>
+    <div class="ss-list" id="wzListDetail"></div>
+  </div>
+  <div class="wz-footer">
+    <span id="wzListFooterHint">请先确认商品、成本与预览明细</span>
+    <div class="ss-actions">
+      <button type="button" class="ss-btn ss-btn--sm" id="wzListOpenShopTabBtn">切换到卡网统计页</button>
+      <button type="button" class="ss-btn" id="wzListCancelBtn">关闭</button>
+      <button type="button" class="ss-btn wz-btn--good" id="wzListSubmitBtn" disabled>确认上架到链动小铺</button>
+    </div>
+  </div>
+</dialog>
+
+<script>
+(() => {
+  const state = {
+    ids: [],
+    goods: [],
+    preview: null,
+    activeTab: 'ready',
+    submitting: false,
+    configured: false,
+  };
+
+  function _esc(s) {
+    return typeof esc === 'function'
+      ? esc(s)
+      : String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function _setBanner(text, kind = '') {
+    const el = document.getElementById('wzListBanner');
+    if (!el) return;
+    if (!text) { el.hidden = true; el.textContent = ''; el.className = 'ss-notice'; return; }
+    el.hidden = false;
+    el.textContent = text;
+    el.className = kind ? `ss-notice ss-notice--${kind}` : 'ss-notice';
+  }
+
+  function _renderTabs() {
+    const p = state.preview;
+    const list = document.getElementById('wzListDetail');
+    if (!list) return;
+    if (!p) { list.innerHTML = '<div class="ss-list-empty">正在加载预览…</div>'; return; }
+    const rows = [];
+    if (state.activeTab === 'ready') {
+      (p.ready_sample || []).forEach(it => {
+        rows.push(`<div class="ss-list-row"><span class="ss-mono" style="flex:1;min-width:0;">#${_esc(it.id)} ${_esc(it.email)}</span><span class="ss-badge" style="background:#d1fae5;color:#065f46;">凭据完整</span></div>`);
+      });
+    } else if (state.activeTab === 'need_otp') {
+      const autoGen = !!document.getElementById('wzListAutoGenOtp')?.checked;
+      (p.need_otp_sample || []).forEach(it => {
+        const willGen = autoGen && it.can_auto_generate_otp;
+        const badge = willGen
+          ? `<span class="ss-badge ss-badge--listed">将自动生成取码链接</span>`
+          : `<span class="ss-badge ss-badge--sold">${_esc(it.reason || '跳过')}</span>`;
+        rows.push(`<div class="ss-list-row"><span class="ss-mono" style="flex:1;min-width:0;">#${_esc(it.id)} ${_esc(it.email)}</span>${badge}</div>`);
+      });
+    } else if (state.activeTab === 'skipped') {
+      (p.skipped_sample || []).forEach(it => {
+        rows.push(`<div class="ss-list-row"><span class="ss-mono" style="flex:1;min-width:0;">#${_esc(it.id)} ${_esc(it.email || '-')}</span><span class="ss-badge ss-badge--muted">${_esc(it.reason || '已跳过')}</span></div>`);
+      });
+    }
+    list.innerHTML = rows.join('') || '<div class="ss-list-empty">该分类暂无账号</div>';
+  }
+
+  function _updateSummaryUi() {
+    const p = state.preview;
+    const gid = Number(document.getElementById('wzListGoodsSelect')?.value || 0);
+    const autoGen = !!document.getElementById('wzListAutoGenOtp')?.checked;
+    const readyCnt = Number(p?.ready_count || 0);
+    const needCnt = Number(p?.need_otp_count || 0);
+    const genCnt = Number(p?.need_otp_generatable_count || 0);
+    const skipCnt = Number(p?.skipped_count || 0) + (autoGen ? Number(p?.need_otp_blocked_count || 0) : needCnt);
+    const willCnt = readyCnt + (autoGen ? genCnt : 0);
+
+    const setVal = (id, v) => { const n = document.getElementById(id); if (n) n.textContent = String(v); };
+    setVal('wzKpiTotal', willCnt);
+    setVal('wzKpiReady', readyCnt);
+    setVal('wzKpiNeedOtp', needCnt);
+    setVal('wzKpiSkipped', skipCnt);
+    setVal('wzTabReady', `已就绪 (${readyCnt})`);
+    setVal('wzTabNeedOtp', `缺取码链接 (${needCnt})`);
+    setVal('wzTabSkipped', `已跳过 (${Number(p?.skipped_count || 0)})`);
+
+    const costRaw = String(document.getElementById('wzListUnitCost')?.value ?? '').trim();
+    const unitCost = costRaw !== '' ? Number(costRaw) : null;
+    const footer = document.getElementById('wzListFooterHint');
+    if (footer) {
+      if (willCnt > 0 && unitCost !== null && Number.isFinite(unitCost) && unitCost >= 0) {
+        footer.textContent = `预计上架 ${willCnt} 个账号，本批总成本 ¥${(willCnt * unitCost).toFixed(2)}`;
+      } else if (willCnt > 0) {
+        footer.textContent = `预计上架 ${willCnt} 个账号（未填成本时，同步后将回退商品默认成本或待补录）`;
+      } else {
+        footer.textContent = '暂无符合条件的待上架账号';
+      }
+    }
+
+    const submitBtn = document.getElementById('wzListSubmitBtn');
+    if (submitBtn) {
+      submitBtn.disabled = state.submitting || !state.configured || gid <= 0 || willCnt <= 0;
+      submitBtn.textContent = state.submitting
+        ? '上架中…'
+        : (willCnt > 0 ? `确认上架到链动小铺 (${willCnt})` : '确认上架到链动小铺');
+    }
+    _renderTabs();
+  }
+
+  function _populateGoodsSelect(selectedId = 0) {
+    const sel = document.getElementById('wzListGoodsSelect');
+    if (!sel) return;
+    if (!state.goods.length) {
+      sel.innerHTML = '<option value="">暂无商品（请先配置并点击右侧刷新）</option>';
+      return;
+    }
+    sel.innerHTML = '<option value="">请选择目标上架商品…</option>' + state.goods.map(g => {
+      const st = Number(g.remote_status) === 1 ? '上架中' : '已下架';
+      const costTip = g.default_cost !== null && g.default_cost !== undefined ? ` · 默认成本¥${Number(g.default_cost).toFixed(2)}` : '';
+      const label = `${g.name} (#${g.goods_id} · ¥${Number(g.price || 0).toFixed(2)} · 库存${g.stock_count || 0} · ${st}${costTip})`;
+      return `<option value="${_esc(g.goods_id)}" ${Number(g.goods_id) === Number(selectedId) ? 'selected' : ''}>${_esc(label)}</option>`;
+    }).join('');
+    if (selectedId) _applyGoodsDefaultCost(selectedId);
+  }
+
+  function _applyGoodsDefaultCost(gid) {
+    const g = state.goods.find(x => Number(x.goods_id) === Number(gid));
+    const inp = document.getElementById('wzListUnitCost');
+    if (g && inp && g.default_cost !== null && g.default_cost !== undefined) {
+      inp.value = String(g.default_cost);
+    }
+  }
+
+  async function _loadGoods(forceRefresh = false) {
+    const btn = document.getElementById('wzListRefreshGoodsBtn');
+    if (btn) btn.disabled = true;
+    try {
+      const url = forceRefresh ? '/api/wzyp/goods?refresh=1' : '/api/wzyp/goods';
+      const res = await api(url);
+      state.goods = Array.isArray(res.goods) ? res.goods : [];
+      const curSel = Number(document.getElementById('wzListGoodsSelect')?.value || 0);
+      _populateGoodsSelect(curSel || (state.goods.length === 1 ? state.goods[0].goods_id : 0));
+      if (forceRefresh) _setBanner(`已从链动小铺刷新 ${state.goods.length} 个商品。`, 'good');
+    } catch (err) {
+      _setBanner('加载商品失败：' + (err?.message || String(err)), 'err');
+    } finally {
+      if (btn) btn.disabled = false;
+      _updateSummaryUi();
+    }
+  }
+
+  async function _runPreview({ keepBanner = false } = {}) {
+    if (!state.ids.length) return;
+    if (!keepBanner) _setBanner('');
+    try {
+      const res = await api('/api/wzyp/auto-list/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          account_ids: state.ids,
+          goods_id: Number(document.getElementById('wzListGoodsSelect')?.value || 0) || null,
+          auto_generate_otp: !!document.getElementById('wzListAutoGenOtp')?.checked,
+        }),
+      });
+      state.preview = res;
+      if (!keepBanner) {
+        if (res.need_otp_count > 0 && !res.otp_gateway_ready) {
+          _setBanner(`有 ${res.need_otp_count} 个账号缺少取码链接，且当前未配置 OTP 接码网关，这些账号将被跳过。`, 'warn');
+        } else if (res.skipped_count > 0) {
+          _setBanner(`预检完成：有 ${res.skipped_count} 个账号因缺少密码/2FA 或已是已上架/已售将被强制跳过，可在「已跳过」查看明细。`, 'warn');
+        }
+      }
+      const nextTab = res.ready_count > 0 ? 'ready' : (res.need_otp_count > 0 ? 'need_otp' : 'skipped');
+      _setActiveTab(nextTab);
+    } catch (err) {
+      if (!keepBanner) _setBanner('预检失败：' + (err?.message || String(err)), 'err');
+    }
+    _updateSummaryUi();
+  }
+
+  function _setActiveTab(tab) {
+    state.activeTab = tab;
+    document.querySelectorAll?.('#wzListTabs .ss-tab')?.forEach(b => {
+      b.classList.toggle('is-active', b.dataset.wzTab === tab);
+    });
+    _renderTabs();
+  }
+
+  function _setFormDisabled(disabled) {
+    ['wzListGoodsSelect', 'wzListUnitCost', 'wzListAutoGenOtp', 'wzListSaveDefaultCost', 'wzListRemoveRepeat', 'wzListPriorityFirst', 'wzListRefreshGoodsBtn', 'wzListCancelBtn', 'wzListCloseBtn'].forEach(id => {
+      const n = document.getElementById(id);
+      if (n) n.disabled = !!disabled;
+    });
+  }
+
+  async function _submit() {
+    if (state.submitting) return;
+    const gid = Number(document.getElementById('wzListGoodsSelect')?.value || 0);
+    if (gid <= 0) { _setBanner('请先选择目标上架商品', 'err'); return; }
+    const costRaw = String(document.getElementById('wzListUnitCost')?.value ?? '').trim();
+    let unitCost = null;
+    if (costRaw !== '') {
+      const n = Number(costRaw);
+      if (!Number.isFinite(n) || n < 0) { _setBanner('单号成本必须是非负数字', 'err'); return; }
+      unitCost = n;
+    }
+
+    state.submitting = true;
+    _setFormDisabled(true);
+    _updateSummaryUi();
+    _setBanner('正在生成取码链接（如勾选）并推送到链动小铺，请勿关闭弹窗…');
+    try {
+      const res = await api('/api/wzyp/auto-list/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          account_ids: state.ids,
+          goods_id: gid,
+          unit_cost: unitCost,
+          save_as_default_cost: !!document.getElementById('wzListSaveDefaultCost')?.checked,
+          auto_generate_otp: !!document.getElementById('wzListAutoGenOtp')?.checked,
+          remove_repeat: !!document.getElementById('wzListRemoveRepeat')?.checked,
+          first: !!document.getElementById('wzListPriorityFirst')?.checked,
+        }),
+      });
+      if (typeof ACCOUNT_SELECTED !== 'undefined' && ACCOUNT_SELECTED && Array.isArray(res.listed_ids)) {
+        res.listed_ids.forEach(id => ACCOUNT_SELECTED.delete(Number(id)));
+      }
+      const parts = [
+        `✅ 上架完成：共处理 ${res.listed_count || 0} 个账号到「${res.goods_name || ('#' + gid)}」`,
+      ];
+      if (res.otp_generated_count > 0) parts.push(`自动生成取码链接 ${res.otp_generated_count} 个`);
+      if (res.skipped_count > 0) parts.push(`跳过 ${res.skipped_count} 个`);
+      if (res.remote_msg) parts.push(`卡网返回：${res.remote_msg}`);
+      const msg = parts.join('；');
+      _setBanner(msg, res.listed_count > 0 ? 'good' : 'warn');
+      if (typeof showToast === 'function') showToast(msg);
+      if (typeof loadAccounts === 'function') void loadAccounts();
+      state.submitting = false;
+      _setFormDisabled(false);
+      await _runPreview({ keepBanner: true });
+    } catch (err) {
+      state.submitting = false;
+      _setFormDisabled(false);
+      _setBanner('❌ 上架失败：' + (err?.message || String(err)), 'err');
+      _updateSummaryUi();
+    }
+  }
+
+  function _close() {
+    if (state.submitting) return;
+    document.getElementById('wzypAutoListDialog')?.close();
+  }
+
+  window.openWzypAutoListDialog = async function openWzypAutoListDialog() {
+    const ids = typeof ACCOUNT_SELECTED === 'undefined'
+      ? []
+      : Array.from(ACCOUNT_SELECTED).map(Number).filter(n => Number.isInteger(n) && n > 0);
+    if (!ids.length) {
+      if (typeof showToast === 'function') showToast('请先勾选要上架的账号');
+      return;
+    }
+    state.ids = ids;
+    state.preview = null;
+    state.submitting = false;
+    _setFormDisabled(false);
+    const costEl = document.getElementById('wzListUnitCost');
+    if (costEl) costEl.value = '';
+    const saveDefEl = document.getElementById('wzListSaveDefaultCost');
+    if (saveDefEl) saveDefEl.checked = false;
+    _setBanner('');
+
+    const dlg = document.getElementById('wzypAutoListDialog');
+    if (dlg && !dlg.open) dlg.showModal();
+
+    try {
+      const st = await api('/api/wzyp/status');
+      state.configured = !!st?.configured;
+      const cfgNotice = document.getElementById('wzListConfigNotice');
+      if (cfgNotice) cfgNotice.hidden = state.configured;
+    } catch {
+      state.configured = false;
+    }
+    await Promise.all([_loadGoods(false), _runPreview()]);
+  };
+
+  const dlg = document.getElementById('wzypAutoListDialog');
+  if (dlg) {
+    dlg.addEventListener('cancel', e => { if (state.submitting) e.preventDefault(); });
+    dlg.addEventListener('click', e => { if (e.target === dlg) _close(); });
+  }
+  document.getElementById('wzListCloseBtn')?.addEventListener('click', _close);
+  document.getElementById('wzListCancelBtn')?.addEventListener('click', _close);
+  document.getElementById('wzListGoConfigBtn')?.addEventListener('click', () => {
+    _close();
+    if (typeof window.openWzypShopTab === 'function') window.openWzypShopTab('config');
+  });
+  document.getElementById('wzListOpenShopTabBtn')?.addEventListener('click', () => {
+    _close();
+    if (typeof window.openWzypShopTab === 'function') window.openWzypShopTab('stats');
+  });
+  document.getElementById('wzListSubmitBtn')?.addEventListener('click', () => { void _submit(); });
+  document.getElementById('wzListRefreshGoodsBtn')?.addEventListener('click', () => { void _loadGoods(true); });
+  document.getElementById('wzListGoodsSelect')?.addEventListener('change', e => {
+    _applyGoodsDefaultCost(e.target.value);
+    _updateSummaryUi();
+  });
+  document.getElementById('wzListUnitCost')?.addEventListener('input', _updateSummaryUi);
+  document.getElementById('wzListAutoGenOtp')?.addEventListener('change', _updateSummaryUi);
+  document.querySelectorAll?.('#wzListTabs .ss-tab')?.forEach(btn => {
+    btn.addEventListener('click', () => _setActiveTab(btn.dataset.wzTab));
+  });
+})();
+</script>

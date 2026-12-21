@@ -25,8 +25,8 @@
     max-height: clamp(320px, calc(100vh - 300px), 82vh);
     max-height: clamp(320px, calc(100dvh - 300px), 82dvh);
   }
-  /* 紧凑化 15 列总宽（约 1576px）：1920px+ 大屏可一屏看完，窄屏/缩放屏在视口底部直接出现横向滚动条 */
-  .accounts-table-v2 { width: 100%; min-width: 1576px; }
+  /* 合并销售状态单列后总宽更紧凑（14 列约 1536px） */
+  .accounts-table-v2 { width: 100%; min-width: 1536px; }
   .accounts-table-v2 th, .accounts-table-v2 td { padding: 10px 8px; }
   .accounts-table-v2 thead th:first-child,
   .accounts-table-v2 tbody td:first-child { padding-left: 12px; padding-right: 6px; }
@@ -43,8 +43,7 @@
   .accounts-table-v2 .col-note { width: 96px; }
   .accounts-table-v2 .col-small { width: 142px; white-space: normal; overflow: visible; text-overflow: clip; }
   .accounts-table-v2 .col-otp-link { width: 78px; white-space: normal; overflow: visible; text-overflow: clip; }
-  .accounts-table-v2 .col-sold { width: 66px; white-space: normal; overflow: visible; text-overflow: clip; }
-  .accounts-table-v2 .col-listed { width: 78px; white-space: normal; overflow: visible; text-overflow: clip; }
+  .accounts-table-v2 .col-sale-status { width: 112px; white-space: normal; overflow: visible; text-overflow: clip; }
   .accounts-table-v2 .col-status { width: 68px; }
   .accounts-table-v2 .col-time { width: 148px; }
   .accounts-table-v2 td.col-time { font-size: 12px; }
@@ -60,13 +59,21 @@
   .accounts-table-v2 .acc-v2-actions { gap: 4px; }
   .accounts-table-v2 .acc-v2-more-btn { padding: 0 6px; }
   .accounts-table-v2 .pill { padding: 0 8px; }
-  .accounts-table-v2 .ss-cell-pill { cursor: pointer; font: inherit; font-size: 13px; font-weight: 500; }
+  .accounts-table-v2 .ss-cell-wrap { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+  .accounts-table-v2 .ss-cell-pill { cursor: pointer; font: inherit; font-size: 12px; font-weight: 600; }
   .accounts-table-v2 .ss-cell-pill:hover { filter: brightness(0.95); }
+  .accounts-table-v2 .ss-cell-sub { font-size: 11px; color: #64748b; line-height: 1.25; font-variant-numeric: tabular-nums; }
+  .accounts-table-v2 .ss-cell-sub--good { color: #15803d; font-weight: 600; }
+  .accounts-table-v2 .ss-cell-sub--err { color: #be123c; font-weight: 600; }
+  .accounts-table-v2 .ss-cell-sub--warn { color: #b45309; }
   .accounts-table-v2 .pill.ss-pill--sold {
     color: #c2410c; background: #fff7ed; border-color: #fdba74;
   }
   .accounts-table-v2 .pill.ss-pill--listed {
     color: #1d4ed8; background: #eff6ff; border-color: #93c5fd;
+  }
+  .accounts-table-v2 .pill.ss-pill--refunded {
+    color: #be123c; background: #fff1f2; border-color: #fda4af;
   }
   .jobs-toolbar-v2 .jobs-tb-btn.ss-tb-btn--sold {
     color: #c2410c; background: #fff7ed; border-color: #fdba74;
@@ -86,6 +93,21 @@
   .jobs-toolbar-v2 .jobs-tb-btn.ss-tb-btn--listed:disabled {
     color: #9cbfff; background: #f5f9ff; border-color: #d7e5ff;
   }
+  .jobs-toolbar-v2 .jobs-tb-btn.ss-tb-btn--shop {
+    color: #047857; background: #ecfdf5; border-color: #6ee7b7;
+  }
+  .jobs-toolbar-v2 .jobs-tb-btn.ss-tb-btn--shop:hover:not(:disabled) {
+    color: #065f46; background: #d1fae5; border-color: #34d399;
+  }
+  .jobs-toolbar-v2 .jobs-tb-btn.ss-tb-btn--shop:disabled {
+    color: #86c7b2; background: #f4fbf8; border-color: #cdeee0;
+  }
+  .ss-disc-dot {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 17px; height: 17px; padding: 0 5px; margin-left: 4px;
+    border-radius: 999px; background: #dc2626; color: #fff; font-size: 11px; font-weight: 700;
+  }
+  .ss-disc-dot[hidden] { display: none !important; }
 
   .ss-dialog {
     width: min(820px, calc(100vw - 36px)); max-width: none; max-height: 90vh; max-height: 90dvh;
@@ -93,7 +115,7 @@
     background: var(--surface, #fff); color: var(--text, #172033);
     box-shadow: 0 24px 80px rgba(15, 23, 42, .22); font: inherit;
   }
-  .ss-dialog--confirm { width: min(560px, calc(100vw - 32px)); }
+  .ss-dialog--confirm { width: min(580px, calc(100vw - 32px)); }
   .ss-dialog::backdrop { background: rgba(15, 23, 42, .44); backdrop-filter: blur(3px); }
   .ss-dialog[open] { display: flex; flex-direction: column; }
   .ss-dialog [hidden] { display: none !important; }
@@ -103,6 +125,7 @@
   }
   .ss-header--sold { border-top: 4px solid #ea580c; }
   .ss-header--listed { border-top: 4px solid #2563eb; }
+  .ss-header--unlisted { border-top: 4px solid #475569; }
   .ss-heading { flex: 1; min-width: 0; }
   .ss-heading h3 {
     margin: 0; font-size: 17px; font-weight: 750; line-height: 1.4;
@@ -148,6 +171,25 @@
   .ss-notice--warn { border-color: #fed7aa; background: #fff7ed; color: #9a3412; }
   .ss-notice--err { border-color: #fecdd3; background: #fff1f2; color: #9f1239; }
   .ss-notice--good { border-color: #bbf7d0; background: #f0fdf4; color: #166534; }
+  .ss-status-seg {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px;
+  }
+  .ss-seg-btn {
+    padding: 8px 10px; border: 1px solid var(--line, #d9e2ec); border-radius: 9px;
+    background: #fff; color: #334155; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .ss-seg-btn.is-active[data-status="unlisted"] { background: #334155; border-color: #334155; color: #fff; }
+  .ss-seg-btn.is-active[data-status="listed"] { background: #2563eb; border-color: #2563eb; color: #fff; }
+  .ss-seg-btn.is-active[data-status="sold"] { background: #ea580c; border-color: #ea580c; color: #fff; }
+  .ss-cost-row {
+    display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap;
+    padding: 10px 12px; border: 1px solid var(--line, #d9e2ec); border-radius: 10px; background: var(--soft, #f7f9fc);
+    font-size: 12px;
+  }
+  .ss-cost-row input[type="number"] {
+    width: 130px; min-height: 30px; padding: 4px 8px; border: 1px solid var(--line, #d9e2ec);
+    border-radius: 6px; font: inherit; font-size: 13px; background: #fff;
+  }
   .ss-textarea {
     width: 100%; min-height: 168px; max-height: 300px; margin: 0; padding: 10px 12px;
     border: 1px solid var(--line, #d9e2ec); border-radius: 10px;
@@ -202,12 +244,12 @@
   }
 </style>
 
-<!-- 批量 / 单个售出与上架状态变更防误操作确认弹窗 -->
+<!-- 统一销售状态 + 成本修改确认弹窗 -->
 <dialog id="saleStatusConfirmDialog" class="ss-dialog ss-dialog--confirm" aria-labelledby="ssConfirmTitle">
   <div class="ss-header" id="ssConfirmHeader">
     <div class="ss-heading">
       <h3 id="ssConfirmTitle">
-        <span id="ssConfirmTitleText">确认修改状态</span>
+        <span id="ssConfirmTitleText">修改销售状态</span>
         <span class="ss-badge" id="ssConfirmBadge">-</span>
       </h3>
       <p id="ssConfirmSub">-</p>
@@ -215,13 +257,26 @@
     <button type="button" class="ss-btn ss-close" id="ssConfirmCloseBtn" aria-label="关闭">×</button>
   </div>
   <div class="ss-body">
+    <div class="ss-status-seg" id="ssConfirmStatusSeg" role="radiogroup" aria-label="目标销售状态">
+      <button type="button" class="ss-seg-btn" data-status="unlisted">未上架</button>
+      <button type="button" class="ss-seg-btn" data-status="listed">已上架</button>
+      <button type="button" class="ss-seg-btn" data-status="sold">已售</button>
+    </div>
+    <div class="ss-cost-row">
+      <label class="ss-check">
+        <input type="checkbox" id="ssConfirmUpdateCost">
+        同步设置单号成本（元）
+      </label>
+      <input type="number" id="ssConfirmCostInput" min="0" max="1000000" step="0.01" placeholder="如 2.50" disabled>
+      <span style="color:var(--muted,#667085);">留空并勾选可清空成本，修改后联动重算订单利润</span>
+    </div>
     <div id="ssConfirmNotice" class="ss-notice ss-notice--warn"></div>
     <div id="ssConfirmErr" class="ss-notice ss-notice--err" hidden></div>
     <div style="font-size:12px;font-weight:600;margin-bottom:6px;color:var(--text,#172033);" id="ssConfirmListTitle">账号预览</div>
     <div class="ss-list" id="ssConfirmList"></div>
   </div>
   <div class="ss-footer">
-    <span id="ssConfirmFooterHint">请核对后点击确认，防止误操作</span>
+    <span id="ssConfirmFooterHint">销售状态为单一互斥分类：未上架 → 已上架 → 已售</span>
     <div class="ss-actions">
       <button type="button" class="ss-btn" id="ssConfirmCancelBtn">取消</button>
       <button type="button" class="ss-btn" id="ssConfirmSubmitBtn">确认</button>
@@ -265,7 +320,7 @@
     <div id="ssSoldBanner" class="ss-notice" hidden></div>
     <div id="ssSoldPreviewWrap" hidden>
       <div class="ss-kpi-row">
-        <div class="ss-kpi ss-kpi--sold"><div class="ss-kpi-label">将标记为已售</div><div class="ss-kpi-val" id="ssSoldKpiUpdate">0</div></div>
+        <div class="ss-kpi ss-kpi--sold"><div class="ss-kpi-label">将流转为已售</div><div class="ss-kpi-val" id="ssSoldKpiUpdate">0</div></div>
         <div class="ss-kpi"><div class="ss-kpi-label">已是已售（跳过）</div><div class="ss-kpi-val" id="ssSoldKpiAlready">0</div></div>
         <div class="ss-kpi ss-kpi--warn"><div class="ss-kpi-label">未找到</div><div class="ss-kpi-val" id="ssSoldKpiNotFound">0</div></div>
         <div class="ss-kpi ss-kpi--err"><div class="ss-kpi-label">无法识别</div><div class="ss-kpi-val" id="ssSoldKpiInvalid">0</div></div>
@@ -285,7 +340,7 @@
     </div>
   </div>
   <div class="ss-footer">
-    <span id="ssSoldFooterHint">粘贴账号后将自动识别并预览，不影响上架状态</span>
+    <span id="ssSoldFooterHint">粘贴账号后将自动识别并预览，确认后将统一销售状态流转为「已售」</span>
     <div class="ss-actions">
       <button type="button" class="ss-btn" id="ssSoldCancelBtn">关闭</button>
       <button type="button" class="ss-btn ss-btn--sold" id="ssSoldSubmitBtn" disabled>确认标记为已售</button>
@@ -319,6 +374,10 @@
           <input type="checkbox" id="ssListedIncludeArchived" checked>
           同时匹配已归档账号
         </label>
+        <label class="ss-check" style="margin-left:8px;">
+          成本(元)
+          <input type="number" id="ssListedCostInput" min="0" max="1000000" step="0.01" placeholder="可选" style="width:88px;padding:3px 6px;border:1px solid #d9e2ec;border-radius:6px;font-size:12px;">
+        </label>
         <span id="ssListedLocalHint">已输入 0 行</span>
       </div>
       <div class="ss-actions">
@@ -329,7 +388,7 @@
     <div id="ssListedBanner" class="ss-notice" hidden></div>
     <div id="ssListedPreviewWrap" hidden>
       <div class="ss-kpi-row">
-        <div class="ss-kpi ss-kpi--listed"><div class="ss-kpi-label">将标记为已上架</div><div class="ss-kpi-val" id="ssListedKpiUpdate">0</div></div>
+        <div class="ss-kpi ss-kpi--listed"><div class="ss-kpi-label">将流转为已上架</div><div class="ss-kpi-val" id="ssListedKpiUpdate">0</div></div>
         <div class="ss-kpi"><div class="ss-kpi-label">已是已上架（跳过）</div><div class="ss-kpi-val" id="ssListedKpiAlready">0</div></div>
         <div class="ss-kpi ss-kpi--warn"><div class="ss-kpi-label">未找到</div><div class="ss-kpi-val" id="ssListedKpiNotFound">0</div></div>
         <div class="ss-kpi ss-kpi--err"><div class="ss-kpi-label">无法识别</div><div class="ss-kpi-val" id="ssListedKpiInvalid">0</div></div>
@@ -349,7 +408,7 @@
     </div>
   </div>
   <div class="ss-footer">
-    <span id="ssListedFooterHint">粘贴账号后将自动识别并预览，不影响售出状态</span>
+    <span id="ssListedFooterHint">粘贴账号后将自动识别并预览，确认后将统一销售状态流转为「已上架」</span>
     <div class="ss-actions">
       <button type="button" class="ss-btn" id="ssListedCancelBtn">关闭</button>
       <button type="button" class="ss-btn ss-btn--listed" id="ssListedSubmitBtn" disabled>确认标记为已上架</button>
@@ -359,26 +418,24 @@
 
 <script>
 (() => {
-  const FIELD_META = {
-    sold: {
-      name: '售出状态',
-      otherName: '上架状态',
-      trueLabel: '已售',
-      falseLabel: '未售',
-      btnClass: 'ss-btn--sold',
-      badgeClass: 'ss-badge--sold',
-      headerClass: 'ss-header--sold',
-      filterLabel: '售出',
+  const STATUS_META = {
+    unlisted: {
+      label: '未上架',
+      btnClass: 'ss-btn--neutral',
+      badgeClass: 'ss-badge--muted',
+      headerClass: 'ss-header--unlisted',
     },
     listed: {
-      name: '上架状态',
-      otherName: '售出状态',
-      trueLabel: '已上架',
-      falseLabel: '未上架',
+      label: '已上架',
       btnClass: 'ss-btn--listed',
       badgeClass: 'ss-badge--listed',
       headerClass: 'ss-header--listed',
-      filterLabel: '上架',
+    },
+    sold: {
+      label: '已售',
+      btnClass: 'ss-btn--sold',
+      badgeClass: 'ss-badge--sold',
+      headerClass: 'ss-header--sold',
     },
   };
 
@@ -386,6 +443,22 @@
     return typeof esc === 'function'
       ? esc(s)
       : String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function _resolveRowStatus(r) {
+    if (!r || typeof r !== 'object') return 'unlisted';
+    if (r.sold || r.sale_status === 'sold') return 'sold';
+    if (r.listed || r.sale_status === 'listed') return 'listed';
+    return 'unlisted';
+  }
+
+  function _fmtYuan(val, signed = false) {
+    if (val === null || val === undefined || val === '') return '';
+    const num = Number(val);
+    if (!Number.isFinite(num)) return '';
+    const absStr = Math.abs(num).toFixed(2);
+    if (signed) return (num >= 0 ? '+¥' : '-¥') + absStr;
+    return '¥' + num.toFixed(2);
   }
 
   let ssToastTimer = null;
@@ -454,16 +527,10 @@
     return true;
   }
 
-  function _currentSoldFilter() {
-    if (typeof getAccountsSoldFilter === 'function') return getAccountsSoldFilter();
-    const v = String(document.getElementById('soldStatusFilterV2')?.value || '').trim().toLowerCase();
-    return (v === 'sold' || v === 'unsold' || v === 'all') ? v : 'unsold';
-  }
-
-  function _currentListedFilter() {
-    if (typeof getAccountsListedFilter === 'function') return getAccountsListedFilter();
-    const v = String(document.getElementById('listedStatusFilterV2')?.value || '').trim().toLowerCase();
-    return (v === 'listed' || v === 'unlisted' || v === 'all') ? v : 'unlisted';
+  function _currentSaleFilter() {
+    if (typeof getAccountsSaleStatusFilter === 'function') return getAccountsSaleStatusFilter();
+    const v = String(document.getElementById('saleStatusFilterV2')?.value || '').trim().toLowerCase();
+    return ['unlisted', 'listed', 'unsold', 'sold', 'all'].includes(v) ? v : 'unlisted';
   }
 
   function _removeFromSelection(ids) {
@@ -476,14 +543,13 @@
     return Promise.resolve();
   }
 
-  function _formatUpdateSummary(field, value, res) {
-    const meta = FIELD_META[field] || FIELD_META.sold;
-    const label = value ? meta.trueLabel : meta.falseLabel;
+  function _formatUpdateSummary(status, res) {
+    const meta = STATUS_META[status] || STATUS_META.unlisted;
     const updated = Number(res?.updated_count || 0);
     const already = Number(res?.already_target_count || 0);
     const missing = Number(res?.not_found_count || 0);
-    const parts = [`已将 ${updated} 个账号标记为「${label}」`];
-    if (already > 0) parts.push(`${already} 个已是${label}跳过`);
+    const parts = [`已将 ${updated} 个账号销售状态更新为「${meta.label}」`];
+    if (already > 0) parts.push(`${already} 个已是${meta.label}跳过`);
     if (missing > 0) parts.push(`${missing} 个不存在`);
     return parts.join('，');
   }
@@ -501,94 +567,124 @@
     el.className = kind ? `ss-notice ss-notice--${kind}` : 'ss-notice';
   }
 
-  // ---------- 表格单元格与工具栏按钮同步 ----------
-  window.renderSoldCellV2 = function renderSoldCellV2(r) {
+  // ---------- 统一「销售状态」单列渲染 ----------
+  window.renderSaleStatusCellV2 = function renderSaleStatusCellV2(r) {
     const id = Number(r?.id || 0);
     if (!Number.isInteger(id) || id <= 0) return '<span class="acc-v2-muted">-</span>';
-    if (r?.sold) {
-      const tip = r.sold_at ? `已售（${r.sold_at}），点击改为未售` : '已售，点击改为未售';
-      return `<button type="button" class="pill ss-cell-pill ss-pill--sold" title="${_esc(tip)}" onclick="openSingleSaleStatusConfirm(${id}, 'sold', false)">已售</button>`;
+    const st = _resolveRowStatus(r);
+    const tipParts = [];
+    if (st === 'sold') {
+      tipParts.push(r.sale_refunded ? '已售（订单已退款）' : '已售');
+      if (r.sold_at) tipParts.push(`售出时间：${r.sold_at}`);
+    } else if (st === 'listed') {
+      tipParts.push('已上架（在售）');
+      if (r.listed_at) tipParts.push(`上架时间：${r.listed_at}`);
+    } else {
+      tipParts.push('未上架');
     }
-    return `<button type="button" class="pill status-used ss-cell-pill" title="未售，点击标记已售" onclick="openSingleSaleStatusConfirm(${id}, 'sold', true)">未售</button>`;
+    if (r.sale_goods_name) tipParts.push(`商品：${r.sale_goods_name}`);
+    if (r.sale_trade_no) tipParts.push(`订单：${r.sale_trade_no}`);
+    if (r.sale_cost !== null && r.sale_cost !== undefined) tipParts.push(`成本：${_fmtYuan(r.sale_cost)}`);
+    if (r.sale_net_income !== null && r.sale_net_income !== undefined) tipParts.push(`实收：${_fmtYuan(r.sale_net_income)}`);
+    if (r.sale_profit !== null && r.sale_profit !== undefined) tipParts.push(`利润：${_fmtYuan(r.sale_profit, true)}`);
+    tipParts.push('点击修改销售状态或成本');
+
+    let pillCls = 'pill status-used ss-cell-pill';
+    let pillText = '未上架';
+    let nextTarget = 'listed';
+    if (st === 'sold') {
+      pillCls = r.sale_refunded ? 'pill ss-cell-pill ss-pill--refunded' : 'pill ss-cell-pill ss-pill--sold';
+      pillText = r.sale_refunded ? '已售·退' : '已售';
+      nextTarget = 'sold';
+    } else if (st === 'listed') {
+      pillCls = 'pill ss-cell-pill ss-pill--listed';
+      pillText = '已上架';
+      nextTarget = 'sold';
+    }
+
+    let subHtml = '';
+    if (st === 'sold') {
+      if (r.sale_profit !== null && r.sale_profit !== undefined) {
+        const p = Number(r.sale_profit);
+        const cls = p > 0 ? 'ss-cell-sub--good' : (p < 0 ? 'ss-cell-sub--err' : '');
+        subHtml = `<div class="ss-cell-sub ${cls}">利 ${_esc(_fmtYuan(p, true))}</div>`;
+      } else if (r.sale_cost !== null && r.sale_cost !== undefined) {
+        subHtml = `<div class="ss-cell-sub">本 ${_esc(_fmtYuan(r.sale_cost))}</div>`;
+      } else if (r.sale_trade_no) {
+        subHtml = `<div class="ss-cell-sub ss-cell-sub--warn">待填成本</div>`;
+      }
+    } else if (r.sale_cost !== null && r.sale_cost !== undefined) {
+      subHtml = `<div class="ss-cell-sub">本 ${_esc(_fmtYuan(r.sale_cost))}</div>`;
+    }
+
+    return (
+      `<div class="ss-cell-wrap">`
+      + `<button type="button" class="${pillCls}" title="${_esc(tipParts.join('\n'))}" onclick="openSingleSaleStatusConfirm(${id}, '${nextTarget}')">${pillText}</button>`
+      + subHtml
+      + `</div>`
+    );
   };
 
-  window.renderListedCellV2 = function renderListedCellV2(r) {
-    const id = Number(r?.id || 0);
-    if (!Number.isInteger(id) || id <= 0) return '<span class="acc-v2-muted">-</span>';
-    if (r?.listed) {
-      const tip = r.listed_at ? `已上架（${r.listed_at}），点击改为未上架` : '已上架，点击改为未上架';
-      return `<button type="button" class="pill ss-cell-pill ss-pill--listed" title="${_esc(tip)}" onclick="openSingleSaleStatusConfirm(${id}, 'listed', false)">已上架</button>`;
-    }
-    return `<button type="button" class="pill status-used ss-cell-pill" title="未上架，点击标记已上架" onclick="openSingleSaleStatusConfirm(${id}, 'listed', true)">未上架</button>`;
-  };
+  // 向下兼容旧调用名
+  window.renderSoldCellV2 = window.renderSaleStatusCellV2;
+  window.renderListedCellV2 = window.renderSaleStatusCellV2;
 
   window.syncSaleStatusToolbarButtons = function syncSaleStatusToolbarButtons() {
+    const cur = _currentSaleFilter();
     const soldBtn = document.getElementById('btnMarkSelectedSoldV2');
     if (soldBtn) {
-      const viewingSold = _currentSoldFilter() === 'sold';
-      soldBtn.textContent = viewingSold ? '批量取消已售' : '批量已售';
+      const viewingSold = cur === 'sold';
+      soldBtn.textContent = viewingSold ? '批量改未上架' : '批量已售';
       soldBtn.title = viewingSold
-        ? '将选中账号状态改回「未售」（带确认弹窗）'
-        : '将选中账号批量标记为「已售」（带确认弹窗）';
+        ? '将选中账号销售状态改回「未上架」（带确认弹窗）'
+        : '将选中账号批量流转为「已售」（带确认弹窗）';
     }
     const listedBtn = document.getElementById('btnMarkSelectedListedV2');
     if (listedBtn) {
-      const viewingListed = _currentListedFilter() === 'listed';
-      listedBtn.textContent = viewingListed ? '批量取消已上架' : '批量已上架';
+      const viewingListed = cur === 'listed';
+      listedBtn.textContent = viewingListed ? '批量改未上架' : '批量已上架';
       listedBtn.title = viewingListed
-        ? '将选中账号状态改回「未上架」（带确认弹窗）'
-        : '将选中账号批量标记为「已上架」（带确认弹窗）';
+        ? '将选中账号销售状态改回「未上架」（带确认弹窗）'
+        : '将选中账号批量流转为「已上架」（带确认弹窗）';
     }
   };
 
-  // ---------- 确认弹窗（批量选中 / 单行切换） ----------
+  // ---------- 统一确认弹窗（批量选中 / 单行切换 + 可选成本修改） ----------
   const confirmState = {
-    field: 'sold',
-    value: true,
+    status: 'listed',
     ids: [],
     isBulk: true,
     submitting: false,
   };
 
-  function _openConfirmDialog({ field, value, ids, isBulk }) {
-    const meta = FIELD_META[field];
-    if (!meta) return;
-    const cleanIds = Array.from(new Set(ids.map(Number).filter(n => Number.isInteger(n) && n > 0)));
-    if (!cleanIds.length) {
-      _toast('请先选择账号');
-      return;
-    }
-    confirmState.field = field;
-    confirmState.value = !!value;
-    confirmState.ids = cleanIds;
-    confirmState.isBulk = !!isBulk;
-    confirmState.submitting = false;
+  function _renderConfirmDialogBody() {
+    const status = confirmState.status;
+    const meta = STATUS_META[status] || STATUS_META.unlisted;
+    const cleanIds = confirmState.ids;
+    const updateCost = !!document.getElementById('ssConfirmUpdateCost')?.checked;
 
-    const targetLabel = value ? meta.trueLabel : meta.falseLabel;
-    const actionWord = value ? `标记为${meta.trueLabel}` : `改为${meta.falseLabel}`;
     const header = document.getElementById('ssConfirmHeader');
-    if (header) header.className = `ss-header ${value ? meta.headerClass : ''}`;
+    if (header) header.className = `ss-header ${meta.headerClass}`;
     const titleText = document.getElementById('ssConfirmTitleText');
-    if (titleText) titleText.textContent = isBulk ? `确认批量${actionWord}` : `确认${actionWord}`;
+    if (titleText) titleText.textContent = confirmState.isBulk ? `批量修改销售状态` : `修改销售状态与成本`;
     const badge = document.getElementById('ssConfirmBadge');
     if (badge) {
-      badge.textContent = targetLabel;
-      badge.className = `ss-badge ${value ? meta.badgeClass : 'ss-badge--muted'}`;
+      badge.textContent = `目标：${meta.label}`;
+      badge.className = `ss-badge ${meta.badgeClass}`;
     }
     const sub = document.getElementById('ssConfirmSub');
     if (sub) sub.textContent = `本次共涉及 ${cleanIds.length} 个账号`;
 
-    const curFilter = field === 'sold' ? _currentSoldFilter() : _currentListedFilter();
-    const willHide = curFilter !== 'all' && ((value && curFilter !== field) || (!value && curFilter === field));
+    document.querySelectorAll?.('#ssConfirmStatusSeg .ss-seg-btn')?.forEach(btn => {
+      btn.classList.toggle('is-active', btn.dataset.status === status);
+    });
+
+    const curFilter = _currentSaleFilter();
+    const willHide = curFilter !== 'all'
+      && ((curFilter === 'unsold' && status === 'sold') || (curFilter !== 'unsold' && curFilter !== status));
     const filterTip = willHide
-      ? `修改后，这些账号将不再显示在当前「${meta.filterLabel}：${curFilter === field ? meta.trueLabel : meta.falseLabel}」列表中（可随时切换下拉框查看或改回）。`
-      : `修改后可随时点击状态标签或切换下拉框改回。`;
-    _setBanner(
-      document.getElementById('ssConfirmNotice'),
-      `即将把选中的 ${cleanIds.length} 个账号${actionWord}。${filterTip}此操作不会改动${meta.otherName}。`,
-      'warn'
-    );
-    _setBanner(document.getElementById('ssConfirmErr'), '', '');
+      ? `修改后这些账号将不再显示在当前「销售状态」筛选列表中，可随时切换顶部筛选器查看。`
+      : `修改后可随时点击状态标签或切换顶部筛选器查看。`;
 
     const accountMap = new Map(
       (typeof ACCOUNTS !== 'undefined' && Array.isArray(ACCOUNTS) ? ACCOUNTS : [])
@@ -602,13 +698,14 @@
       const acc = accountMap.get(aid);
       if (!acc) continue;
       visibleCount += 1;
-      const curFlag = !!acc[field];
-      const already = curFlag === !!value;
+      const curSt = _resolveRowStatus(acc);
+      const already = curSt === status && !updateCost;
       if (!already) willChangeVisible += 1;
       if (rowsHtml.length >= previewLimit) continue;
+      const curLabel = (STATUS_META[curSt] || STATUS_META.unlisted).label;
       const pillHtml = already
-        ? `<span class="ss-badge ss-badge--muted" style="flex-shrink:0;">已是${_esc(targetLabel)}，跳过</span>`
-        : `<span class="ss-badge ${value ? meta.badgeClass : 'ss-badge--muted'}" style="flex-shrink:0;">${_esc(curFlag ? meta.trueLabel : meta.falseLabel)} → ${_esc(targetLabel)}</span>`;
+        ? `<span class="ss-badge ss-badge--muted" style="flex-shrink:0;">已是${_esc(meta.label)}，跳过</span>`
+        : `<span class="ss-badge ${meta.badgeClass}" style="flex-shrink:0;">${_esc(curLabel)} → ${_esc(meta.label)}${updateCost ? ' + 改成本' : ''}</span>`;
       rowsHtml.push(
         `<div class="ss-list-row">`
         + `<div class="ss-mono" style="min-width:0;flex:1;">#${_esc(aid)} ${_esc(acc.email || '-')}</div>`
@@ -617,7 +714,7 @@
       );
     }
     const otherPageCount = cleanIds.length - visibleCount;
-    const allAlreadyTarget = otherPageCount === 0 && visibleCount > 0 && willChangeVisible === 0;
+    const allAlreadyTarget = !updateCost && otherPageCount === 0 && visibleCount > 0 && willChangeVisible === 0;
     const omittedVisible = Math.max(0, visibleCount - rowsHtml.length);
     const extraParts = [];
     if (omittedVisible > 0) extraParts.push(`当前页另有 ${omittedVisible} 个`);
@@ -630,24 +727,60 @@
     const listTitle = document.getElementById('ssConfirmListTitle');
     if (listTitle) listTitle.textContent = `账号预览（共 ${cleanIds.length} 个）`;
 
-    const submitBtn = document.getElementById('ssConfirmSubmitBtn');
-    const cancelBtn = document.getElementById('ssConfirmCancelBtn');
-    const closeBtn = document.getElementById('ssConfirmCloseBtn');
     if (allAlreadyTarget) {
-      const revertTip = value
-        ? `如需改回，请点击单个状态标签，或将顶部下拉框切到「${meta.filterLabel}：${meta.trueLabel}」后批量取消。`
-        : `无需重复操作。`;
       _setBanner(
         document.getElementById('ssConfirmNotice'),
-        `所选的 ${cleanIds.length} 个账号均已是「${targetLabel}」，无需重复修改。${revertTip}`,
+        `所选账号均已是「${meta.label}」。你可在上方切换其他状态，或勾选「同步设置单号成本」仅修改成本。`,
+        'warn'
+      );
+    } else {
+      _setBanner(
+        document.getElementById('ssConfirmNotice'),
+        `即将把选中的 ${cleanIds.length} 个账号设为「${meta.label}」${updateCost ? '并更新单号成本' : ''}。${filterTip}`,
         'warn'
       );
     }
+
+    const submitBtn = document.getElementById('ssConfirmSubmitBtn');
     if (submitBtn) {
       submitBtn.disabled = allAlreadyTarget;
-      submitBtn.className = `ss-btn ${value ? meta.btnClass : 'ss-btn--neutral'}`;
-      submitBtn.textContent = allAlreadyTarget ? `无需修改（均已是${targetLabel}）` : `确认${actionWord} (${cleanIds.length})`;
+      submitBtn.className = `ss-btn ${meta.btnClass}`;
+      submitBtn.textContent = allAlreadyTarget
+        ? `已是${meta.label}（请切换状态或勾选改成本）`
+        : `确认设为${meta.label} (${cleanIds.length})`;
     }
+  }
+
+  function _openConfirmDialog({ status, ids, isBulk }) {
+    const normStatus = STATUS_META[status] ? status : 'unlisted';
+    const cleanIds = Array.from(new Set(ids.map(Number).filter(n => Number.isInteger(n) && n > 0)));
+    if (!cleanIds.length) {
+      _toast('请先选择账号');
+      return;
+    }
+    confirmState.status = normStatus;
+    confirmState.ids = cleanIds;
+    confirmState.isBulk = !!isBulk;
+    confirmState.submitting = false;
+
+    const costCheck = document.getElementById('ssConfirmUpdateCost');
+    const costInput = document.getElementById('ssConfirmCostInput');
+    if (costCheck) costCheck.checked = false;
+    if (costInput) {
+      costInput.disabled = true;
+      costInput.value = '';
+      if (!isBulk && cleanIds.length === 1 && typeof ACCOUNTS !== 'undefined' && Array.isArray(ACCOUNTS)) {
+        const acc = ACCOUNTS.find(r => Number(r.id) === cleanIds[0]);
+        if (acc && acc.sale_cost !== null && acc.sale_cost !== undefined) {
+          costInput.value = String(acc.sale_cost);
+        }
+      }
+    }
+    _setBanner(document.getElementById('ssConfirmErr'), '', '');
+    _renderConfirmDialogBody();
+
+    const cancelBtn = document.getElementById('ssConfirmCancelBtn');
+    const closeBtn = document.getElementById('ssConfirmCloseBtn');
     if (cancelBtn) cancelBtn.disabled = false;
     if (closeBtn) closeBtn.disabled = false;
 
@@ -662,6 +795,25 @@
 
   async function _submitConfirmDialog() {
     if (confirmState.submitting || !confirmState.ids.length) return;
+    const updateCost = !!document.getElementById('ssConfirmUpdateCost')?.checked;
+    const rawCost = String(document.getElementById('ssConfirmCostInput')?.value ?? '').trim();
+    const payload = {
+      status: confirmState.status,
+      account_ids: confirmState.ids,
+    };
+    if (updateCost) {
+      if (rawCost === '') {
+        payload.sale_cost = null;
+      } else {
+        const num = Number(rawCost);
+        if (!Number.isFinite(num) || num < 0) {
+          _setBanner(document.getElementById('ssConfirmErr'), '单号成本必须是非负数字', 'err');
+          return;
+        }
+        payload.sale_cost = num;
+      }
+    }
+
     confirmState.submitting = true;
     const submitBtn = document.getElementById('ssConfirmSubmitBtn');
     const cancelBtn = document.getElementById('ssConfirmCancelBtn');
@@ -675,11 +827,7 @@
       const res = await api('/api/accounts/sale-status/bulk', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          field: confirmState.field,
-          value: confirmState.value,
-          account_ids: confirmState.ids,
-        }),
+        body: JSON.stringify(payload),
       });
       _removeFromSelection([
         ...(res.updated_ids || []),
@@ -688,7 +836,7 @@
       ]);
       confirmState.submitting = false;
       document.getElementById('saleStatusConfirmDialog')?.close();
-      _toast(_formatUpdateSummary(confirmState.field, confirmState.value, res));
+      _toast(_formatUpdateSummary(confirmState.status, res));
       await _reloadAccountsList();
     } catch (err) {
       confirmState.submitting = false;
@@ -699,7 +847,7 @@
     }
   }
 
-  window.openBulkSaleStatusConfirm = function openBulkSaleStatusConfirm(field) {
+  window.openBulkSaleStatusConfirm = function openBulkSaleStatusConfirm(targetOrField) {
     const ids = typeof ACCOUNT_SELECTED === 'undefined'
       ? []
       : Array.from(ACCOUNT_SELECTED).map(Number).filter(n => Number.isInteger(n) && n > 0);
@@ -707,18 +855,30 @@
       _toast('请先选择账号');
       return;
     }
-    const curFilter = field === 'sold' ? _currentSoldFilter() : _currentListedFilter();
-    const targetVal = curFilter === field ? false : true;
-    _openConfirmDialog({ field, value: targetVal, ids, isBulk: true });
+    const cur = _currentSaleFilter();
+    let targetStatus = 'listed';
+    if (targetOrField === 'sold') {
+      targetStatus = cur === 'sold' ? 'unlisted' : 'sold';
+    } else if (targetOrField === 'listed') {
+      targetStatus = cur === 'listed' ? 'unlisted' : 'listed';
+    } else if (STATUS_META[targetOrField]) {
+      targetStatus = targetOrField;
+    }
+    _openConfirmDialog({ status: targetStatus, ids, isBulk: true });
   };
 
-  window.openSingleSaleStatusConfirm = function openSingleSaleStatusConfirm(accId, field, targetVal) {
-    _openConfirmDialog({ field, value: !!targetVal, ids: [Number(accId)], isBulk: false });
+  window.openSingleSaleStatusConfirm = function openSingleSaleStatusConfirm(accId, targetStatus, legacyVal) {
+    let status = targetStatus;
+    if (typeof legacyVal === 'boolean') {
+      if (targetStatus === 'sold') status = legacyVal ? 'sold' : 'unlisted';
+      else if (targetStatus === 'listed') status = legacyVal ? 'listed' : 'unlisted';
+    }
+    _openConfirmDialog({ status: STATUS_META[status] ? status : 'unlisted', ids: [Number(accId)], isBulk: false });
   };
 
-  // ---------- 两个独立的多行粘贴标记弹窗 ----------
-  function createPasteStatusController({ field, prefix, dialogId }) {
-    const meta = FIELD_META[field];
+  // ---------- 两个独立的多行粘贴标记弹窗（流转为统一互斥状态） ----------
+  function createPasteStatusController({ targetStatus, prefix, dialogId }) {
+    const meta = STATUS_META[targetStatus];
     const el = suffix => document.getElementById(prefix + suffix);
     const state = {
       seq: 0,
@@ -746,11 +906,11 @@
       }
       const n = state.previewReady ? state.willUpdateIds.length : 0;
       btn.disabled = n <= 0;
-      btn.textContent = n > 0 ? `确认标记为${meta.trueLabel} (${n})` : `确认标记为${meta.trueLabel}`;
+      btn.textContent = n > 0 ? `确认标记为${meta.label} (${n})` : `确认标记为${meta.label}`;
     }
 
     function _setControlsDisabled(disabled) {
-      ['Textarea', 'IncludeArchived', 'ClearBtn', 'PreviewBtn', 'CancelBtn', 'CloseBtn'].forEach(s => {
+      ['Textarea', 'IncludeArchived', 'CostInput', 'ClearBtn', 'PreviewBtn', 'CancelBtn', 'CloseBtn'].forEach(s => {
         const node = el(s);
         if (node) node.disabled = !!disabled;
       });
@@ -785,7 +945,8 @@
       if (state.activeTab === 'will_update') {
         (p.will_update_sample || []).forEach(it => {
           const arch = it.archived ? '<span class="ss-badge ss-badge--muted">已归档</span>' : '';
-          rows.push(`<div class="ss-list-row"><span class="ss-mono" style="min-width:0;flex:1;">#${_esc(it.id)} ${_esc(it.email)}</span><span class="ss-actions" style="flex-shrink:0;">${arch}<span class="ss-badge ${meta.badgeClass}">→ ${_esc(meta.trueLabel)}</span></span></div>`);
+          const curLbl = (STATUS_META[it.current_status] || STATUS_META.unlisted).label;
+          rows.push(`<div class="ss-list-row"><span class="ss-mono" style="min-width:0;flex:1;">#${_esc(it.id)} ${_esc(it.email)}</span><span class="ss-actions" style="flex-shrink:0;">${arch}<span class="ss-badge ${meta.badgeClass}">${_esc(curLbl)} → ${_esc(meta.label)}</span></span></div>`);
         });
         if (p.will_update_truncated) truncatedMsg = `仅展示前 ${(p.will_update_sample || []).length} 条，共 ${p.will_update_count} 条`;
       } else if (state.activeTab === 'not_found') {
@@ -804,7 +965,7 @@
       } else if (state.activeTab === 'already') {
         (p.already_target_sample || []).forEach(it => {
           const arch = it.archived ? '<span class="ss-badge ss-badge--muted">已归档</span>' : '';
-          rows.push(`<div class="ss-list-row"><span class="ss-mono" style="min-width:0;flex:1;">#${_esc(it.id)} ${_esc(it.email)}</span><span class="ss-actions" style="flex-shrink:0;">${arch}<span class="ss-badge ss-badge--muted">已是${_esc(meta.trueLabel)}</span></span></div>`);
+          rows.push(`<div class="ss-list-row"><span class="ss-mono" style="min-width:0;flex:1;">#${_esc(it.id)} ${_esc(it.email)}</span><span class="ss-actions" style="flex-shrink:0;">${arch}<span class="ss-badge ss-badge--muted">已是${_esc(meta.label)}</span></span></div>`);
         });
         if (p.already_target_truncated) truncatedMsg = `仅展示前 ${(p.already_target_sample || []).length} 条，共 ${p.already_target_count} 条`;
       } else if (state.activeTab === 'archived_excluded') {
@@ -829,7 +990,7 @@
       const copyBtn = el('CopyNotFoundBtn');
       if (copyBtn) copyBtn.hidden = true;
       const hint = el('FooterHint');
-      if (hint) hint.textContent = `粘贴账号后将自动识别并预览，不影响${meta.otherName}`;
+      if (hint) hint.textContent = `粘贴账号后将自动识别并预览，确认后将统一销售状态流转为「${meta.label}」`;
       _updateSubmitBtn();
     }
 
@@ -858,8 +1019,7 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            field,
-            value: true,
+            status: targetStatus,
             text,
             include_archived: !!el('IncludeArchived')?.checked,
           }),
@@ -890,7 +1050,7 @@
         if (el('TabUpdate')) el('TabUpdate').textContent = `待更新 (${updateCount})`;
         if (el('TabNotFound')) el('TabNotFound').textContent = `未找到 (${notFoundCount})`;
         if (el('TabInvalid')) el('TabInvalid').textContent = `无法识别 (${invalidCount})`;
-        if (el('TabAlready')) el('TabAlready').textContent = `已是${meta.trueLabel} (${alreadyCount})`;
+        if (el('TabAlready')) el('TabAlready').textContent = `已是${meta.label} (${alreadyCount})`;
         const archTab = el('TabArchived');
         if (archTab) {
           archTab.hidden = archExcluded <= 0;
@@ -898,10 +1058,8 @@
         }
         const copyBtn = el('CopyNotFoundBtn');
         if (copyBtn) copyBtn.hidden = notFoundCount <= 0;
-
         if (el('PreviewWrap')) el('PreviewWrap').hidden = false;
 
-        // 默认优先切到有内容的标签
         const defaultTab = updateCount > 0 ? 'will_update'
           : notFoundCount > 0 ? 'not_found'
           : invalidCount > 0 ? 'invalid'
@@ -914,14 +1072,14 @@
         }
         if (!keepBanner) {
           if (updateCount > 0) {
-            const notes = [`预览完成：点击下方「确认标记为${meta.trueLabel} (${updateCount})」后将立即更新这 ${updateCount} 个账号（不影响${meta.otherName}）。`];
+            const notes = [`预览完成：点击下方「确认标记为${meta.label} (${updateCount})」后将立即把这 ${updateCount} 个账号流转为「${meta.label}」。`];
             if (archMatched > 0) notes.push(`其中含 ${archMatched} 个已归档账号。`);
-            if (notFoundCount > 0 || invalidCount > 0) notes.push(`另有 ${notFoundCount} 个未找到、${invalidCount} 行无法识别（不会影响其余账号更新）。`);
+            if (notFoundCount > 0 || invalidCount > 0) notes.push(`另有 ${notFoundCount} 个未找到、${invalidCount} 行无法识别（不影响其余更新）。`);
             if (archExcluded > 0) notes.push(`另有 ${archExcluded} 个位于已归档中，如需一并更新请勾选上方「同时匹配已归档账号」。`);
             _setBanner(el('Banner'), notes.join(' '), 'warn');
           } else {
             const notes = [`没有需要更新的账号。`];
-            if (alreadyCount > 0) notes.push(`${alreadyCount} 个已是${meta.trueLabel}。`);
+            if (alreadyCount > 0) notes.push(`${alreadyCount} 个已是${meta.label}。`);
             if (archExcluded > 0) notes.push(`${archExcluded} 个位于已归档中（勾选上方选项可匹配）。`);
             if (notFoundCount > 0) notes.push(`${notFoundCount} 个在库中未找到。`);
             if (invalidCount > 0) notes.push(`${invalidCount} 行无法识别为邮箱。`);
@@ -975,6 +1133,22 @@
       const targetExpectedEmails = { ...state.expectedEmails };
       const targetIncludeArchived = !!el('IncludeArchived')?.checked;
       const snapshot = state.lastPreview || {};
+      const bodyPayload = {
+        status: targetStatus,
+        account_ids: targetIds,
+        expected_emails: targetExpectedEmails,
+        exclude_archived: !targetIncludeArchived,
+      };
+      const rawCost = String(el('CostInput')?.value ?? '').trim();
+      if (rawCost !== '') {
+        const num = Number(rawCost);
+        if (!Number.isFinite(num) || num < 0) {
+          _setBanner(el('Banner'), '成本必须是非负数字', 'err');
+          return;
+        }
+        bodyPayload.sale_cost = num;
+      }
+
       const submitSeq = ++state.seq;
       clearTimeout(state.debounceTimer);
       state.submitting = true;
@@ -984,15 +1158,8 @@
         const res = await api('/api/accounts/sale-status/bulk', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            field,
-            value: true,
-            account_ids: targetIds,
-            expected_emails: targetExpectedEmails,
-            exclude_archived: !targetIncludeArchived,
-          }),
+          body: JSON.stringify(bodyPayload),
         });
-        // 立即失效本次已提交的预览，避免并发或重载窗口内重复提交同一批 ID
         state.previewReady = false;
         state.willUpdateIds = [];
         state.expectedEmails = {};
@@ -1010,9 +1177,9 @@
         const invalid = Number(snapshot.invalid_count || 0);
         const hasWarn = updated === 0 || deletedMidflight > 0 || emailChanged > 0 || archSkipped > 0;
         const summaryParts = updated > 0
-          ? [`已成功将 ${updated} 个账号标记为「${meta.trueLabel}」`]
+          ? [`已成功将 ${updated} 个账号流转为「${meta.label}」`]
           : [`本次未更新任何账号`];
-        if (already > 0) summaryParts.push(`已是${meta.trueLabel}跳过 ${already} 个`);
+        if (already > 0) summaryParts.push(`已是${meta.label}跳过 ${already} 个`);
         if (emailChanged > 0) summaryParts.push(`期间换绑邮箱跳过 ${emailChanged} 个`);
         if (archSkipped > 0) summaryParts.push(`期间被归档跳过 ${archSkipped} 个`);
         if (notFound > 0) summaryParts.push(`未找到 ${notFound} 个`);
@@ -1044,6 +1211,8 @@
       _setControlsDisabled(false);
       const ta = el('Textarea');
       if (ta) ta.value = '';
+      const costEl = el('CostInput');
+      if (costEl) costEl.value = '';
       const inc = el('IncludeArchived');
       if (inc) inc.checked = true;
       const localHint = el('LocalHint');
@@ -1073,7 +1242,6 @@
       if (ta && typeof ta.focus === 'function') ta.focus();
     }
 
-    // 绑定事件
     const dlg = document.getElementById(dialogId);
     if (dlg) {
       dlg.addEventListener('cancel', e => {
@@ -1128,27 +1296,85 @@
   document.getElementById('ssConfirmCloseBtn')?.addEventListener('click', _closeConfirmDialog);
   document.getElementById('ssConfirmCancelBtn')?.addEventListener('click', _closeConfirmDialog);
   document.getElementById('ssConfirmSubmitBtn')?.addEventListener('click', () => { void _submitConfirmDialog(); });
+  document.querySelectorAll?.('#ssConfirmStatusSeg .ss-seg-btn')?.forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (confirmState.submitting) return;
+      const st = btn.dataset.status;
+      if (STATUS_META[st]) {
+        confirmState.status = st;
+        _renderConfirmDialogBody();
+      }
+    });
+  });
+  document.getElementById('ssConfirmUpdateCost')?.addEventListener('change', e => {
+    const inp = document.getElementById('ssConfirmCostInput');
+    if (inp) inp.disabled = !e.target.checked;
+    _renderConfirmDialogBody();
+  });
 
   const soldController = createPasteStatusController({
-    field: 'sold',
+    targetStatus: 'sold',
     prefix: 'ssSold',
     dialogId: 'pasteMarkSoldDialog',
   });
   const listedController = createPasteStatusController({
-    field: 'listed',
+    targetStatus: 'listed',
     prefix: 'ssListed',
     dialogId: 'pasteMarkListedDialog',
   });
 
   window.openPasteMarkSoldDialog = () => soldController.open();
   window.openPasteMarkListedDialog = () => listedController.open();
+
+  // 快捷一键同步卡网（从账号页工具栏触发）
+  window.triggerWzypQuickSync = async function triggerWzypQuickSync() {
+    const btn = document.getElementById('btnWzypQuickSyncV2');
+    const oldText = btn?.textContent || '同步卡网';
+    if (btn) { btn.disabled = true; btn.textContent = '同步中…'; }
+    try {
+      const res = await api('/api/wzyp/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sync_stock: true }),
+      });
+      const parts = [
+        `同步完成：新订单 ${res.new_orders || 0}`,
+        `标记已售 ${res.accounts_marked_sold || 0}`,
+        `核对库存 ${res.stock_checked || 0}`,
+      ];
+      if (Number(res.discrepancies_added || 0) > 0) parts.push(`新增待确认差异 ${res.discrepancies_added} 条`);
+      _toast(parts.join('，'));
+      await _reloadAccountsList();
+      void _refreshWzypBadge();
+    } catch (err) {
+      _toast('同步失败：' + (err?.message || String(err)));
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = oldText; }
+    }
+  };
+
+  async function _refreshWzypBadge() {
+    if (typeof api !== 'function') return;
+    try {
+      const st = await api('/api/wzyp/status');
+      const count = Number(st?.pending_discrepancies || 0);
+      ['wzypDiscBadgeV2', 'wzypSidebarDiscBadge'].forEach(id => {
+        const badge = document.getElementById(id);
+        if (badge) {
+          badge.hidden = count <= 0;
+          badge.textContent = String(count);
+        }
+      });
+    } catch {
+      // 静默忽略未登录或未初始化状态
+    }
+  }
+
   if (typeof window.addEventListener === 'function') {
     window.addEventListener('pageshow', e => {
       if (!e?.persisted) return;
-      const soldEl = document.getElementById('soldStatusFilterV2');
-      if (soldEl && !String(soldEl.value || '').trim()) soldEl.value = 'unsold';
-      const listedEl = document.getElementById('listedStatusFilterV2');
-      if (listedEl && !String(listedEl.value || '').trim()) listedEl.value = 'unlisted';
+      const saleEl = document.getElementById('saleStatusFilterV2');
+      if (saleEl && !String(saleEl.value || '').trim()) saleEl.value = 'unlisted';
       window.syncSaleStatusToolbarButtons();
     });
   }
@@ -1209,5 +1435,8 @@
 
   window.syncSaleStatusToolbarButtons();
   _initAccountsTopScrollbar();
+  if (typeof document !== 'undefined' && document.getElementById('wzypDiscBadgeV2')) {
+    void _refreshWzypBadge();
+  }
 })();
 </script>

@@ -17,7 +17,7 @@ assert.match(indexHtml, /data-account-copy-secret="login_credentials_with_otp"/)
 assert.match(indexHtml, /<col class="col-otp-link">/);
 assert.match(indexHtml, /<th class="col-otp-link">取码链接<\/th>/);
 assert.match(indexHtml, /<td class="col-otp-link">\$\{typeof renderOtpLinkCellV2 === 'function'/);
-assert.match(indexHtml, /colspan="15"/);
+assert.match(indexHtml, /colspan="14"/);
 assert.match(indexHtml, /'btnCopySelectedLoginCredentialsWithOtpV2'/);
 assert.match(dialogHtml, /\.og-dialog \[hidden\]\s*\{\s*display:\s*none !important;\s*\}/);
 assert.match(pageHtml, /\[hidden\]\s*\{\s*display:\s*none !important;\s*\}/);

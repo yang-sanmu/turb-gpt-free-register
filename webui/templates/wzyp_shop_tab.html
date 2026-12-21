@@ -1,0 +1,1307 @@
+<!-- 链动小铺对接、增量同步与销售利润统计（主控制台一级标签页，独立模板遵循 AGENTS.md） -->
+<style>
+  #tab-wzyp {
+    --wz-line: #ebeef5;
+    --wz-line-strong: #d9e2ec;
+    --wz-text: #172033;
+    --wz-muted: #64748b;
+    --wz-blue: #377DFF;
+    --wz-good: #059669;
+    --wz-warn: #ea580c;
+    --wz-danger: #dc2626;
+    --wz-soft: #f8fafc;
+    min-width: 0;
+    color: var(--wz-text);
+  }
+  #tab-wzyp [hidden] { display: none !important; }
+  #tab-wzyp .wz-topbar {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; flex-wrap: wrap;
+  }
+  #tab-wzyp .wz-title-wrap {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  }
+  #tab-wzyp .wz-title-wrap .register-title { margin: 0; }
+  #tab-wzyp .wz-pill {
+    display: inline-flex; align-items: center; justify-content: center;
+    padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    background: #eef2ff; color: #3730a3; white-space: nowrap;
+  }
+  #tab-wzyp .wz-pill--good { background: #dcfce7; color: #166534; }
+  #tab-wzyp .wz-pill--warn { background: #fef3c7; color: #92400e; }
+  #tab-wzyp .wz-pill--err { background: #ffe4e6; color: #9f1239; }
+  #tab-wzyp .wz-pill--muted { background: #f1f5f9; color: #475569; }
+
+  #tab-wzyp .wz-actions {
+    display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
+  }
+  #tab-wzyp .wz-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    min-height: 34px; padding: 0 14px; border: 1px solid var(--wz-line-strong); border-radius: 8px;
+    background: #fff; color: var(--wz-text); font: inherit; font-size: 13px; font-weight: 600;
+    cursor: pointer; text-decoration: none; white-space: nowrap; line-height: 1;
+  }
+  #tab-wzyp .wz-btn:hover:not(:disabled) { background: var(--wz-soft); border-color: #aebed0; }
+  #tab-wzyp .wz-btn:disabled { opacity: .55; cursor: not-allowed; }
+  #tab-wzyp .wz-btn--primary { background: var(--wz-blue); border-color: var(--wz-blue); color: #fff; }
+  #tab-wzyp .wz-btn--primary:hover:not(:disabled) { background: #2563eb; border-color: #2563eb; }
+  #tab-wzyp .wz-btn--good { background: var(--wz-good); border-color: var(--wz-good); color: #fff; }
+  #tab-wzyp .wz-btn--good:hover:not(:disabled) { background: #047857; border-color: #047857; }
+  #tab-wzyp .wz-btn--warn { background: var(--wz-warn); border-color: var(--wz-warn); color: #fff; }
+  #tab-wzyp .wz-btn--warn:hover:not(:disabled) { background: #c2410c; border-color: #c2410c; }
+  #tab-wzyp .wz-btn--danger { background: var(--wz-danger); border-color: var(--wz-danger); color: #fff; }
+  #tab-wzyp .wz-btn--danger:hover:not(:disabled) { background: #b91c1c; border-color: #b91c1c; }
+  #tab-wzyp .wz-btn--sm { min-height: 28px; padding: 0 10px; font-size: 12px; border-radius: 6px; }
+
+  #tab-wzyp .wz-subtabs {
+    display: flex; gap: 6px; border-bottom: 1px solid var(--wz-line); padding-bottom: 10px; flex-wrap: wrap;
+  }
+  #tab-wzyp .wz-subtab-btn {
+    padding: 8px 15px; border: 1px solid transparent; border-radius: 8px; background: transparent;
+    color: var(--wz-muted); font: inherit; font-size: 13px; font-weight: 650; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  #tab-wzyp .wz-subtab-btn:hover { background: #eef2ff; color: var(--wz-text); }
+  #tab-wzyp .wz-subtab-btn.is-active { background: #1e293b; color: #fff; }
+  #tab-wzyp .wz-subtab-badge {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
+    background: #dc2626; color: #fff; font-size: 11px; font-weight: 700;
+  }
+
+  #tab-wzyp .wz-notice {
+    padding: 10px 14px; border-radius: 8px; font-size: 12px; line-height: 1.55;
+    border: 1px solid #dbeafe; background: #f4f8ff; color: #1e3a8a;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  }
+  #tab-wzyp .wz-notice--good { border-color: #bbf7d0; background: #f0fdf4; color: #166534; }
+  #tab-wzyp .wz-notice--warn { border-color: #fed7aa; background: #fff7ed; color: #9a3412; }
+  #tab-wzyp .wz-notice--err { border-color: #fecdd3; background: #fff1f2; color: #9f1239; }
+
+  #tab-wzyp .wz-panel { display: grid; gap: 14px; min-width: 0; }
+  #tab-wzyp .wz-card {
+    background: #fff; border: 1px solid var(--wz-line); border-radius: 10px;
+    padding: 16px 18px; min-width: 0; overflow: hidden;
+  }
+  #tab-wzyp .wz-card-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    flex-wrap: wrap; margin-bottom: 12px;
+  }
+  #tab-wzyp .wz-card h2 { margin: 0 0 4px; font-size: 15px; font-weight: 700; color: #303133; }
+  #tab-wzyp .wz-sub { margin: 0 0 12px; font-size: 12px; color: var(--wz-muted); line-height: 1.55; }
+  #tab-wzyp .wz-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
+  #tab-wzyp .wz-row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  #tab-wzyp .wz-field {
+    display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px;
+    font-size: 12px; font-weight: 600; color: #303133;
+  }
+  #tab-wzyp .wz-hint { font-weight: 400; color: var(--wz-muted); font-size: 12px; line-height: 1.45; }
+
+  /* 显式覆写 index.html 全局 input/select/checkbox 规则，避免污染或拉伸 */
+  #tab-wzyp input[type="text"],
+  #tab-wzyp input[type="password"],
+  #tab-wzyp input[type="number"],
+  #tab-wzyp input[type="date"],
+  #tab-wzyp select {
+    width: 100%; min-height: 34px; height: 34px; margin-top: 0; padding: 5px 10px;
+    border: 1px solid var(--wz-line-strong); border-radius: 6px;
+    background: #fff; color: var(--wz-text); font: inherit; font-size: 13px;
+    box-sizing: border-box;
+  }
+  #tab-wzyp input[type="checkbox"] {
+    width: 16px; height: 16px; min-width: 16px; min-height: 16px;
+    margin: 0; padding: 0; border: none; accent-color: var(--wz-blue);
+    cursor: pointer; flex-shrink: 0;
+  }
+  #tab-wzyp .wz-check {
+    display: inline-flex; align-items: center; gap: 8px;
+    font-size: 13px; font-weight: 500; margin-bottom: 10px; cursor: pointer;
+  }
+
+  #tab-wzyp .wz-filter-bar {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  #tab-wzyp .wz-filter-bar input[type="date"],
+  #tab-wzyp .wz-filter-bar select {
+    width: auto; min-height: 32px; height: 32px; padding: 3px 10px;
+  }
+  #tab-wzyp .wz-preset-btn.is-active {
+    background: var(--wz-blue); border-color: var(--wz-blue); color: #fff;
+  }
+
+  #tab-wzyp .wz-kpi-grid {
+    display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px;
+  }
+  #tab-wzyp .wz-kpi-card {
+    padding: 12px 14px; border: 1px solid var(--wz-line); border-radius: 10px;
+    background: #fff; min-width: 0;
+  }
+  #tab-wzyp .wz-kpi-card .k { font-size: 12px; color: var(--wz-muted); }
+  #tab-wzyp .wz-kpi-card .v {
+    font-size: 20px; font-weight: 800; margin-top: 4px;
+    font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  #tab-wzyp .wz-kpi-card .s { font-size: 11px; color: var(--wz-muted); margin-top: 4px; line-height: 1.35; }
+  #tab-wzyp .wz-kpi-card--profit { border-color: #86efac; background: linear-gradient(180deg, #f0fdf4, #ffffff); }
+  #tab-wzyp .wz-kpi-card--profit .v { color: #15803d; }
+  #tab-wzyp .wz-kpi-card--loss { border-color: #fda4af; background: linear-gradient(180deg, #fff1f2, #ffffff); }
+  #tab-wzyp .wz-kpi-card--loss .v { color: #be123c; }
+  #tab-wzyp .wz-kpi-card--income .v { color: #1d4ed8; }
+  #tab-wzyp .wz-kpi-card--cost .v { color: #b45309; }
+
+  #tab-wzyp .wz-inv-strip {
+    display: flex; align-items: center; gap: 18px; flex-wrap: wrap; padding: 10px 14px;
+    border: 1px solid var(--wz-line); border-radius: 8px; background: #fff;
+    font-size: 12px; color: var(--wz-muted);
+  }
+  #tab-wzyp .wz-inv-strip strong { color: var(--wz-text); font-size: 13px; }
+
+  #tab-wzyp .wz-chart-wrap { width: 100%; overflow-x: auto; padding: 8px 4px 4px; }
+  #tab-wzyp .wz-chart-bars {
+    display: flex; align-items: flex-end; gap: 10px; min-height: 170px; padding-top: 16px;
+    border-bottom: 1px solid #e2e8f0;
+  }
+  #tab-wzyp .wz-chart-col {
+    flex: 1; min-width: 56px; max-width: 96px; display: flex; flex-direction: column; align-items: center; gap: 6px;
+  }
+  #tab-wzyp .wz-chart-pair {
+    display: flex; align-items: flex-end; gap: 3px; height: 130px; width: 100%; justify-content: center;
+  }
+  #tab-wzyp .wz-bar { width: 14px; border-radius: 4px 4px 0 0; min-height: 2px; transition: height .2s; }
+  #tab-wzyp .wz-bar--income { background: #3b82f6; }
+  #tab-wzyp .wz-bar--cost { background: #f59e0b; }
+  #tab-wzyp .wz-bar--profit { background: #10b981; }
+  #tab-wzyp .wz-bar--loss { background: #ef4444; }
+  #tab-wzyp .wz-chart-lbl { font-size: 11px; color: var(--wz-muted); white-space: nowrap; }
+  #tab-wzyp .wz-chart-val { font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  #tab-wzyp .wz-legend { display: flex; gap: 14px; font-size: 12px; color: var(--wz-muted); margin-bottom: 6px; flex-wrap: wrap; }
+  #tab-wzyp .wz-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
+
+  #tab-wzyp .wz-tbl-wrap { width: 100%; overflow-x: auto; }
+  #tab-wzyp .wz-table {
+    width: 100%; border-collapse: collapse; table-layout: auto; font-size: 13px;
+  }
+  #tab-wzyp .wz-table th,
+  #tab-wzyp .wz-table td {
+    padding: 9px 10px; border-bottom: 1px solid #eef2f6; text-align: left; vertical-align: middle;
+    overflow: visible; text-overflow: clip; white-space: nowrap; position: static;
+  }
+  #tab-wzyp .wz-table th {
+    background: #f5f7fa; font-size: 12px; color: #808093; font-weight: 600;
+  }
+  #tab-wzyp .wz-table td.wz-wrap { white-space: normal; word-break: break-word; min-width: 180px; }
+  #tab-wzyp .wz-table td.wz-num,
+  #tab-wzyp .wz-table th.wz-num { text-align: right; font-variant-numeric: tabular-nums; }
+  #tab-wzyp .wz-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+  #tab-wzyp .wz-text-good { color: #15803d; font-weight: 700; }
+  #tab-wzyp .wz-text-err { color: #be123c; font-weight: 700; }
+  #tab-wzyp .wz-text-warn { color: #b45309; font-weight: 600; }
+  #tab-wzyp .wz-inline-input {
+    width: 92px !important; min-height: 28px !important; height: 28px !important;
+    padding: 3px 8px !important; font-size: 12px !important;
+  }
+
+  @media (max-width: 1200px) {
+    #tab-wzyp .wz-kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    #tab-wzyp .wz-grid2 { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 680px) {
+    #tab-wzyp .wz-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #tab-wzyp .wz-row2 { grid-template-columns: 1fr; }
+  }
+</style>
+
+<div id="tab-wzyp" class="hidden">
+  <div class="wz-topbar">
+    <div class="wz-title-wrap">
+      <h1 class="register-title">卡网统计 · 链动小铺</h1>
+      <span class="wz-pill" id="wzypTopConnBadge">加载中…</span>
+      <span class="wz-pill wz-pill--muted" id="wzypTopAutoSyncBadge">定时同步：关闭</span>
+    </div>
+    <div class="wz-actions">
+      <button type="button" class="wz-btn wz-btn--primary" id="wzypBtnTopBackfill10d" title="回补最近 10 天已完成/退款订单、同步本地账号已售状态与利润，并对齐当前在售库存">同步近 10 天</button>
+      <button type="button" class="wz-btn wz-btn--good" id="wzypBtnTopSyncNow">立即同步已售/库存</button>
+    </div>
+  </div>
+
+  <div id="wzypGlobalAlertBanner" class="wz-notice wz-notice--err" hidden></div>
+  <div id="wzypGlobalDiscBanner" class="wz-notice wz-notice--warn" hidden>
+    <span id="wzypGlobalDiscText"></span>
+    <button type="button" class="wz-btn wz-btn--sm wz-btn--warn" id="wzypBtnJumpDisc">立即处理差异</button>
+  </div>
+
+  <div class="wz-subtabs" id="wzypSubTabs" role="tablist">
+    <button type="button" class="wz-subtab-btn is-active" data-wzyp-subtab="stats">📊 销售与利润统计</button>
+    <button type="button" class="wz-subtab-btn" data-wzyp-subtab="sync">
+      🔄 同步与差异确认
+      <span class="wz-subtab-badge" id="wzypTabDiscBadge" hidden>0</span>
+    </button>
+    <button type="button" class="wz-subtab-btn" data-wzyp-subtab="goods">📦 商品与默认成本</button>
+    <button type="button" class="wz-subtab-btn" data-wzyp-subtab="config">⚙️ 连接与定时配置</button>
+  </div>
+
+  <!-- ==================== 子页 1: 销售与利润统计 ==================== -->
+  <section id="wzypPanelStats" class="wz-panel">
+    <div class="wz-filter-bar">
+      <button type="button" class="wz-btn wz-btn--sm wz-preset-btn" data-wzyp-preset="today">今日</button>
+      <button type="button" class="wz-btn wz-btn--sm wz-preset-btn" data-wzyp-preset="yesterday">昨日</button>
+      <button type="button" class="wz-btn wz-btn--sm wz-preset-btn is-active" data-wzyp-preset="7d">近 7 天</button>
+      <button type="button" class="wz-btn wz-btn--sm wz-preset-btn" data-wzyp-preset="10d">近 10 天</button>
+      <button type="button" class="wz-btn wz-btn--sm wz-preset-btn" data-wzyp-preset="30d">近 30 天</button>
+      <button type="button" class="wz-btn wz-btn--sm wz-preset-btn" data-wzyp-preset="all">全部</button>
+      <input type="date" id="wzypStatDateFrom">
+      <span style="color:var(--wz-muted);font-size:12px;">至</span>
+      <input type="date" id="wzypStatDateTo">
+      <select id="wzypStatGoodsFilter">
+        <option value="">全部商品</option>
+      </select>
+      <button type="button" class="wz-btn wz-btn--sm wz-btn--primary" id="wzypBtnReloadStats">查询统计</button>
+    </div>
+
+    <div class="wz-kpi-grid">
+      <div class="wz-kpi-card">
+        <div class="k">已售订单 / 件数</div>
+        <div class="v" id="wzypKpiOrders">0 / 0</div>
+        <div class="s" id="wzypKpiRefundSub">退款 0 单</div>
+      </div>
+      <div class="wz-kpi-card">
+        <div class="k">订单实付总额</div>
+        <div class="v" id="wzypKpiGross">¥0.00</div>
+        <div class="s" id="wzypKpiFeeSub">平台手续费 ¥0.00</div>
+      </div>
+      <div class="wz-kpi-card wz-kpi-card--income">
+        <div class="k">实际到手收入</div>
+        <div class="v" id="wzypKpiNetIncome">¥0.00</div>
+        <div class="s">实付 − 手续费 − 分销成本</div>
+      </div>
+      <div class="wz-kpi-card wz-kpi-card--cost">
+        <div class="k">已售总成本</div>
+        <div class="v" id="wzypKpiCost">¥0.00</div>
+        <div class="s" id="wzypKpiMissCostSub">缺失成本 0 单</div>
+      </div>
+      <div class="wz-kpi-card wz-kpi-card--profit" id="wzypKpiProfitCard">
+        <div class="k">净利润</div>
+        <div class="v" id="wzypKpiProfit">¥0.00</div>
+        <div class="s" id="wzypKpiRefundLossSub">含退款亏损 ¥0.00</div>
+      </div>
+      <div class="wz-kpi-card">
+        <div class="k">净利润率</div>
+        <div class="v" id="wzypKpiMargin">0.0%</div>
+        <div class="s">净利润 / 实际到手</div>
+      </div>
+    </div>
+
+    <div class="wz-inv-strip" id="wzypInvStrip">
+      <span>未上架（未归档）：<strong id="wzypInvUnlisted">0</strong></span>
+      <span>本地已上架（含归档）：<strong id="wzypInvListed">0</strong>（在售成本 <strong id="wzypInvListedCost">¥0.00</strong>）</span>
+      <span>本地已售（含归档）：<strong id="wzypInvSold">0</strong></span>
+      <span>待确认差异：<strong id="wzypInvDisc">0</strong></span>
+    </div>
+
+    <div class="wz-card">
+      <h2>每日收支与利润趋势</h2>
+      <div class="wz-legend">
+        <span><i style="background:#3b82f6;"></i>实际到手</span>
+        <span><i style="background:#f59e0b;"></i>总成本</span>
+        <span><i style="background:#10b981;"></i>净利润（正）</span>
+        <span><i style="background:#ef4444;"></i>净亏损（负）</span>
+      </div>
+      <div class="wz-chart-wrap">
+        <div class="wz-chart-bars" id="wzypDailyChartBars">
+          <div style="padding:36px;color:var(--wz-muted);width:100%;text-align:center;">暂无订单统计数据，请先同步订单</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="wz-card">
+      <h2>按商品销售与利润汇总</h2>
+      <div class="wz-tbl-wrap">
+        <table class="wz-table">
+          <thead>
+            <tr>
+              <th>商品名称</th>
+              <th class="wz-num">远程库存</th>
+              <th class="wz-num">已售单 / 件</th>
+              <th class="wz-num">实付总额</th>
+              <th class="wz-num">手续费</th>
+              <th class="wz-num">实际到手</th>
+              <th class="wz-num">总成本</th>
+              <th class="wz-num">净利润</th>
+              <th class="wz-num">利润率</th>
+              <th class="wz-num">缺失成本</th>
+            </tr>
+          </thead>
+          <tbody id="wzypByGoodsBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="wz-card">
+      <h2>已同步订单明细（支持单笔改成本重算利润）</h2>
+      <p class="wz-sub">统计完全基于本地 SQLite 缓存订单计算；冻结期满 48 小时后自动锁定不再重复拉取。</p>
+      <div class="wz-tbl-wrap">
+        <table class="wz-table">
+          <thead>
+            <tr>
+              <th>订单号</th>
+              <th>成交时间</th>
+              <th>商品</th>
+              <th class="wz-num">数量</th>
+              <th class="wz-num">实付</th>
+              <th class="wz-num">手续费</th>
+              <th class="wz-num">实际到手</th>
+              <th class="wz-num">总成本</th>
+              <th class="wz-num">净利润</th>
+              <th>状态</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="wzypOrdersBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 子页 2: 同步与差异确认 ==================== -->
+  <section id="wzypPanelSync" class="wz-panel" hidden>
+    <div class="wz-card">
+      <h2>增量同步控制</h2>
+      <p class="wz-sub">日常同步仅从上次订单水位线回看 2 小时拉取新单，并查近 48 小时退款单 + 在售库存对齐，不扫描全量历史订单。</p>
+      <div class="wz-filter-bar" style="margin-bottom:10px;">
+        <button type="button" class="wz-btn wz-btn--good" id="wzypBtnSyncIncremental">立即增量同步</button>
+        <button type="button" class="wz-btn wz-btn--sm wz-btn--primary wz-quick-backfill" data-wzyp-days="7">回补近 7 天</button>
+        <button type="button" class="wz-btn wz-btn--sm wz-btn--primary wz-quick-backfill" data-wzyp-days="10">回补近 10 天</button>
+        <button type="button" class="wz-btn wz-btn--sm wz-quick-backfill" data-wzyp-days="30">回补近 30 天</button>
+        <span style="color:var(--wz-muted);font-size:12px;margin-left:6px;">自定义区间：</span>
+        <input type="date" id="wzypBackfillStart">
+        <span style="color:var(--wz-muted);font-size:12px;">至</span>
+        <input type="date" id="wzypBackfillEnd">
+        <label class="wz-check" style="margin-bottom:0;font-size:12px;">
+          <input type="checkbox" id="wzypBackfillSyncStock" checked>
+          同时对齐在售库存
+        </label>
+        <button type="button" class="wz-btn" id="wzypBtnSyncBackfill">按区间回补</button>
+      </div>
+      <div id="wzypSyncStatusMeta" class="wz-hint">加载同步状态中…</div>
+    </div>
+
+    <div class="wz-card">
+      <div class="wz-card-head">
+        <div>
+          <h2>待确认差异队列</h2>
+          <p class="wz-sub" style="margin-bottom:0;">卡网在售库存消失无订单、手动上架未纳管、冻结期内发生退款等情况均由你人工确认后再执行变更。</p>
+        </div>
+        <div class="wz-actions">
+          <select id="wzypDiscStatusFilter" style="width:auto;min-height:30px;height:30px;padding:3px 10px;">
+            <option value="pending" selected>待确认</option>
+            <option value="resolved">已处理</option>
+            <option value="ignored">已忽略</option>
+            <option value="all">全部</option>
+          </select>
+          <button type="button" class="wz-btn wz-btn--sm" id="wzypBtnReloadDisc">刷新</button>
+        </div>
+      </div>
+      <div class="wz-tbl-wrap">
+        <table class="wz-table">
+          <thead>
+            <tr>
+              <th>类型</th>
+              <th>商品</th>
+              <th>账号 / 订单号</th>
+              <th>说明</th>
+              <th>发现时间</th>
+              <th>确认操作</th>
+            </tr>
+          </thead>
+          <tbody id="wzypDiscBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="wz-card">
+      <h2>最近同步日志</h2>
+      <div class="wz-tbl-wrap">
+        <table class="wz-table">
+          <thead>
+            <tr>
+              <th>时间</th>
+              <th>触发</th>
+              <th>结果</th>
+              <th class="wz-num">扫描订单</th>
+              <th class="wz-num">新订单</th>
+              <th class="wz-num">退款单</th>
+              <th class="wz-num">标记已售</th>
+              <th class="wz-num">核对库存</th>
+              <th class="wz-num">新增差异</th>
+              <th>备注 / 错误</th>
+            </tr>
+          </thead>
+          <tbody id="wzypSyncLogsBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 子页 3: 商品与默认成本 ==================== -->
+  <section id="wzypPanelGoods" class="wz-panel" hidden>
+    <div class="wz-card">
+      <div class="wz-card-head">
+        <div>
+          <h2>链动小铺商品与成本配置</h2>
+          <p class="wz-sub" style="margin-bottom:0;">勾选哪些商品参与自动同步和统计；设置商品默认单号成本后，自动上架会自动带入，并可一键回填历史缺失成本的订单。</p>
+        </div>
+        <button type="button" class="wz-btn wz-btn--primary" id="wzypBtnRefreshGoodsCatalog">从链动小铺刷新商品目录</button>
+      </div>
+      <div class="wz-tbl-wrap">
+        <table class="wz-table">
+          <thead>
+            <tr>
+              <th>参与同步</th>
+              <th>ID</th>
+              <th>商品名称</th>
+              <th class="wz-num">售价</th>
+              <th>远程状态</th>
+              <th class="wz-num">远程库存</th>
+              <th class="wz-num">本地已上架</th>
+              <th class="wz-num">缺失成本数</th>
+              <th>默认单号成本（元）</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="wzypGoodsConfigBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 子页 4: 连接与定时配置 ==================== -->
+  <section id="wzypPanelConfig" class="wz-panel" hidden>
+    <div class="wz-grid2">
+      <div class="wz-card">
+        <h2>链动小铺连接配置</h2>
+        <p class="wz-sub">所有敏感凭证仅写入本地 <code>.env</code>，只写不回显到浏览器。支持直接粘贴 F12 中的 <code>Merchant-Token</code>，或在下方用账号密码一键登录换取。</p>
+
+        <label class="wz-field">
+          链动小铺站点地址
+          <input type="text" id="wzypCfgBaseUrl" placeholder="https://wzyp.cn">
+        </label>
+        <label class="wz-field">
+          Merchant-Token（只写不回显；留空保持不变）
+          <input type="password" id="wzypCfgToken" autocomplete="new-password" placeholder="从 F12 请求头 Merchant-Token 或 localStorage['auth-token'] 复制">
+          <span class="wz-hint" id="wzypCfgTokenHint">检查中…</span>
+        </label>
+        <label class="wz-check" id="wzypCfgClearTokenWrap" hidden>
+          <input type="checkbox" id="wzypCfgClearToken">
+          保存时清空已保存的 Merchant-Token
+        </label>
+        <label class="wz-field">
+          可选 Cookie（若纯 Token 已可连通则留空即可，只写不回显）
+          <input type="password" id="wzypCfgCookie" autocomplete="new-password" placeholder="可选；留空保持不变">
+          <span class="wz-hint" id="wzypCfgCookieHint">检查中…</span>
+        </label>
+        <label class="wz-check" id="wzypCfgClearCookieWrap" hidden>
+          <input type="checkbox" id="wzypCfgClearCookie">
+          保存时清空已保存的 Cookie
+        </label>
+        <label class="wz-field">
+          可选代理地址（留空直连）
+          <input type="text" id="wzypCfgProxy" placeholder="如 http://127.0.0.1:7897">
+        </label>
+        <div class="wz-actions" style="margin-bottom:16px;">
+          <button type="button" class="wz-btn wz-btn--primary" id="wzypBtnSaveConn">保存连接配置</button>
+          <button type="button" class="wz-btn" id="wzypBtnTestConn">测试连通性</button>
+        </div>
+
+        <hr style="border:0;border-top:1px solid #eef2f6;margin:16px 0;">
+        <h2 style="font-size:14px;">可选：账号密码一键登录换取 Token</h2>
+        <p class="wz-sub">支持普通模式与二级密码模式；若商户开启了邮箱验证码登录，请直接粘贴浏览器中的 <code>Merchant-Token</code>。</p>
+        <div class="wz-row2">
+          <label class="wz-field">
+            商户用户名
+            <input type="text" id="wzypLoginUsername" autocomplete="username" placeholder="链动小铺商家用户名">
+          </label>
+          <label class="wz-field">
+            登录密码
+            <input type="password" id="wzypLoginPassword" autocomplete="current-password" placeholder="留空使用已保存密码">
+          </label>
+        </div>
+        <label class="wz-field">
+          二级密码（未开启则留空）
+          <input type="password" id="wzypLoginSafecode" autocomplete="off" placeholder="仅 safe_mode=1 需要">
+        </label>
+        <label class="wz-check">
+          <input type="checkbox" id="wzypLoginSaveCreds">
+          同时保存账号密码到 .env（Token 失效时允许同步自动重登）
+        </label>
+        <div class="wz-actions">
+          <button type="button" class="wz-btn wz-btn--good" id="wzypBtnWzypLogin">一键登录并保存 Token</button>
+        </div>
+        <div id="wzypCfgConnNotice" class="wz-notice" style="margin-top:12px;" hidden></div>
+      </div>
+
+      <div class="wz-card">
+        <h2>定时同步与账本口径配置</h2>
+        <p class="wz-sub">开启后台定时同步后，WebUI 将按设定间隔自动执行增量订单同步、冻结期退款复核与在售库存对齐；遇 Token 失效或站方频率校验会自动暂停并告警。</p>
+
+        <label class="wz-check">
+          <input type="checkbox" id="wzypCfgSyncEnabled">
+          开启后台定时同步已售 / 未售状态
+        </label>
+        <div class="wz-row2">
+          <label class="wz-field">
+            定时同步间隔（分钟，3–1440）
+            <input type="number" id="wzypCfgSyncInterval" min="3" max="1440" value="10">
+          </label>
+          <label class="wz-field">
+            首次同步起始日期（留空=当天）
+            <input type="date" id="wzypCfgSyncStartDate">
+          </label>
+        </div>
+        <div class="wz-row2">
+          <label class="wz-field">
+            冻结期退款复核窗口（小时，默认 48）
+            <input type="number" id="wzypCfgRefundHours" min="1" max="720" value="48">
+            <span class="wz-hint">48h 安全覆盖 24h 冻结期及次日 0 时结算（D1H0）</span>
+          </label>
+          <label class="wz-field">
+            详情请求节流间隔（毫秒，默认 800）
+            <input type="number" id="wzypCfgDelayMs" min="0" max="10000" value="800">
+            <span class="wz-hint">建议 800–1200ms；批量回补历史订单时会自动放慢节流防触发 403 限频</span>
+          </label>
+        </div>
+        <div class="wz-actions">
+          <button type="button" class="wz-btn wz-btn--primary" id="wzypBtnSaveSyncCfg">保存定时与同步设置</button>
+        </div>
+        <div id="wzypCfgSyncNotice" class="wz-notice" style="margin-top:12px;" hidden></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+(() => {
+  const byId = id => document.getElementById(id);
+  let activeSubTab = 'stats';
+  let initializedDates = false;
+  let goodsCache = [];
+
+  function _esc(s) {
+    return typeof esc === 'function'
+      ? esc(s)
+      : String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function _fmtYuan(v, signed = false) {
+    const n = Number(v || 0);
+    if (!Number.isFinite(n)) return '¥0.00';
+    const s = Math.abs(n).toFixed(2);
+    if (signed) return (n >= 0 ? '+¥' : '-¥') + s;
+    return (n < 0 ? '-¥' : '¥') + s;
+  }
+
+  function _toast(msg) {
+    if (!msg) return;
+    if (typeof showToast === 'function') showToast(msg);
+  }
+
+  function _setNotice(elId, text, kind = '') {
+    const el = byId(elId);
+    if (!el) return;
+    if (!text) { el.hidden = true; el.textContent = ''; el.className = 'wz-notice'; return; }
+    el.hidden = false;
+    el.textContent = text;
+    el.className = kind ? `wz-notice wz-notice--${kind}` : 'wz-notice';
+  }
+
+  async function _api(url, opts = {}) {
+    if (typeof api === 'function') {
+      const data = await api(url, opts);
+      if (data && data.ok === false) throw new Error(data.error || '请求失败');
+      return data;
+    }
+    const res = await fetch(url, opts);
+    let data = {};
+    try { data = await res.json(); } catch {}
+    if (!res.ok || data.ok === false) {
+      throw new Error(data.error || `请求失败（HTTP ${res.status}）`);
+    }
+    return data;
+  }
+
+  function _dateOffsetStr(daysDelta) {
+    const d = new Date();
+    d.setDate(d.getDate() + daysDelta);
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  function _ensureDefaultDates() {
+    if (initializedDates) return;
+    initializedDates = true;
+    const df = byId('wzypStatDateFrom');
+    const dt = byId('wzypStatDateTo');
+    if (df && !df.value) df.value = _dateOffsetStr(-6);
+    if (dt && !dt.value) dt.value = _dateOffsetStr(0);
+  }
+
+  function _syncGlobalDiscBadges(discCnt) {
+    const cnt = Number(discCnt || 0);
+    ['wzypTabDiscBadge', 'wzypDiscBadgeV2', 'wzypSidebarDiscBadge'].forEach(id => {
+      const el = byId(id);
+      if (!el) return;
+      el.hidden = cnt <= 0;
+      el.textContent = String(cnt);
+    });
+  }
+
+  function _switchSubTab(subTab, { reload = true } = {}) {
+    const map = {
+      stats: 'wzypPanelStats',
+      sync: 'wzypPanelSync',
+      goods: 'wzypPanelGoods',
+      config: 'wzypPanelConfig',
+    };
+    if (!map[subTab]) subTab = 'stats';
+    activeSubTab = subTab;
+    document.querySelectorAll('#wzypSubTabs .wz-subtab-btn').forEach(b => {
+      b.classList.toggle('is-active', b.dataset.wzypSubtab === subTab);
+    });
+    Object.entries(map).forEach(([key, panelId]) => {
+      const p = byId(panelId);
+      if (p) p.hidden = key !== subTab;
+    });
+    if (!reload) return;
+    if (subTab === 'stats') void _loadStats();
+    if (subTab === 'sync') { void _loadDiscrepancies(); void _loadSyncLogs(); }
+    if (subTab === 'goods') void _loadGoods(false);
+  }
+
+  async function _loadStatus() {
+    const st = await _api('/api/wzyp/status');
+    const topBadge = byId('wzypTopConnBadge');
+    if (topBadge) {
+      if (st.scheduler_paused_reason) {
+        topBadge.textContent = '同步已暂停';
+        topBadge.className = 'wz-pill wz-pill--err';
+      } else if (st.configured) {
+        topBadge.textContent = '已配置凭证';
+        topBadge.className = 'wz-pill wz-pill--good';
+      } else {
+        topBadge.textContent = '未配置 Token';
+        topBadge.className = 'wz-pill wz-pill--warn';
+      }
+    }
+
+    const autoBadge = byId('wzypTopAutoSyncBadge');
+    if (autoBadge) {
+      autoBadge.textContent = st.sync_enabled
+        ? `定时同步：开启（每 ${st.sync_interval_minutes} 分钟）`
+        : '定时同步：关闭';
+      autoBadge.className = st.sync_enabled ? 'wz-pill wz-pill--good' : 'wz-pill wz-pill--muted';
+    }
+
+    const alertEl = byId('wzypGlobalAlertBanner');
+    if (alertEl) {
+      if (st.scheduler_paused_reason) {
+        alertEl.hidden = false;
+        alertEl.innerHTML = `<span>⚠️ 自动同步已暂停：${_esc(st.scheduler_paused_reason)}</span><button type="button" class="wz-btn wz-btn--sm" id="wzypBtnGoConfigFix">前往检查配置</button>`;
+        byId('wzypBtnGoConfigFix')?.addEventListener('click', () => _switchSubTab('config'));
+      } else {
+        alertEl.hidden = true;
+      }
+    }
+
+    const discCnt = Number(st.pending_discrepancies || 0);
+    _syncGlobalDiscBadges(discCnt);
+
+    const discBanner = byId('wzypGlobalDiscBanner');
+    if (discBanner) {
+      if (discCnt > 0) {
+        discBanner.hidden = false;
+        const txt = byId('wzypGlobalDiscText');
+        if (txt) txt.textContent = `当前有 ${discCnt} 条同步差异等待你人工确认（如退款处置、卡网库存变更或未纳管在售账号）。`;
+      } else {
+        discBanner.hidden = true;
+      }
+    }
+
+    const metaEl = byId('wzypSyncStatusMeta');
+    if (metaEl) {
+      metaEl.textContent = [
+        `上次同步：${st.last_sync_at || '从未同步'}（状态：${st.last_sync_status || '-'}）`,
+        `订单增量水位线：${st.last_order_watermark_iso || '未初始化'}`,
+        `本地缓存订单：${st.orders_total || 0} 笔`,
+        `参与同步商品：${st.goods_enabled || 0} / ${st.goods_total || 0} 个`,
+      ].join(' ｜ ');
+    }
+
+    // 填充配置表单（绝不回显密钥）
+    const setVal = (id, v) => { const n = byId(id); if (n) n.value = v; };
+    const setTxt = (id, v) => { const n = byId(id); if (n) n.textContent = v; };
+    const setChk = (id, v) => { const n = byId(id); if (n) n.checked = !!v; };
+    const setHid = (id, v) => { const n = byId(id); if (n) n.hidden = !!v; };
+
+    setVal('wzypCfgBaseUrl', st.base_url || 'https://wzyp.cn');
+    setTxt('wzypCfgTokenHint', st.has_token ? '✅ 已保存 Merchant-Token（留空保存不会覆盖）' : '⚠️ 尚未配置 Merchant-Token');
+    setTxt('wzypCfgCookieHint', st.has_cookie ? '✅ 已保存可选 Cookie（留空保持不变）' : '未配置（通常留空即可）');
+    setHid('wzypCfgClearTokenWrap', !st.has_token);
+    setChk('wzypCfgClearToken', false);
+    setHid('wzypCfgClearCookieWrap', !st.has_cookie);
+    setChk('wzypCfgClearCookie', false);
+    setVal('wzypCfgProxy', st.proxy_url || '');
+    setVal('wzypLoginUsername', st.username || '');
+    setChk('wzypCfgSyncEnabled', !!st.sync_enabled);
+    setVal('wzypCfgSyncInterval', String(st.sync_interval_minutes || 10));
+    setVal('wzypCfgSyncStartDate', st.sync_start_date || '');
+    setVal('wzypCfgRefundHours', String(st.refund_window_hours || 48));
+    setVal('wzypCfgDelayMs', String(st.request_delay_ms ?? 800));
+    return st;
+  }
+
+  async function _loadGoods(refreshRemote = false) {
+    const url = refreshRemote ? '/api/wzyp/goods?refresh=1' : '/api/wzyp/goods';
+    const res = await _api(url);
+    goodsCache = Array.isArray(res.goods) ? res.goods : [];
+    const filterSel = byId('wzypStatGoodsFilter');
+    if (filterSel) {
+      const curVal = filterSel.value;
+      filterSel.innerHTML = '<option value="">全部商品</option>' + goodsCache.map(g =>
+        `<option value="${_esc(g.goods_id)}" ${String(g.goods_id) === String(curVal) ? 'selected' : ''}>${_esc(g.name)} (#${_esc(g.goods_id)})</option>`
+      ).join('');
+    }
+
+    const tbody = byId('wzypGoodsConfigBody');
+    if (!tbody) return;
+    if (!goodsCache.length) {
+      tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;color:var(--wz-muted);padding:26px;">暂无商品数据，请先在「连接与定时配置」配置 Token 后点击「从链动小铺刷新商品目录」</td></tr>';
+      return;
+    }
+    tbody.innerHTML = goodsCache.map(g => `
+      <tr data-gid="${_esc(g.goods_id)}">
+        <td><input type="checkbox" class="wz-g-sync-en" ${g.sync_enabled ? 'checked' : ''}></td>
+        <td class="wz-mono">#${_esc(g.goods_id)}</td>
+        <td><strong>${_esc(g.name)}</strong></td>
+        <td class="wz-num">${_fmtYuan(g.price)}</td>
+        <td>${Number(g.remote_status) === 1 ? '<span class="wz-pill wz-pill--good">上架中</span>' : '<span class="wz-pill wz-pill--muted">已下架</span>'}</td>
+        <td class="wz-num">${_esc(g.stock_count || 0)}</td>
+        <td class="wz-num">${_esc(g.local_listed_count || 0)}</td>
+        <td class="wz-num ${Number(g.missing_cost_items || 0) > 0 ? 'wz-text-warn' : ''}">${_esc(g.missing_cost_items || 0)}</td>
+        <td><input type="number" class="wz-inline-input wz-g-def-cost" min="0" max="1000000" step="0.01" placeholder="未设" value="${g.default_cost !== null && g.default_cost !== undefined ? _esc(g.default_cost) : ''}"></td>
+        <td>
+          <div class="wz-actions">
+            <button type="button" class="wz-btn wz-btn--sm wz-btn--primary wz-g-save-btn">保存</button>
+            <button type="button" class="wz-btn wz-btn--sm wz-g-backfill-btn" title="保存默认成本并立即重算该商品缺失成本的订单利润">保存并重算</button>
+          </div>
+        </td>
+      </tr>
+    `).join('');
+
+    tbody.querySelectorAll('tr[data-gid]').forEach(tr => {
+      const gid = Number(tr.dataset.gid);
+      const save = async (applyMissing) => {
+        const syncEn = tr.querySelector('.wz-g-sync-en').checked;
+        const rawCost = tr.querySelector('.wz-g-def-cost').value.trim();
+        const defaultCost = rawCost === '' ? null : Number(rawCost);
+        if (defaultCost !== null && (!Number.isFinite(defaultCost) || defaultCost < 0)) {
+          _toast('默认成本必须是非负数字');
+          return;
+        }
+        try {
+          const r = await _api(`/api/wzyp/goods/${gid}/config`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sync_enabled: syncEn, default_cost: defaultCost, apply_missing_orders: applyMissing }),
+          });
+          _toast(`商品 #${gid} 已保存` + (r.recalculated_orders ? `，已重算 ${r.recalculated_orders} 笔订单利润` : ''));
+          await _loadGoods(false);
+          await _loadStatus();
+        } catch (err) {
+          _toast('保存失败：' + (err?.message || String(err)));
+        }
+      };
+      tr.querySelector('.wz-g-save-btn')?.addEventListener('click', () => { void save(false); });
+      tr.querySelector('.wz-g-backfill-btn')?.addEventListener('click', () => { void save(true); });
+    });
+  }
+
+  async function _loadStats() {
+    _ensureDefaultDates();
+    const df = byId('wzypStatDateFrom')?.value || '';
+    const dt = byId('wzypStatDateTo')?.value || '';
+    const gid = byId('wzypStatGoodsFilter')?.value || '';
+    const res = await _api(`/api/wzyp/stats?date_from=${encodeURIComponent(df)}&date_to=${encodeURIComponent(dt)}&goods_id=${encodeURIComponent(gid)}`);
+    const k = res.kpi || {};
+    const inv = res.inventory || {};
+
+    const setTxt = (id, v) => { const n = byId(id); if (n) n.textContent = v; };
+    setTxt('wzypKpiOrders', `${k.completed_orders || 0} / ${k.sold_quantity || 0}`);
+    setTxt('wzypKpiRefundSub', `退款 ${k.refunded_orders || 0} 单（待确认 ${k.refund_pending_orders || 0}）`);
+    setTxt('wzypKpiGross', _fmtYuan(k.gross_sales));
+    setTxt('wzypKpiFeeSub', `平台手续费 ${_fmtYuan(k.total_fee)}`);
+    setTxt('wzypKpiNetIncome', _fmtYuan(k.net_income));
+    setTxt('wzypKpiCost', _fmtYuan(k.total_cost));
+    setTxt('wzypKpiMissCostSub', k.missing_cost_orders > 0
+      ? `⚠️ 缺失成本 ${k.missing_cost_orders} 单（${k.missing_cost_items} 件）`
+      : '所有订单均已覆盖成本');
+    setTxt('wzypKpiProfit', _fmtYuan(k.net_profit, true));
+    const profitCard = byId('wzypKpiProfitCard');
+    if (profitCard) {
+      profitCard.className = `wz-kpi-card ${Number(k.net_profit || 0) < 0 ? 'wz-kpi-card--loss' : 'wz-kpi-card--profit'}`;
+    }
+    setTxt('wzypKpiRefundLossSub', `含已确认退款亏损 ${_fmtYuan(k.refund_loss)}`);
+    setTxt('wzypKpiMargin', `${Number(k.profit_margin_pct || 0).toFixed(1)}%`);
+
+    setTxt('wzypInvUnlisted', String(inv.unlisted || 0));
+    setTxt('wzypInvListed', String(inv.listed || 0));
+    setTxt('wzypInvListedCost', _fmtYuan(inv.listed_cost_total));
+    setTxt('wzypInvSold', String(inv.sold || 0));
+    setTxt('wzypInvDisc', String(k.pending_discrepancies || 0));
+
+    // 每日柱状图
+    const daily = res.daily || [];
+    const chart = byId('wzypDailyChartBars');
+    if (chart) {
+      if (!daily.length) {
+        chart.innerHTML = '<div style="padding:36px;color:var(--wz-muted);width:100%;text-align:center;">所选时间范围内暂无已同步订单数据</div>';
+      } else {
+        const maxVal = Math.max(1, ...daily.map(d => Math.max(Math.abs(d.net_income), Math.abs(d.cost), Math.abs(d.profit))));
+        const h = v => Math.max(2, Math.round((Math.abs(Number(v || 0)) / maxVal) * 124));
+        chart.innerHTML = daily.map(d => {
+          const pCls = Number(d.profit) < 0 ? 'wz-bar--loss' : 'wz-bar--profit';
+          const tip = `${d.date}\n订单：${d.orders} 单（${d.quantity} 件）\n实际到手：${_fmtYuan(d.net_income)}\n总成本：${_fmtYuan(d.cost)}\n净利润：${_fmtYuan(d.profit, true)}`;
+          return `
+            <div class="wz-chart-col" title="${_esc(tip)}">
+              <div class="wz-chart-val ${Number(d.profit) < 0 ? 'wz-text-err' : 'wz-text-good'}">${_fmtYuan(d.profit, true)}</div>
+              <div class="wz-chart-pair">
+                <div class="wz-bar wz-bar--income" style="height:${h(d.net_income)}px;"></div>
+                <div class="wz-bar wz-bar--cost" style="height:${h(d.cost)}px;"></div>
+                <div class="wz-bar ${pCls}" style="height:${h(d.profit)}px;"></div>
+              </div>
+              <div class="wz-chart-lbl">${_esc(d.date.slice(5))}</div>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+
+    // 按商品汇总表
+    const bg = res.by_goods || [];
+    const byGoodsBody = byId('wzypByGoodsBody');
+    if (byGoodsBody) {
+      byGoodsBody.innerHTML = bg.length ? bg.map(g => `
+        <tr>
+          <td><strong>${_esc(g.goods_name)}</strong> <span class="wz-mono" style="color:var(--wz-muted);">#${_esc(g.goods_id)}</span></td>
+          <td class="wz-num">${_esc(g.stock_count || 0)}</td>
+          <td class="wz-num">${_esc(g.orders)} / ${_esc(g.quantity)}</td>
+          <td class="wz-num">${_fmtYuan(g.gross_sales)}</td>
+          <td class="wz-num">${_fmtYuan(g.fee)}</td>
+          <td class="wz-num">${_fmtYuan(g.net_income)}</td>
+          <td class="wz-num">${_fmtYuan(g.cost)}</td>
+          <td class="wz-num ${Number(g.profit) < 0 ? 'wz-text-err' : 'wz-text-good'}">${_fmtYuan(g.profit, true)}</td>
+          <td class="wz-num">${Number(g.margin_pct || 0).toFixed(1)}%</td>
+          <td class="wz-num ${g.missing_cost_orders > 0 ? 'wz-text-warn' : ''}">${_esc(g.missing_cost_orders || 0)}</td>
+        </tr>
+      `).join('') : '<tr><td colspan="10" style="text-align:center;color:var(--wz-muted);padding:20px;">暂无商品统计</td></tr>';
+    }
+
+    // 订单明细表
+    const orders = res.orders || [];
+    const costSrcMap = { exact: '精确', mixed: '混合', default_fallback: '默认成本', missing: '缺失' };
+    const refundResMap = { loss: '计亏', restored: '已回收', ignored: '已忽略' };
+    const ordersBody = byId('wzypOrdersBody');
+    if (ordersBody) {
+      ordersBody.innerHTML = orders.length ? orders.map(o => {
+        const refLbl = o.refund_resolution ? (refundResMap[o.refund_resolution] || o.refund_resolution) : '待确认';
+        const stPill = o.remote_status === 3
+          ? `<span class="wz-pill wz-pill--err">已退款·${_esc(refLbl)}</span>`
+          : (o.finalized ? '<span class="wz-pill wz-pill--good">已完成·已锁</span>' : '<span class="wz-pill">已完成·冻结中</span>');
+        const qtyStr = o.reissue_sendout > 0 ? `${o.quantity} (+补发${o.reissue_sendout})` : String(o.quantity);
+        const feeTip = o.fee_payer === 0 ? '商家承担' : '买家承担';
+        const cLabel = costSrcMap[o.cost_source] || o.cost_source;
+        return `
+          <tr>
+            <td class="wz-mono">${_esc(o.trade_no)}</td>
+            <td class="wz-mono">${_esc(o.success_at || o.order_date)}</td>
+            <td>${_esc(o.goods_name || ('#' + o.goods_id))}</td>
+            <td class="wz-num">${_esc(qtyStr)}</td>
+            <td class="wz-num">${_fmtYuan(o.total_amount)}</td>
+            <td class="wz-num" title="${_esc(feeTip)}">${_fmtYuan(o.fee)}</td>
+            <td class="wz-num">${_fmtYuan(o.net_income)}</td>
+            <td class="wz-num ${o.missing_cost_count > 0 ? 'wz-text-warn' : ''}">${_fmtYuan(o.total_cost)} <span style="font-size:11px;color:var(--wz-muted);">(${_esc(cLabel)})</span></td>
+            <td class="wz-num ${Number(o.profit) < 0 ? 'wz-text-err' : 'wz-text-good'}">${_fmtYuan(o.profit, true)}</td>
+            <td>${stPill}</td>
+            <td><button type="button" class="wz-btn wz-btn--sm wz-btn-edit-order-cost" data-tn="${_esc(o.trade_no)}" data-qty="${_esc(o.cards_count || o.quantity || 1)}" data-total-cost="${_esc(o.total_cost)}">改成本</button></td>
+          </tr>
+        `;
+      }).join('') : '<tr><td colspan="11" style="text-align:center;color:var(--wz-muted);padding:24px;">暂无已同步订单</td></tr>';
+
+      ordersBody.querySelectorAll('.wz-btn-edit-order-cost').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const tn = btn.dataset.tn;
+          const qty = Math.max(1, Number(btn.dataset.qty || 1));
+          const curPer = (Number(btn.dataset.totalCost || 0) / qty).toFixed(2);
+          const input = window.prompt(`修改订单 ${tn} 的单号成本（元，留空则清空成本）：`, curPer);
+          if (input === null) return;
+          const trimmed = input.trim();
+          const unitCost = trimmed === '' ? null : Number(trimmed);
+          if (unitCost !== null && (!Number.isFinite(unitCost) || unitCost < 0)) {
+            _toast('成本必须是非负数字');
+            return;
+          }
+          try {
+            await _api(`/api/wzyp/orders/${encodeURIComponent(tn)}/cost`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ unit_cost: unitCost }),
+            });
+            _toast(`订单 ${tn} 成本已更新并重算利润`);
+            await _loadStats();
+          } catch (err) {
+            _toast('修改失败：' + (err?.message || String(err)));
+          }
+        });
+      });
+    }
+  }
+
+  async function _loadDiscrepancies() {
+    const st = byId('wzypDiscStatusFilter')?.value || 'pending';
+    const res = await _api(`/api/wzyp/discrepancies?status=${encodeURIComponent(st)}`);
+    const items = res.items || [];
+    const kindMap = {
+      order_refunded: ['退款待确认', 'wz-pill--err'],
+      missing_from_shop: ['卡网在售消失', 'wz-pill--warn'],
+      untracked_on_shop: ['卡网未纳管库存', ''],
+      unmatched_order_card: ['卡密未匹配本地', 'wz-pill--muted'],
+    };
+    const tbody = byId('wzypDiscBody');
+    if (!tbody) return;
+    if (!items.length) {
+      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--wz-muted);padding:24px;">当前分类暂无差异记录</td></tr>';
+      return;
+    }
+    tbody.innerHTML = items.map(it => {
+      const [kLabel, kCls] = kindMap[it.kind] || [it.kind, 'wz-pill--muted'];
+      const targetText = [it.email, it.trade_no ? `单号:${it.trade_no}` : ''].filter(Boolean).join(' / ') || '-';
+      const reason = it.detail?.reason || '-';
+      let ops = `<span class="wz-pill wz-pill--muted">${_esc(it.resolution || it.status)}</span>`;
+      if (it.status === 'pending') {
+        if (it.kind === 'order_refunded') {
+          ops = `<div class="wz-actions">
+            <button type="button" class="wz-btn wz-btn--sm wz-btn--danger wz-disc-act" data-id="${it.id}" data-act="refund_loss">作废计亏(-成本)</button>
+            <button type="button" class="wz-btn wz-btn--sm wz-btn--primary wz-disc-act" data-id="${it.id}" data-act="refund_restore">回收为未上架</button>
+            <button type="button" class="wz-btn wz-btn--sm wz-disc-act" data-id="${it.id}" data-act="ignore">忽略</button>
+          </div>`;
+        } else if (it.kind === 'missing_from_shop') {
+          ops = `<div class="wz-actions">
+            <button type="button" class="wz-btn wz-btn--sm wz-btn--primary wz-disc-act" data-id="${it.id}" data-act="revert_unlisted">回退为未上架</button>
+            <button type="button" class="wz-btn wz-btn--sm wz-btn--warn wz-disc-act" data-id="${it.id}" data-act="mark_sold">标记为已售</button>
+            <button type="button" class="wz-btn wz-btn--sm wz-disc-act" data-id="${it.id}" data-act="ignore">忽略</button>
+          </div>`;
+        } else if (it.kind === 'untracked_on_shop') {
+          ops = `<div class="wz-actions">
+            <input type="number" class="wz-inline-input wz-disc-cost-in" data-id="${it.id}" min="0" step="0.01" placeholder="成本(可选)">
+            <button type="button" class="wz-btn wz-btn--sm wz-btn--good wz-disc-act" data-id="${it.id}" data-act="adopt_listed">纳管为已上架</button>
+            <button type="button" class="wz-btn wz-btn--sm wz-disc-act" data-id="${it.id}" data-act="ignore">忽略</button>
+          </div>`;
+        } else {
+          ops = `<button type="button" class="wz-btn wz-btn--sm wz-disc-act" data-id="${it.id}" data-act="ignore">忽略</button>`;
+        }
+      }
+      return `
+        <tr>
+          <td><span class="wz-pill ${kCls}">${_esc(kLabel)}</span></td>
+          <td>${_esc(it.goods_name || (it.goods_id ? '#' + it.goods_id : '-'))}</td>
+          <td class="wz-mono">${_esc(targetText)}</td>
+          <td class="wz-wrap" style="font-size:12px;">${_esc(reason)}</td>
+          <td class="wz-mono">${_esc(it.created_at || '-')}</td>
+          <td>${ops}</td>
+        </tr>
+      `;
+    }).join('');
+
+    tbody.querySelectorAll('.wz-disc-act').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const did = Number(btn.dataset.id);
+        const act = btn.dataset.act;
+        const payload = { action: act };
+        if (act === 'adopt_listed') {
+          const costInp = tbody.querySelector(`.wz-disc-cost-in[data-id="${did}"]`);
+          const raw = String(costInp?.value || '').trim();
+          if (raw !== '') {
+            const num = Number(raw);
+            if (!Number.isFinite(num) || num < 0) {
+              _toast('成本必须是非负数字');
+              return;
+            }
+            payload.unit_cost = num;
+          }
+        }
+        btn.disabled = true;
+        try {
+          await _api(`/api/wzyp/discrepancies/${did}/resolve`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          _toast('差异已确认处理');
+          await Promise.all([_loadDiscrepancies(), _loadStatus(), _loadStats()]);
+        } catch (err) {
+          btn.disabled = false;
+          _toast('处理失败：' + (err?.message || String(err)));
+        }
+      });
+    });
+  }
+
+  async function _loadSyncLogs() {
+    const res = await _api('/api/wzyp/sync/logs?limit=30');
+    const logs = res.logs || [];
+    const tbody = byId('wzypSyncLogsBody');
+    if (!tbody) return;
+    tbody.innerHTML = logs.length ? logs.map(l => {
+      const cls = l.status === 'success' ? 'wz-pill--good' : (l.status === 'paused' ? 'wz-pill--warn' : 'wz-pill--err');
+      return `
+        <tr>
+          <td class="wz-mono">${_esc(l.started_at)}</td>
+          <td>${_esc(l.trigger)}</td>
+          <td><span class="wz-pill ${cls}">${_esc(l.status)}</span></td>
+          <td class="wz-num">${_esc(l.orders_scanned)}</td>
+          <td class="wz-num">${_esc(l.new_orders)}</td>
+          <td class="wz-num">${_esc(l.refund_orders)}</td>
+          <td class="wz-num">${_esc(l.accounts_marked_sold)}</td>
+          <td class="wz-num">${_esc(l.stock_checked)}</td>
+          <td class="wz-num">${_esc(l.discrepancies_added)}</td>
+          <td class="wz-wrap" style="font-size:12px;color:${l.error ? '#be123c' : 'var(--wz-muted)'};">${_esc(l.error || '-')}</td>
+        </tr>
+      `;
+    }).join('') : '<tr><td colspan="10" style="text-align:center;color:var(--wz-muted);padding:20px;">暂无同步日志</td></tr>';
+  }
+
+  async function _triggerSync(opts = {}) {
+    const btns = [
+      byId('wzypBtnTopSyncNow'),
+      byId('wzypBtnTopBackfill10d'),
+      byId('wzypBtnSyncIncremental'),
+      byId('wzypBtnSyncBackfill'),
+      ...document.querySelectorAll('#tab-wzyp .wz-quick-backfill'),
+    ];
+    btns.forEach(b => { if (b) b.disabled = true; });
+    try {
+      const res = await _api('/api/wzyp/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sync_stock: true, ...opts }),
+      });
+      _toast(`同步成功：扫描 ${res.orders_scanned || 0} 单，新订单 ${res.new_orders || 0}，退款单 ${res.refund_orders || 0}，标记已售 ${res.accounts_marked_sold || 0}，核对库存 ${res.stock_checked || 0}，新增差异 ${res.discrepancies_added || 0}`);
+      await Promise.all([_loadStatus(), _loadGoods(false), _loadStats(), _loadDiscrepancies(), _loadSyncLogs()]);
+    } catch (err) {
+      _toast('同步中断（已同步订单已落库缓存，稍后可续传）：' + (err?.message || String(err)));
+      await Promise.all([_loadStatus(), _loadStats(), _loadSyncLogs()]);
+    } finally {
+      btns.forEach(b => { if (b) b.disabled = false; });
+    }
+  }
+
+  function _runQuickBackfillDays(days) {
+    const n = Math.max(1, Number(days || 10));
+    const s = _dateOffsetStr(-(n - 1));
+    const e = _dateOffsetStr(0);
+    if (byId('wzypBackfillStart')) byId('wzypBackfillStart').value = s;
+    if (byId('wzypBackfillEnd')) byId('wzypBackfillEnd').value = e;
+    const syncStockEl = byId('wzypBackfillSyncStock');
+    const syncStock = syncStockEl ? !!syncStockEl.checked : true;
+    // 同步完成后自动切换统计日期到对应近 N 天方便查看
+    if (byId('wzypStatDateFrom')) byId('wzypStatDateFrom').value = s;
+    if (byId('wzypStatDateTo')) byId('wzypStatDateTo').value = e;
+    document.querySelectorAll('#tab-wzyp .wz-preset-btn').forEach(x => {
+      x.classList.toggle('is-active', x.dataset.wzypPreset === `${n}d`);
+    });
+    _toast(`正在回补最近 ${n} 天订单（${s} 至 ${e}），请稍候…`);
+    void _triggerSync({ start_date: s, end_date: e, sync_stock: syncStock });
+  }
+
+  // 绑定事件（仅限定在 #tab-wzyp 内部）
+  document.querySelectorAll('#wzypSubTabs .wz-subtab-btn').forEach(b => {
+    b.addEventListener('click', () => _switchSubTab(b.dataset.wzypSubtab));
+  });
+  byId('wzypBtnJumpDisc')?.addEventListener('click', () => _switchSubTab('sync'));
+  byId('wzypBtnTopSyncNow')?.addEventListener('click', () => { void _triggerSync(); });
+  byId('wzypBtnTopBackfill10d')?.addEventListener('click', () => _runQuickBackfillDays(10));
+  byId('wzypBtnSyncIncremental')?.addEventListener('click', () => { void _triggerSync(); });
+  document.querySelectorAll('#tab-wzyp .wz-quick-backfill').forEach(b => {
+    b.addEventListener('click', () => _runQuickBackfillDays(Number(b.dataset.wzypDays || 10)));
+  });
+  byId('wzypBtnSyncBackfill')?.addEventListener('click', () => {
+    const s = byId('wzypBackfillStart')?.value || '';
+    const e = byId('wzypBackfillEnd')?.value || '';
+    if (!s && !e) { _toast('请先选择回补日期区间'); return; }
+    const syncStock = byId('wzypBackfillSyncStock') ? !!byId('wzypBackfillSyncStock').checked : true;
+    void _triggerSync({ start_date: s, end_date: e, sync_stock: syncStock });
+  });
+  byId('wzypBtnReloadStats')?.addEventListener('click', () => { void _loadStats(); });
+  byId('wzypStatGoodsFilter')?.addEventListener('change', () => { void _loadStats(); });
+  byId('wzypBtnReloadDisc')?.addEventListener('click', () => { void _loadDiscrepancies(); });
+  byId('wzypDiscStatusFilter')?.addEventListener('change', () => { void _loadDiscrepancies(); });
+  byId('wzypBtnRefreshGoodsCatalog')?.addEventListener('click', async () => {
+    const b = byId('wzypBtnRefreshGoodsCatalog');
+    if (b) b.disabled = true;
+    try {
+      await _loadGoods(true);
+      await _loadStatus();
+      _toast('已从链动小铺刷新商品目录');
+    } catch (err) {
+      _toast('刷新失败：' + (err?.message || String(err)));
+    } finally {
+      if (b) b.disabled = false;
+    }
+  });
+
+  document.querySelectorAll('#tab-wzyp .wz-preset-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#tab-wzyp .wz-preset-btn').forEach(x => x.classList.remove('is-active'));
+      btn.classList.add('is-active');
+      const p = btn.dataset.wzypPreset;
+      const df = byId('wzypStatDateFrom');
+      const dt = byId('wzypStatDateTo');
+      if (df && dt) {
+        if (p === 'today') { df.value = _dateOffsetStr(0); dt.value = _dateOffsetStr(0); }
+        else if (p === 'yesterday') { df.value = _dateOffsetStr(-1); dt.value = _dateOffsetStr(-1); }
+        else if (p === '7d') { df.value = _dateOffsetStr(-6); dt.value = _dateOffsetStr(0); }
+        else if (p === '10d') { df.value = _dateOffsetStr(-9); dt.value = _dateOffsetStr(0); }
+        else if (p === '30d') { df.value = _dateOffsetStr(-29); dt.value = _dateOffsetStr(0); }
+        else { df.value = ''; dt.value = ''; }
+      }
+      void _loadStats();
+    });
+  });
+
+  [byId('wzypStatDateFrom'), byId('wzypStatDateTo')].forEach(inp => {
+    inp?.addEventListener('change', () => {
+      document.querySelectorAll('#tab-wzyp .wz-preset-btn').forEach(x => x.classList.remove('is-active'));
+    });
+  });
+
+  byId('wzypBtnSaveConn')?.addEventListener('click', async () => {
+    _setNotice('wzypCfgConnNotice', '');
+    const payload = {
+      base_url: byId('wzypCfgBaseUrl')?.value.trim() || '',
+      proxy_url: byId('wzypCfgProxy')?.value.trim() || '',
+    };
+    const tok = byId('wzypCfgToken')?.value.trim() || '';
+    const ck = byId('wzypCfgCookie')?.value.trim() || '';
+    if (tok) payload.merchant_token = tok;
+    else if (byId('wzypCfgClearToken')?.checked) payload.clear_token = true;
+    if (ck) payload.cookie = ck;
+    else if (byId('wzypCfgClearCookie')?.checked) payload.clear_cookie = true;
+    try {
+      await _api('/api/wzyp/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (byId('wzypCfgToken')) byId('wzypCfgToken').value = '';
+      if (byId('wzypCfgCookie')) byId('wzypCfgCookie').value = '';
+      await _loadStatus();
+      _setNotice('wzypCfgConnNotice', '✅ 连接配置已保存到 .env。', 'good');
+    } catch (err) {
+      _setNotice('wzypCfgConnNotice', '❌ 保存失败：' + (err?.message || String(err)), 'err');
+    }
+  });
+
+  byId('wzypBtnTestConn')?.addEventListener('click', async () => {
+    _setNotice('wzypCfgConnNotice', '正在校验 Merchant-Token 与商品接口连通性…');
+    const payload = {
+      base_url: byId('wzypCfgBaseUrl')?.value.trim() || '',
+      proxy_url: byId('wzypCfgProxy')?.value.trim() || '',
+    };
+    const tok = byId('wzypCfgToken')?.value.trim() || '';
+    const ck = byId('wzypCfgCookie')?.value.trim() || '';
+    if (tok) payload.merchant_token = tok;
+    if (ck) payload.cookie = ck;
+    try {
+      const res = await _api('/api/wzyp/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      _setNotice('wzypCfgConnNotice', `✅ 连接成功！站点 ${res.base_url} 鉴权有效，共检测到 ${res.goods_total} 个商品。`, 'good');
+    } catch (err) {
+      _setNotice('wzypCfgConnNotice', '❌ 连通性检测失败：' + (err?.message || String(err)), 'err');
+    }
+  });
+
+  byId('wzypBtnWzypLogin')?.addEventListener('click', async () => {
+    _setNotice('wzypCfgConnNotice', '正在向链动小铺发起登录…');
+    const payload = {
+      base_url: byId('wzypCfgBaseUrl')?.value.trim() || '',
+      proxy_url: byId('wzypCfgProxy')?.value.trim() || '',
+      save_credentials: !!byId('wzypLoginSaveCreds')?.checked,
+    };
+    const u = byId('wzypLoginUsername')?.value.trim() || '';
+    const p = byId('wzypLoginPassword')?.value || '';
+    const s = byId('wzypLoginSafecode')?.value || '';
+    if (u) payload.username = u;
+    if (p.trim()) payload.password = p;
+    if (s.trim()) payload.safecode = s;
+    try {
+      const res = await _api('/api/wzyp/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (byId('wzypLoginPassword')) byId('wzypLoginPassword').value = '';
+      if (byId('wzypLoginSafecode')) byId('wzypLoginSafecode').value = '';
+      await _loadStatus();
+      _setNotice('wzypCfgConnNotice', `✅ 登录成功（${res.nickname}），新 Merchant-Token 已自动保存。`, 'good');
+    } catch (err) {
+      _setNotice('wzypCfgConnNotice', '❌ 登录失败：' + (err?.message || String(err)), 'err');
+    }
+  });
+
+  byId('wzypBtnSaveSyncCfg')?.addEventListener('click', async () => {
+    _setNotice('wzypCfgSyncNotice', '');
+    try {
+      await _api('/api/wzyp/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sync_enabled: !!byId('wzypCfgSyncEnabled')?.checked,
+          sync_interval_minutes: Number(byId('wzypCfgSyncInterval')?.value || 10),
+          sync_start_date: byId('wzypCfgSyncStartDate')?.value || '',
+          refund_window_hours: Number(byId('wzypCfgRefundHours')?.value || 48),
+          request_delay_ms: Number(byId('wzypCfgDelayMs')?.value || 800),
+        }),
+      });
+      await _loadStatus();
+      _setNotice('wzypCfgSyncNotice', '✅ 定时同步与账本参数已保存并立即生效。', 'good');
+    } catch (err) {
+      _setNotice('wzypCfgSyncNotice', '❌ 保存失败：' + (err?.message || String(err)), 'err');
+    }
+  });
+
+  // 对外钩子：切换到「卡网统计」主标签页时懒加载当前子页数据
+  window.loadWzypShopTab = async function loadWzypShopTab(subTab) {
+    _ensureDefaultDates();
+    if (subTab) _switchSubTab(subTab, { reload: false });
+    try {
+      await _loadStatus();
+      if (activeSubTab === 'stats') await Promise.all([_loadGoods(false), _loadStats()]);
+      else if (activeSubTab === 'sync') await Promise.all([_loadDiscrepancies(), _loadSyncLogs()]);
+      else if (activeSubTab === 'goods') await _loadGoods(false);
+    } catch (err) {
+      _toast('加载卡网数据失败：' + (err?.message || String(err)));
+    }
+  };
+
+  // 从账号工具栏、自动上架弹窗等处一键切到「卡网统计」标签页（支持指定子页）
+  window.openWzypShopTab = function openWzypShopTab(subTab) {
+    if (subTab) _switchSubTab(subTab, { reload: false });
+    if (typeof activateTab === 'function') {
+      activateTab('wzyp');
+    } else {
+      void window.loadWzypShopTab(subTab);
+    }
+  };
+})();
+</script>
