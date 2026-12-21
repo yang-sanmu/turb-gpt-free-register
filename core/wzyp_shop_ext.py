@@ -991,6 +991,7 @@ def execute_auto_list(
     first: bool = False,
     remove_repeat: bool = True,
     lookup_by_keyword: bool = False,
+    clear_account_cost_when_none: bool = False,
     db_module=None,
     client: WzypClient | None = None,
 ) -> dict[str, Any]:
@@ -1087,12 +1088,12 @@ def execute_auto_list(
             remove_repeat=1 if remove_repeat else 0,
         )
 
-        # 上架后拉取该商品在售库存，反绑 remote_card_id，并在发生去重时校验哪些卡密确实在售
+        # 上架后拉取该商品在售库存，反绑 remote_card_id，并在发生去重时按账号分别校验库存核验完整性
         email_to_card_id: dict[str, int] = {}
-        stock_verify_complete = False
+        verified_complete_emails: set[str] = set()
+        circuit_break_exc: Exception | None = None
         try:
             if lookup_by_keyword and len(to_push) <= 5 and hasattr(cli, "list_cards"):
-                all_kw_ok = True
                 for idx, it in enumerate(to_push):
                     em_target = it["email"].lower()
                     page_res = cli.list_cards(
@@ -1104,16 +1105,17 @@ def execute_auto_list(
                         throttle=(idx > 0),
                     )
                     cards_list = page_res.get("list") if isinstance(page_res, dict) else []
-                    if isinstance(page_res, dict) and int(page_res.get("total") or 0) > len(cards_list or []):
-                        all_kw_ok = False
+                    if isinstance(page_res, dict) and int(page_res.get("total") or 0) <= len(cards_list or []):
+                        verified_complete_emails.add(em_target)
                     for card in cards_list or []:
                         em = sale_ext.extract_email_from_line(str(card.get("secret") or ""))
                         cid = int(card.get("id") or 0)
                         if em == em_target and cid > 0 and em not in email_to_card_id:
                             email_to_card_id[em] = cid
-                stock_verify_complete = all_kw_ok
             elif hasattr(cli, "list_all_cards_with_meta"):
                 unsold_cards, stock_verify_complete = cli.list_all_cards_with_meta(gid, status="0", page_size=200, max_pages=30)
+                if stock_verify_complete:
+                    verified_complete_emails.update(it["email"].lower() for it in to_push)
                 for card in unsold_cards:
                     em = sale_ext.extract_email_from_line(str(card.get("secret") or ""))
                     cid = int(card.get("id") or 0)
@@ -1121,12 +1123,16 @@ def execute_auto_list(
                         email_to_card_id[em] = cid
             else:
                 unsold_cards = cli.list_all_cards(gid, status="0", page_size=200, max_pages=30)
-                stock_verify_complete = True
+                verified_complete_emails.update(it["email"].lower() for it in to_push)
                 for card in unsold_cards:
                     em = sale_ext.extract_email_from_line(str(card.get("secret") or ""))
                     cid = int(card.get("id") or 0)
                     if em and cid > 0 and em not in email_to_card_id:
                         email_to_card_id[em] = cid
+        except (WzypAuthError, WzypRateLimitError) as exc:
+            # 鉴权失效或风控限频：记录熔断信号回传调用方，同时先安全落盘已成功添加的卡密防重复推送
+            circuit_break_exc = exc
+            logger.warning("上架后反查卡密 ID 触发鉴权/限流熔断：%s", exc)
         except Exception as exc:
             logger.warning("上架后反查卡密 ID 失败（不影响已上架结果）：%s", exc)
     finally:
@@ -1147,15 +1153,26 @@ def execute_auto_list(
             aid = int(it["id"])
             em_low = it["email"].lower()
             remote_cid = email_to_card_id.get(em_low)
-            # 若远程提示存在去重且全量在售校验成功，未出现在在售库存中的重复项不应误标为「已上架」
-            if has_remote_dups and stock_verify_complete and remote_cid is None:
-                skipped.append({
-                    "id": aid,
-                    "email": it["email"],
-                    "reason": "卡网去重跳过且未在在售库存中找到（可能历史已售出或已存在其他记录）",
-                    "code": "remote_duplicate_not_in_stock",
-                })
-                continue
+            email_verified_complete = em_low in verified_complete_emails
+            # 若远程提示存在去重且该邮箱库存核验完整、未出现在在售库存中，绝不误标为「已上架」；
+            # 若远程明确全部重复（added=0）且反查未完成/失败，同样不得将未核实的重复项直接记为「已上架」。
+            if has_remote_dups and remote_cid is None:
+                if email_verified_complete:
+                    skipped.append({
+                        "id": aid,
+                        "email": it["email"],
+                        "reason": "卡网去重跳过且未在在售库存中找到（可能历史已售出或已存在其他记录）",
+                        "code": "remote_duplicate_not_in_stock",
+                    })
+                    continue
+                if bool(add_res.get("all_duplicate")):
+                    skipped.append({
+                        "id": aid,
+                        "email": it["email"],
+                        "reason": "卡网提示全部重复，但库存反查未完成，暂未标记为已上架",
+                        "code": "remote_duplicate_unverified",
+                    })
+                    continue
             secret_hash = _hash_card_secret(it["card_line"])
             extra: dict[str, Any] = {
                 "sale_goods_id": gid,
@@ -1168,7 +1185,7 @@ def execute_auto_list(
                 target_status=sale_ext.SALE_STATUS_LISTED,
                 target_ids=[aid],
                 now=now,
-                update_cost=(clean_cost is not None),
+                update_cost=(clean_cost is not None or bool(clear_account_cost_when_none)),
                 sale_cost=clean_cost,
                 extra_fields=extra,
             )
@@ -1195,7 +1212,8 @@ def execute_auto_list(
             )
             listed_ids.append(aid)
 
-    return {
+    listed_set = set(listed_ids)
+    out = {
         "goods_id": gid,
         "goods_name": goods_name,
         "listed_count": len(listed_ids),
@@ -1208,8 +1226,12 @@ def execute_auto_list(
         "skipped_count": len(skipped),
         "skipped": skipped[:200],
         "unit_cost": clean_cost,
-        "bound_card_ids": sum(1 for it in to_push if it["email"].lower() in email_to_card_id),
+        "bound_card_ids": sum(1 for it in to_push if int(it["id"]) in listed_set and it["email"].lower() in email_to_card_id),
     }
+    if circuit_break_exc is not None:
+        out["circuit_break_error"] = str(circuit_break_exc)
+        out["circuit_break_kind"] = "auth" if isinstance(circuit_break_exc, WzypAuthError) else "rate_limit"
+    return out
 
 
 # ---------- 利润计算与成本联动 ----------

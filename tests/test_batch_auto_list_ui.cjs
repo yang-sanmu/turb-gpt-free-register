@@ -161,5 +161,32 @@ function makeHarness() {
   );
   assert.match(cellWait, /复查Plus 55s/);
 
+  // P0-01: Single-row trigger on one-stop without existing job MUST pass explicit mode='manual' and account_ids=[aid]
+  h.requests.length = 0;
+  await h.ctx.window.triggerBatchAutoListSingle('one_stop', 88, 77, 0, 'refreshOneStopProgress');
+  h.getEl('balGoodsSelect').value = '1001';
+  h.getEl('balSubmitBtn').listeners.click();
+  await new Promise(r => setTimeout(r, 10));
+  const singleStart = h.requests.find(r => r.url === '/api/wzyp/batch-list/start');
+  assert.ok(singleStart, 'single-row start request should be sent');
+  const singleBody = JSON.parse(singleStart.opts.body);
+  assert.equal(singleBody.mode, 'manual');
+  assert.deepEqual(singleBody.account_ids, [77]);
+
+  // 强P1-01: Empty filter array [] MUST NOT collapse to null or expand to entire batch
+  h.requests.length = 0;
+  await h.ctx.window.openBatchAutoListDialog({ sourceType: 'extract_link', sourceRunId: 12, accountIds: [], label: '当前筛选 0 个' });
+  assert.equal(h.requests.filter(r => r.url === '/api/wzyp/batch-list/preview').length, 0);
+  assert.equal(h.getEl('balSubmitBtn').disabled, true);
+  h.getEl('balGoodsSelect').value = '1001';
+  h.getEl('balSubmitBtn').listeners.click();
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(h.requests.filter(r => r.url === '/api/wzyp/batch-list/start').length, 0);
+
+  // 强P1-01 & 强P1-06 & 强P1-10 template guards
+  assert.match(extractHtml, /当前筛选结果为空，暂无可上架账号/);
+  assert.match(barHtml, /disabled title="当前任务已暂停/);
+  assert.match(oneStopHtml, /if \(!osAutoListConfigured\)/);
+
   console.log('test_batch_auto_list_ui.cjs OK');
 })();

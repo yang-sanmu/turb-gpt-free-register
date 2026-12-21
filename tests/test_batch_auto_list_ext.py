@@ -487,7 +487,9 @@ class BatchAutoListTests(unittest.TestCase):
         self.assertEqual(retry_res["retried_count"], 1)
         self.assertEqual(self._get_item(jid, a1)["status"], bal.ITEM_STATUS_QUEUED_REFRESH)
 
-        def fake_live_ok(**kwargs):
+        def fake_live_ok(account_id=None, **kwargs):
+            if account_id:
+                db.update_account_plan_check(account_id, result={"ok": True, "current_plan_type": "plus"})
             return {"accepted": True, "future": _done_future({"ok": True, "status": "live", "plan_result": {"ok": True, "current_plan_type": "plus"}})}
 
         with patch("core.live_check_service.enqueue_account_live_check", side_effect=fake_live_ok):
@@ -701,6 +703,489 @@ class BatchAutoListTests(unittest.TestCase):
             ).fetchone()[0]
         self.assertEqual(active_cnt, 0)
         self.assertEqual(failed_cnt, 1)
+
+    def test_p0_single_account_manual_on_active_one_stop_does_not_enable_auto_stream(self):
+        """P0-01：运行中一条龙点单行上架，不得静默开启整批 auto_stream 订阅。"""
+        a1 = self._insert_account("p0a@example.test", plan="plus", otp_url="https://otp.example.test/view?e=p0a")
+        a2 = self._insert_account("p0b@example.test", plan="plus", otp_url="https://otp.example.test/view?e=p0b")
+        rid = self._seed_one_stop_run([(a1, "p0a@example.test"), (a2, "p0b@example.test")], status="running", succeeded_ids={a1})
+
+        res = bal.start_batch_auto_list(
+            source_type=bal.SOURCE_ONE_STOP,
+            source_run_id=rid,
+            options={"goods_id": 1001},
+            account_ids=[a1],
+            start_workers=False,
+            db_module=db,
+        )
+        jid = res["job"]["id"]
+        self.assertEqual(res["job"]["mode"], bal.JOB_MODE_MANUAL)
+
+        ctx = one_stop_service._RunContextImpl(
+            run_id=rid, provider_name="sboai_upi", items=[], options={}, provider_options={}, control=None,
+        )
+        with patch.object(bal, "ensure_workers_started"):
+            self.assertTrue(ctx.mark_item_succeeded(a2, paid_at=db._now()))
+
+        job_detail = bal.get_job(jid, include_items=True, db_module=db)
+        self.assertEqual([it["account_id"] for it in job_detail["items"]], [a1])
+
+    def test_p1_02_grouped_goods_and_cost_do_not_overwrite_inflight_items(self):
+        """强P1-02：同批次先后对子集 A/B 选择不同商品与成本，实际推送分别按各自商品与成本执行。"""
+        self.fake_cli.goods.append({
+            "id": 1002,
+            "goods_key": "g1002",
+            "name": "ChatGPT Plus 高价档",
+            "category_id": 10,
+            "price": 25.0,
+            "cost_price": 0,
+            "status": 1,
+            "sell_count": 0,
+            "extend": {"stock_count": 0},
+        })
+        self.fake_cli.unsold_cards[1002] = []
+        shop.refresh_goods_catalog(db_module=db, client=self.fake_cli)
+
+        a1 = self._insert_account("grp1@example.test", plan="plus", otp_url="https://otp.example.test/view?e=g1")
+        a2 = self._insert_account("grp2@example.test", plan="plus", otp_url="https://otp.example.test/view?e=g2")
+        rid = self._seed_extract_run([(a1, "grp1@example.test"), (a2, "grp2@example.test")])
+
+        r1 = bal.start_batch_auto_list(
+            source_type=bal.SOURCE_EXTRACT_LINK,
+            source_run_id=rid,
+            options={"goods_id": 1001, "unit_cost": 1.0},
+            account_ids=[a1],
+            start_workers=False,
+            db_module=db,
+        )
+        jid = r1["job"]["id"]
+        bal._mark_item_queued_list_in_db(db, item_id=self._get_item(jid, a1)["id"], plan_detected="plus", at_refreshed=1)
+
+        bal.start_batch_auto_list(
+            source_type=bal.SOURCE_EXTRACT_LINK,
+            source_run_id=rid,
+            options={"goods_id": 1002, "unit_cost": 2.0},
+            account_ids=[a2],
+            start_workers=False,
+            db_module=db,
+        )
+        bal._mark_item_queued_list_in_db(db, item_id=self._get_item(jid, a2)["id"], plan_detected="plus", at_refreshed=1)
+
+        # 消费器按 (goods_id, unit_cost) 分组领取并推送
+        claimed1 = bal._claim_next_shop_batch(db)
+        self.assertIsNotNone(claimed1)
+        self.assertEqual([it["account_id"] for it in claimed1[1]], [a1])
+        bal._process_shop_batch(claimed1[0], claimed1[1], db_module=db, client=self.fake_cli)
+
+        claimed2 = bal._claim_next_shop_batch(db)
+        self.assertIsNotNone(claimed2)
+        self.assertEqual([it["account_id"] for it in claimed2[1]], [a2])
+        bal._process_shop_batch(claimed2[0], claimed2[1], db_module=db, client=self.fake_cli)
+
+        acc1 = db.get_account(a1)
+        acc2 = db.get_account(a2)
+        self.assertEqual(acc1["sale_goods_id"], 1001)
+        self.assertEqual(acc1["sale_cost"], 1.0)
+        self.assertEqual(acc2["sale_goods_id"], 1002)
+        self.assertEqual(acc2["sale_cost"], 2.0)
+
+    def test_p1_03_skip_confirmed_plus_never_bypasses_plan_502_or_401_or_explicit_free(self):
+        """强P1-03：勾选 skip_confirmed_plus 时，历史 Plus 不得绕过本次 502/401 套餐重查，明确 free 也不被旧字段覆盖。"""
+        old_ts = (datetime.now() - timedelta(hours=30)).isoformat(timespec="seconds")
+        a1 = self._insert_account(
+            "skip502@example.test",
+            plan="plus",
+            live_status="live",
+            live_ok=True,
+            live_checked_at=old_ts,
+            otp_url="https://otp.example.test/view?e=s502",
+        )
+        a2 = self._insert_account(
+            "skip401@example.test",
+            plan="plus",
+            live_status="live",
+            live_ok=True,
+            live_checked_at=old_ts,
+            otp_url="https://otp.example.test/view?e=s401",
+        )
+        rid = self._seed_extract_run([(a1, "skip502@example.test"), (a2, "skip401@example.test")])
+        res = bal.start_batch_auto_list(
+            source_type=bal.SOURCE_EXTRACT_LINK,
+            source_run_id=rid,
+            options={"goods_id": 1001, "skip_confirmed_plus": True, "max_retries": 2, "retry_base_delay_sec": 5},
+            start_workers=False,
+            db_module=db,
+        )
+        jid = res["job"]["id"]
+        self.assertEqual(self._get_item(jid, a1)["status"], bal.ITEM_STATUS_QUEUED_REFRESH)
+
+        # 场景 1：刷新 AT 成功（写新 live_checked_at），套餐查询 502（保留历史 current_plan_type=plus）
+        def _live_502(account_id, **kwargs):
+            db.update_account_liveness(account_id, {"ok": True, "status": "live", "access_token": _make_jwt(3600)})
+            db.update_account_plan_check(account_id, result={"ok": False, "http_status": 502, "error": "upstream 502"})
+            return {"accepted": True, "future": _done_future({"ok": True, "status": "live", "plan_result": {"ok": False, "http_status": 502, "error": "upstream 502"}})}
+
+        with patch("core.live_check_service.enqueue_account_live_check", side_effect=_live_502):
+            st1 = bal._run_refresh_step_for_item(self._get_job_row(jid), self._get_item(jid, a1), db_module=db)
+        self.assertEqual(st1, bal.ITEM_STATUS_WAITING_DELAY)
+        self.assertEqual(self._get_item(jid, a1)["next_action"], bal.ACTION_RECHECK_PLAN)
+
+        # 下一次必须真正走 plan_check_service，而不是凭历史 Plus 跳过！且若本次明确返回 free，不得被旧 has_active_subscription 覆盖
+        plan_calls = []
+
+        def _plan_free(account_id, **kwargs):
+            plan_calls.append(account_id)
+            return {"accepted": True, "future": _done_future({"ok": True, "current_plan_type": "free", "has_active_subscription": False})}
+
+        with patch("core.plan_check_service.enqueue_account_plan_check", side_effect=_plan_free):
+            st2 = bal._run_refresh_step_for_item(self._get_job_row(jid), self._get_item(jid, a1), db_module=db)
+        self.assertEqual(plan_calls, [a1])
+        self.assertNotEqual(st2, bal.ITEM_STATUS_QUEUED_LIST)
+
+        # 场景 2：刷新 AT 成功但套餐返回 401 -> 必须回退 refresh_at 重新走 live_check_service，不得凭历史 Plus 放行
+        def _live_401(account_id, **kwargs):
+            db.update_account_liveness(account_id, {"ok": True, "status": "live", "access_token": _make_jwt(3600)})
+            db.update_account_plan_check(account_id, result={"ok": False, "http_status": 401, "error": "HTTP 401", "needs_live_check": True})
+            return {"accepted": True, "future": _done_future({"ok": True, "status": "live", "plan_result": {"ok": False, "http_status": 401, "needs_live_check": True, "error": "HTTP 401"}})}
+
+        with patch("core.live_check_service.enqueue_account_live_check", side_effect=_live_401):
+            st_401 = bal._run_refresh_step_for_item(self._get_job_row(jid), self._get_item(jid, a2), db_module=db)
+        self.assertEqual(st_401, bal.ITEM_STATUS_WAITING_DELAY)
+        self.assertEqual(self._get_item(jid, a2)["next_action"], bal.ACTION_REFRESH_AT)
+
+        relogin_calls = []
+
+        def _live_relogin(account_id, **kwargs):
+            relogin_calls.append(account_id)
+            return {"accepted": True, "future": _done_future({"ok": True, "status": "live", "plan_result": {"ok": True, "current_plan_type": "plus"}})}
+
+        with patch("core.live_check_service.enqueue_account_live_check", side_effect=_live_relogin):
+            st_ok = bal._run_refresh_step_for_item(self._get_job_row(jid), self._get_item(jid, a2), db_module=db)
+        self.assertEqual(relogin_calls, [a2])
+        self.assertEqual(st_ok, bal.ITEM_STATUS_QUEUED_LIST)
+
+    def test_p1_04_manual_retry_preserves_free_recheck_context_no_second_delay(self):
+        """强P1-04：recheck_free_plan 失败后手动补查复用同 AT 时，保留 free_rechecked=1，确认 free 直接收口 not_plus。"""
+        a1 = self._insert_account("freectx@example.test", plan="free", otp_url="https://otp.example.test/view?e=fc1")
+        rid = self._seed_extract_run([(a1, "freectx@example.test")])
+        res = bal.start_batch_auto_list(
+            source_type=bal.SOURCE_EXTRACT_LINK,
+            source_run_id=rid,
+            options={"goods_id": 1001, "max_retries": 0, "free_recheck_delay_sec": 60},
+            start_workers=False,
+            db_module=db,
+        )
+        jid = res["job"]["id"]
+
+        with patch("core.live_check_service.enqueue_account_live_check", return_value={"accepted": True, "future": _done_future({"ok": True, "status": "live", "plan_result": {"ok": True, "current_plan_type": "free"}})}):
+            st1 = bal._run_refresh_step_for_item(self._get_job_row(jid), self._get_item(jid, a1), db_module=db)
+        self.assertEqual(st1, bal.ITEM_STATUS_WAITING_DELAY)
+        self.assertEqual(self._get_item(jid, a1)["next_action"], bal.ACTION_RECHECK_FREE_PLAN)
+        self.assertEqual(self._get_item(jid, a1)["free_rechecked"], 1)
+
+        # 自动复查返回 502 且 max_retries=0 -> failed
+        with patch("core.plan_check_service.enqueue_account_plan_check", return_value={"accepted": True, "future": _done_future({"ok": False, "http_status": 502, "error": "502"})}):
+            st2 = bal._run_refresh_step_for_item(self._get_job_row(jid), self._get_item(jid, a1), db_module=db)
+        self.assertEqual(st2, bal.ITEM_STATUS_FAILED)
+
+        # 手动补上架 -> 保留 recheck_free_plan 与 free_rechecked=1，不重新登录且不再触发第二次 60s 延时
+        bal.retry_failed_items(jid, account_ids=[a1], start_workers=False, db_module=db)
+        it_retried = self._get_item(jid, a1)
+        self.assertEqual(it_retried["next_action"], bal.ACTION_RECHECK_FREE_PLAN)
+        self.assertEqual(it_retried["free_rechecked"], 1)
+
+        with patch("core.live_check_service.enqueue_account_live_check") as mock_live, \
+             patch("core.plan_check_service.enqueue_account_plan_check", return_value={"accepted": True, "future": _done_future({"ok": True, "current_plan_type": "free"})}):
+            st3 = bal._run_refresh_step_for_item(self._get_job_row(jid), self._get_item(jid, a1), db_module=db)
+        mock_live.assert_not_called()
+        self.assertEqual(st3, bal.ITEM_STATUS_NOT_PLUS)
+
+    def test_p1_05_paused_stream_records_arrivals_and_midrun_enable_reconciles_race(self):
+        """强P1-05：暂停期间到账不遗漏，且中途开启流式任务在写事务内补齐已到账账号。"""
+        a1 = self._insert_account("strm1@example.test", otp_url="https://otp.example.test/view?e=st1")
+        a2 = self._insert_account("strm2@example.test", otp_url="https://otp.example.test/view?e=st2")
+        a3 = self._insert_account("strm3@example.test", otp_url="https://otp.example.test/view?e=st3")
+        rid = self._seed_one_stop_run([(a1, "strm1@example.test"), (a2, "strm2@example.test"), (a3, "strm3@example.test")], status="running", succeeded_ids={a1})
+
+        job = bal.ensure_one_stop_stream_job(rid, {"goods_id": 1001, "initial_delay_sec": 0}, db_module=db, start_workers=False)
+        jid = job["id"]
+        bal.pause_job(jid, reason="限流熔断", db_module=db)
+
+        # 暂停期间 a2 到账 -> 幂等入队且保持 paused 不擅自唤醒
+        ctx = one_stop_service._RunContextImpl(
+            run_id=rid, provider_name="sboai_upi", items=[], options={}, provider_options={}, control=None,
+        )
+        with patch.object(bal, "ensure_workers_started") as mock_wake:
+            self.assertTrue(ctx.mark_item_succeeded(a2, paid_at=db._now()))
+        mock_wake.assert_not_called()
+        self.assertEqual(bal.get_job(jid, include_items=False, db_module=db)["status"], bal.JOB_STATUS_PAUSED)
+        self.assertEqual(self._get_item(jid, a2)["status"], bal.ITEM_STATUS_QUEUED_REFRESH)
+
+        # 若 a3 直接写入 one_stop_items.succeeded（模拟极端窗口），resume_job 也会幂等补齐
+        with closing(one_stop_service._conn()) as conn, conn:
+            conn.execute("UPDATE one_stop_items SET status='succeeded', completed_at=? WHERE run_id=? AND account_id=?", (db._now(), rid, a3))
+        bal.resume_job(jid, db_module=db, start_workers=False)
+        j_after = bal.get_job(jid, include_items=True, db_module=db)
+        self.assertEqual({it["account_id"] for it in j_after["items"]}, {a1, a2, a3})
+
+    def test_p1_06_stop_pause_retry_isolation_and_stopped_restart_recovery(self):
+        """强P1-06：停止/熔断隔离、单行重试不恢复旧在途项或流式订阅、stopped 重启恢复可重试。"""
+        a1 = self._insert_account("iso1@example.test", plan="plus", otp_url="https://otp.example.test/view?e=i1")
+        a2 = self._insert_account("iso2@example.test", plan="plus", otp_url="https://otp.example.test/view?e=i2")
+        a3 = self._insert_account("iso3@example.test", plan="plus", otp_url="https://otp.example.test/view?e=i3")
+        rid = self._seed_one_stop_run(
+            [(a1, "iso1@example.test"), (a2, "iso2@example.test"), (a3, "iso3@example.test")],
+            status="running",
+            succeeded_ids={a1, a2},
+        )
+        job = bal.ensure_one_stop_stream_job(rid, {"goods_id": 1001, "initial_delay_sec": 0}, db_module=db, start_workers=False)
+        jid = job["id"]
+
+        # 领取 a1 进入 refreshing_at，a2 保持 queued_refresh -> 停止整个任务
+        job_row, item_a1 = bal._claim_next_due_refresh_item(db)
+        self.assertEqual(item_a1["account_id"], a1)
+        bal.stop_job(jid, db_module=db)
+        self.assertEqual(bal.get_job(jid, include_items=False, db_module=db)["mode"], bal.JOB_MODE_MANUAL)
+
+        # 路径 A & B：在 a1 返回之前，仅对 a2 点单行重试 -> 父任务保持 manual，且 a1 返回 Plus 仍按 stop_requested 收口为 failed
+        bal.retry_failed_items(jid, account_ids=[a2], start_workers=False, db_module=db)
+        self.assertEqual(bal.get_job(jid, include_items=False, db_module=db)["mode"], bal.JOB_MODE_MANUAL)
+
+        with patch("core.live_check_service.enqueue_account_live_check", return_value={"accepted": True, "future": _done_future({"ok": True, "status": "live", "plan_result": {"ok": True, "current_plan_type": "plus"}})}):
+            st_a1 = bal._run_refresh_step_for_item(job_row, item_a1, db_module=db)
+        self.assertEqual(st_a1, bal.ITEM_STATUS_FAILED)
+        self.assertEqual(self._get_item(jid, a1)["status"], bal.ITEM_STATUS_FAILED)
+
+        # 新到账 a3 不应被静默纳入已停止后的任务
+        ctx = one_stop_service._RunContextImpl(
+            run_id=rid, provider_name="sboai_upi", items=[], options={}, provider_options={}, control=None,
+        )
+        self.assertTrue(ctx.mark_item_succeeded(a3, paid_at=db._now()))
+        self.assertNotIn(a3, {it["account_id"] for it in bal.get_job(jid, include_items=True, db_module=db)["items"]})
+
+        # 路径 C：熔断暂停后，retry_failed_items 不得静默解除暂停
+        bal.pause_job(jid, reason="鉴权失效", db_module=db)
+        with self.assertRaises(ValueError):
+            bal.retry_failed_items(jid, account_ids=[a1], start_workers=False, db_module=db)
+        self.assertEqual(bal.get_job(jid, include_items=False, db_module=db)["status"], bal.JOB_STATUS_PAUSED)
+
+        # 路径 D：stopped 下仍在 refreshing_at 的项经进程重启恢复，应收口为可重试 failed 而非悬挂 queued_refresh
+        bal.stop_job(jid, db_module=db)
+        with db._LOCK, closing(db._sqlite_conn()) as conn, conn:
+            conn.execute("UPDATE wzyp_batch_list_items SET status = ? WHERE job_id = ? AND account_id = ?", (bal.ITEM_STATUS_REFRESHING_AT, jid, a1))
+        bal.recover_interrupted_jobs(db_module=db, start_workers=False)
+        self.assertEqual(self._get_item(jid, a1)["status"], bal.ITEM_STATUS_FAILED)
+        retry_rec = bal.retry_failed_items(jid, account_ids=[a1], start_workers=False, db_module=db)
+        self.assertEqual(retry_rec["retried_count"], 1)
+
+    def test_p1_07_shop_batch_rechecks_local_deactivated_and_free_before_push(self):
+        """强P1-07：排队等待期间账号变为 free 或 deactivated，推送前本地复核必须拦截不上架。"""
+        a1 = self._insert_account("chg1@example.test", plan="plus", otp_url="https://otp.example.test/view?e=c1")
+        a2 = self._insert_account("chg2@example.test", plan="plus", otp_url="https://otp.example.test/view?e=c2")
+        rid = self._seed_extract_run([(a1, "chg1@example.test"), (a2, "chg2@example.test")])
+        res = bal.start_batch_auto_list(
+            source_type=bal.SOURCE_EXTRACT_LINK,
+            source_run_id=rid,
+            options={"goods_id": 1001},
+            start_workers=False,
+            db_module=db,
+        )
+        jid = res["job"]["id"]
+        bal._mark_item_queued_list_in_db(db, item_id=self._get_item(jid, a1)["id"], plan_detected="plus", at_refreshed=1)
+        bal._mark_item_queued_list_in_db(db, item_id=self._get_item(jid, a2)["id"], plan_detected="plus", at_refreshed=1)
+
+        # 模拟暂停期间 a1 降为 free，a2 被标为 deactivated
+        db.update_account_plan_check(a1, result={"ok": True, "current_plan_type": "free", "has_active_subscription": False})
+        db.update_account_liveness(a2, {"ok": False, "status": "deactivated", "error": "account_deactivated"})
+
+        job_row, batch_items = bal._claim_next_shop_batch(db)
+        bal._process_shop_batch(job_row, batch_items, db_module=db, client=self.fake_cli)
+        self.assertEqual(self._get_item(jid, a1)["status"], bal.ITEM_STATUS_NOT_PLUS)
+        self.assertEqual(self._get_item(jid, a2)["status"], bal.ITEM_STATUS_SKIPPED)
+        self.assertEqual(self._get_item(jid, a2)["skip_code"], "deactivated")
+        self.assertEqual([c for c in self.fake_cli.calls if c[0] == "add_cards"], [])
+
+    def test_p1_08_blank_cost_clears_stale_account_sale_cost_for_dynamic_inheritance(self):
+        """强P1-08：带旧显式 sale_cost 的账号重新上架且本批成本留空时，必须清除旧成本以真正动态继承商品默认成本。"""
+        a1 = self._insert_account("oldcost1@example.test", plan="plus", otp_url="https://otp.example.test/view?e=oc1")
+        a2 = self._insert_account("oldcost2@example.test", plan="plus", otp_url="https://otp.example.test/view?e=oc2")
+        sale_ext.update_accounts_sale_cost_by_ids(db, account_ids=[a1, a2], sale_cost=9.5)
+        sale_ext.update_accounts_sale_status_by_ids(db, status="unlisted", account_ids=[a1, a2])
+        self.assertEqual(db.get_account(a1)["sale_cost"], 9.5)
+        self.assertEqual(db.get_account(a2)["sale_cost"], 9.5)
+
+        rid = self._seed_extract_run([(a1, "oldcost1@example.test"), (a2, "oldcost2@example.test")])
+        res = bal.start_batch_auto_list(
+            source_type=bal.SOURCE_EXTRACT_LINK,
+            source_run_id=rid,
+            options={"goods_id": 1001, "unit_cost": None},
+            start_workers=False,
+            db_module=db,
+        )
+        jid = res["job"]["id"]
+        bal._mark_item_queued_list_in_db(db, item_id=self._get_item(jid, a1)["id"], plan_detected="plus", at_refreshed=1)
+        bal._mark_item_queued_list_in_db(db, item_id=self._get_item(jid, a2)["id"], plan_detected="plus", at_refreshed=1)
+        job_row, batch_items = bal._claim_next_shop_batch(db)
+        bal._process_shop_batch(job_row, batch_items, db_module=db, client=self.fake_cli)
+
+        for aid in (a1, a2):
+            acc = db.get_account(aid)
+            self.assertEqual(acc["sale_status"], "listed")
+            self.assertIsNone(acc.get("sale_cost"))
+            with closing(db._sqlite_conn()) as conn:
+                lst = conn.execute("SELECT unit_cost FROM wzyp_listings WHERE account_id = ? AND status = 'listed'", (aid,)).fetchone()
+            self.assertIsNone(lst["unit_cost"])
+
+        # 联动验证：商品默认成本 4.2 -> 8.3 时，已售账号 a1 的利润与未售封号账号 a2 的亏损均动态采用最新默认成本（而非旧 9.5）
+        from core import ban_monitor_ext
+        ban_monitor_ext._reset_state_for_tests()
+        ban_monitor_ext.ensure_ban_schema(db)
+        now_sec = db._now()
+        now_ts_i = int(time.time())
+        with db._LOCK, closing(db._sqlite_conn()) as conn, conn:
+            conn.execute(
+                """
+                INSERT INTO wzyp_orders(
+                    trade_no, goods_id, goods_key, goods_name, quantity, sendout, reissue_sendout,
+                    total_amount, fee, fee_payer, coupon_price, parent_id, parent_amount, net_income,
+                    total_cost, cost_source, profit, missing_cost_count, remote_status, refund_resolution,
+                    create_time, success_time, order_date, finalized, cards_count, matched_account_count,
+                    raw_meta_json, synced_at, updated_at
+                ) VALUES('T_DYN_1', 1001, 'g1001', 'ChatGPT Plus 成品号', 1, 1, 0,
+                         18.0, 0.0, 0, 0.0, 0, 0.0, 18.0,
+                         4.2, 'goods_default', 13.8, 0, 1, '',
+                         ?, ?, ?, 1, 1, 1, '{}', ?, ?)
+                """,
+                (now_ts_i, now_ts_i, now_sec[:10], now_sec, now_sec),
+            )
+            conn.execute(
+                """
+                INSERT INTO wzyp_order_items(
+                    trade_no, item_index, goods_id, email, account_id, card_secret_hash,
+                    unit_cost, cost_source, allocated_income, allocated_fee, allocated_profit,
+                    matched, updated_at
+                ) VALUES('T_DYN_1', 0, 1001, 'oldcost1@example.test', ?, 'h1',
+                         4.2, 'goods_default', 18.0, 0.0, 13.8, 1, ?)
+                """,
+                (a1, now_sec),
+            )
+            conn.execute(
+                """
+                INSERT INTO ban_email_events(
+                    cloudmail_email_id, case_id, send_email, subject, to_email, target_email,
+                    recipient_source, ban_ts, ban_at_utc, ban_at_local, ban_date, account_id,
+                    account_plan, account_paid_at, sale_status_at_ban, marked_deactivated,
+                    stock_cleanup_status, stock_deleted_count, deleted_goods_id, deleted_goods_name,
+                    deleted_card_ids_json, stock_cleanup_error, stock_cleaned_at, manual_loss_cost,
+                    raw_meta_json, created_at, updated_at
+                ) VALUES(99001, 'c1', 'noreply@openai.com', 'Your account has been deactivated',
+                         'oldcost2@example.test', 'oldcost2@example.test', 'to', ?, ?, ?, ?, ?,
+                         'plus', '', 'listed', 1, 'skipped', 0, 1001, 'ChatGPT Plus 成品号',
+                         '[]', '', '', NULL, '{}', ?, ?)
+                """,
+                (now_ts_i, now_sec, now_sec, now_sec[:10], a2, now_sec, now_sec),
+            )
+
+        st_before = shop.get_profit_stats(db_module=db)
+        self.assertAlmostEqual(st_before["orders"][0]["profit"], 13.8, places=2)
+        self.assertAlmostEqual(st_before["kpi"]["net_profit"], 9.6, places=2)  # 18.0 - 4.2(订单成本) - 4.2(未售封号亏损)
+        with closing(db._sqlite_conn()) as conn:
+            bl_before = ban_monitor_ext.compute_unsold_ban_loss_in_conn(conn)
+        self.assertAlmostEqual(bl_before["ban_loss"], 4.2, places=2)
+        self.assertEqual(bl_before["loss_items"][0]["cost_source"], "goods_default")
+
+        shop.update_goods_config(1001, default_cost=8.3, db_module=db)
+        st_after = shop.get_profit_stats(db_module=db)
+        self.assertAlmostEqual(st_after["orders"][0]["profit"], 9.7, places=2)
+        self.assertAlmostEqual(st_after["kpi"]["net_profit"], 1.4, places=2)  # 18.0 - 8.3(订单成本) - 8.3(未售封号亏损)
+        with closing(db._sqlite_conn()) as conn:
+            bl_after = ban_monitor_ext.compute_unsold_ban_loss_in_conn(conn)
+        self.assertAlmostEqual(bl_after["ban_loss"], 8.3, places=2)
+        self.assertEqual(bl_after["loss_items"][0]["cost_source"], "goods_default")
+        ban_monitor_ext._reset_state_for_tests()
+
+    def test_p1_09_keyword_lookup_circuit_breaks_and_never_falsely_lists_unverified_dups(self):
+        """强P1-09：关键词反查遇限流必须触发熔断且不得把未核实重复卡密标为已上架；单邮箱核验完整性相互独立。"""
+        a1 = self._insert_account("dup1@example.test", plan="plus", otp_url="https://otp.example.test/view?e=d1")
+        a2 = self._insert_account("dup2@example.test", plan="plus", otp_url="https://otp.example.test/view?e=d2")
+        rid = self._seed_extract_run([(a1, "dup1@example.test"), (a2, "dup2@example.test")])
+        res = bal.start_batch_auto_list(
+            source_type=bal.SOURCE_EXTRACT_LINK,
+            source_run_id=rid,
+            options={"goods_id": 1001},
+            start_workers=False,
+            db_module=db,
+        )
+        jid = res["job"]["id"]
+        bal._mark_item_queued_list_in_db(db, item_id=self._get_item(jid, a1)["id"], plan_detected="plus", at_refreshed=1)
+
+        # 场景 A：all_duplicate=True + list_cards 抛 WzypRateLimitError -> 必须熔断暂停且不得标 listed
+        def _all_dup_add(goods_id, content, first=0, remove_repeat=1):
+            return {"code": 0, "msg": "去重后没有可添加的卡密", "total": 1, "duplicate": 1, "added": 0, "all_duplicate": True}
+
+        def _rate_limit_list(*args, **kwargs):
+            raise WzypRateLimitError("关键词反查触发频率校验")
+
+        job_row, batch_a1 = bal._claim_next_shop_batch(db)
+        with patch.object(self.fake_cli, "add_cards", side_effect=_all_dup_add), \
+             patch.object(self.fake_cli, "list_cards", side_effect=_rate_limit_list):
+            bal._process_shop_batch(job_row, batch_a1, db_module=db, client=self.fake_cli)
+
+        self.assertEqual(bal.get_job(jid, include_items=False, db_module=db)["status"], bal.JOB_STATUS_PAUSED)
+        self.assertIn("频率校验", bal.get_job(jid, include_items=False, db_module=db)["pause_reason"])
+        self.assertEqual(self._get_item(jid, a1)["status"], bal.ITEM_STATUS_QUEUED_LIST)
+        self.assertEqual(db.get_account(a1)["sale_status"], "unlisted")
+
+        # 场景 B：同一批 [a1, a2] 全重复，a1 核验完整为空，a2 分页不完整 -> a1 标 skipped，a2 标 failed，均不得误标 listed
+        bal.resume_job(jid, db_module=db, start_workers=False)
+        bal._mark_item_queued_list_in_db(db, item_id=self._get_item(jid, a2)["id"], plan_detected="plus", at_refreshed=1)
+
+        def _partial_list(goods_id, *, keywords="", **kwargs):
+            if "dup1@example.test" in keywords:
+                return {"total": 0, "list": []}
+            return {"total": 30, "list": [{"id": 999, "secret": "other@example.test---p---t---u"}]}
+
+        job_row2, batch_both = bal._claim_next_shop_batch(db)
+        with patch.object(self.fake_cli, "add_cards", side_effect=_all_dup_add), \
+             patch.object(self.fake_cli, "list_cards", side_effect=_partial_list):
+            bal._process_shop_batch(job_row2, batch_both, db_module=db, client=self.fake_cli)
+
+        self.assertEqual(self._get_item(jid, a1)["status"], bal.ITEM_STATUS_SKIPPED)
+        self.assertEqual(self._get_item(jid, a1)["skip_code"], "remote_duplicate_not_in_stock")
+        self.assertEqual(self._get_item(jid, a2)["status"], bal.ITEM_STATUS_FAILED)
+        self.assertEqual(db.get_account(a1)["sale_status"], "unlisted")
+        self.assertEqual(db.get_account(a2)["sale_status"], "unlisted")
+
+    def test_p1_10_one_stop_start_wzyp_config_error_returns_http_400(self):
+        """强P1-10：一条龙启动时小铺未配置或商品不存在，接口必须返回 HTTP 400 而非 500。"""
+        from core import one_stop_providers
+
+        a1 = self._insert_account("os400@example.test", access_token=_make_jwt(3600), otp_url="https://otp.example.test/view?e=400")
+        app = create_app(auth_code="test-auth")
+        app.config["TESTING"] = True
+        client = app.test_client()
+        headers = {"X-Auth-Code": "test-auth", "Accept-Encoding": "identity"}
+        prov = one_stop_providers.active_provider()
+
+        with patch.object(prov, "validate_run_options", return_value={"skip_remote_succeeded": True}):
+            # 商品不存在 -> 400
+            r_missing_goods = client.post(
+                "/api/one-stop/runs",
+                json={"scope": "selected", "account_ids": [a1], "skip_succeeded": False, "auto_list": {"enabled": True, "goods_id": 999999}},
+                headers=headers,
+            )
+            self.assertEqual(r_missing_goods.status_code, 400)
+            self.assertFalse(r_missing_goods.get_json()["ok"])
+
+            # 未配置小铺凭证 -> 400
+            with patch.object(wzyp_cfg, "WZYP_MERCHANT_TOKEN", ""):
+                r_no_cfg = client.post(
+                    "/api/one-stop/runs",
+                    json={"scope": "selected", "account_ids": [a1], "skip_succeeded": False, "auto_list": {"enabled": True, "goods_id": 1001}},
+                    headers=headers,
+                )
+            self.assertEqual(r_no_cfg.status_code, 400)
+            self.assertFalse(r_no_cfg.get_json()["ok"])
 
 
 if __name__ == "__main__":

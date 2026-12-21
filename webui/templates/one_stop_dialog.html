@@ -840,8 +840,13 @@
     if (submitBtn) submitBtn.disabled = true;
     try {
       const body = _buildSelectionPayload();
-      if (body.auto_list?.enabled && !body.auto_list.goods_id) {
-        throw new Error('已勾选自动上架小铺，请先选择目标上架商品');
+      if (body.auto_list?.enabled) {
+        if (!osAutoListConfigured) {
+          throw new Error('尚未配置链动小铺连接凭证，请先在「卡网统计 → 连接配置」完成配置');
+        }
+        if (!body.auto_list.goods_id) {
+          throw new Error('已勾选自动上架小铺，请先选择目标上架商品');
+        }
       }
       const res = await _postJson('/api/one-stop/runs', body);
       document.getElementById('oneStopStartDialog')?.close();

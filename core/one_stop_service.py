@@ -241,10 +241,14 @@ def _validate_request(
             raise ValueError("auto_list 配置必须是 JSON 对象")
         if bool(auto_list.get("enabled")):
             from core import batch_auto_list_ext
+            from core.wzyp_client import WzypConfigError
             if require_provider_ready:
-                resolved_auto_list = batch_auto_list_ext.validate_auto_list_options(
-                    auto_list, source_type=batch_auto_list_ext.SOURCE_ONE_STOP, require_configured=True,
-                )
+                try:
+                    resolved_auto_list = batch_auto_list_ext.validate_auto_list_options(
+                        auto_list, source_type=batch_auto_list_ext.SOURCE_ONE_STOP, require_configured=True,
+                    )
+                except WzypConfigError as exc:
+                    raise ValueError(str(exc)) from exc
             else:
                 try:
                     resolved_auto_list = batch_auto_list_ext.validate_auto_list_options(

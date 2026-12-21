@@ -327,10 +327,11 @@
       }
     }
 
-    const canStreamEmpty = balState.mode === 'auto_stream';
+    const isEmptyScope = Array.isArray(balState.accountIds) && balState.accountIds.length === 0;
+    const canStreamEmpty = balState.mode === 'auto_stream' && !isEmptyScope;
     const submitBtn = document.getElementById('balSubmitBtn');
     if (submitBtn) {
-      submitBtn.disabled = balState.submitting || !balState.configured || gid <= 0 || (!canStreamEmpty && eligible <= 0);
+      submitBtn.disabled = balState.submitting || !balState.configured || gid <= 0 || isEmptyScope || (!canStreamEmpty && eligible <= 0);
       submitBtn.textContent = balState.submitting
         ? '提交中…'
         : (eligible > 0 ? `开始验活并上架 (${eligible})` : (canStreamEmpty ? '保存并启用自动上架' : '开始验活并上架'));
@@ -357,6 +358,22 @@
 
   async function _runPreview(applyExistingConfig = false) {
     if (!balState.sourceType || !balState.sourceRunId) return;
+    if (Array.isArray(balState.accountIds) && balState.accountIds.length === 0) {
+      balState.preview = {
+        requested_count: 0,
+        eligible_count: 0,
+        will_refresh_count: 0,
+        will_fast_list_count: 0,
+        need_otp_count: 0,
+        skipped_count: 0,
+        will_refresh_sample: [],
+        will_fast_list_sample: [],
+        skipped_sample: [],
+      };
+      _setBanner('当前筛选结果为空，暂无可上架账号。', 'warn');
+      _updateSummaryUi();
+      return;
+    }
     const seq = ++balState.previewSeq;
     try {
       const payload = {
@@ -366,7 +383,7 @@
         auto_generate_otp: !!document.getElementById('balAutoGenOtp')?.checked,
         skip_confirmed_plus: !!document.getElementById('balSkipConfirmedPlus')?.checked,
       };
-      if (Array.isArray(balState.accountIds) && balState.accountIds.length) {
+      if (Array.isArray(balState.accountIds)) {
         payload.account_ids = balState.accountIds;
       }
       const res = await _postJson('/api/wzyp/batch-list/preview', payload);
@@ -413,6 +430,10 @@
 
   async function _submit() {
     if (balState.submitting) return;
+    if (Array.isArray(balState.accountIds) && balState.accountIds.length === 0) {
+      _setBanner('当前筛选结果为空，暂无可上架账号', 'err');
+      return;
+    }
     const gid = Number(document.getElementById('balGoodsSelect')?.value || 0);
     if (gid <= 0) { _setBanner('请先选择目标上架商品', 'err'); return; }
     const costRaw = String(document.getElementById('balUnitCost')?.value ?? '').trim();
@@ -442,7 +463,7 @@
         retry_failed: true,
       };
       if (balState.mode) body.mode = balState.mode;
-      if (Array.isArray(balState.accountIds) && balState.accountIds.length) {
+      if (Array.isArray(balState.accountIds)) {
         body.account_ids = balState.accountIds;
       }
       const res = await _postJson('/api/wzyp/batch-list/start', body);
@@ -462,7 +483,9 @@
   window.openBatchAutoListDialog = async function openBatchAutoListDialog(opts = {}) {
     balState.sourceType = String(opts.sourceType || '');
     balState.sourceRunId = Number(opts.sourceRunId || 0);
-    balState.accountIds = Array.isArray(opts.accountIds) && opts.accountIds.length ? opts.accountIds.map(Number) : null;
+    balState.accountIds = Array.isArray(opts.accountIds)
+      ? opts.accountIds.map(Number).filter(n => Number.isFinite(n) && n > 0)
+      : null;
     balState.label = String(opts.label || '');
     balState.mode = opts.mode || null;
     balState.onUpdated = typeof opts.onUpdated === 'function' ? opts.onUpdated : null;
@@ -535,6 +558,7 @@
       sourceType,
       sourceRunId,
       accountIds: [aid],
+      mode: 'manual',
       label: `单账号 #${aid}`,
       onUpdated,
     });
@@ -562,7 +586,11 @@
 
     const actions = [];
     if (failed > 0) {
-      actions.push(`<button type="button" class="bal-btn bal-btn--sm bal-btn--good" onclick="batchAutoListAction(${jid}, 'retry-failed', {}, '${refreshFn}')">一键重试失败 (${failed})</button>`);
+      if (st === 'paused') {
+        actions.push(`<button type="button" class="bal-btn bal-btn--sm bal-btn--good" disabled title="当前任务已暂停，请先点击「继续上架」恢复后再重试失败项">一键重试失败 (${failed})</button>`);
+      } else {
+        actions.push(`<button type="button" class="bal-btn bal-btn--sm bal-btn--good" onclick="batchAutoListAction(${jid}, 'retry-failed', {}, '${refreshFn}')">一键重试失败 (${failed})</button>`);
+      }
     }
     if (st === 'active') {
       actions.push(`<button type="button" class="bal-btn bal-btn--sm bal-btn--warn" onclick="batchAutoListAction(${jid}, 'pause', {}, '${refreshFn}')">暂停</button>`);

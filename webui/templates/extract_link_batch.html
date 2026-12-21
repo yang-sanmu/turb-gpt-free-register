@@ -1393,6 +1393,10 @@
       return;
     }
     const { q, ids } = ebGetFilteredSucceededIds();
+    if (q && !ids.length) {
+      ebFlashNotice('当前筛选结果为空，暂无可上架账号');
+      return;
+    }
     const label = q ? `一键提链 #${ebCurrentRunId}（当前筛选 ${ids.length} 个）` : `一键提链 #${ebCurrentRunId}`;
     void window.openBatchAutoListDialog({
       sourceType: 'extract_link',
@@ -1429,7 +1433,9 @@
     document.getElementById('ebBtnExportLinks').disabled = !hasLinks;
     document.getElementById('ebBtnExportEmailLinks').disabled = !hasLinks;
     const wzypBtn = document.getElementById('ebBtnWzypAutoList');
-    if (wzypBtn) wzypBtn.disabled = !hasLinks;
+    const qPre = (document.getElementById('ebSucceededFilter')?.value || '').trim().toLowerCase();
+    const filteredPreCount = qPre ? ebGetFilteredSucceededIds().ids.length : total;
+    if (wzypBtn) wzypBtn.disabled = !hasLinks || (Boolean(qPre) && filteredPreCount === 0);
     ebUpdateInspectButtons();
     const payAllBtn = document.getElementById('ebBtnCheckAllPaymentStatus');
     if (payAllBtn && !ebPaymentBulkChecking) {
