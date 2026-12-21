@@ -668,8 +668,9 @@ def _select_accounts(conn, spec: dict[str, Any]) -> tuple[list[tuple[int, str]],
     )
     sub_sql = _subscribed_sql()
     ext_expr = "lower(trim(COALESCE(json_extract(payload, '$.extract_link_status'), '')))"
+    os_expr = "lower(trim(COALESCE(json_extract(payload, '$.one_stop_status'), '')))"
     rows = conn.execute(
-        f"""SELECT id, email, ({sub_sql}) AS is_sub, ({ext_expr}) AS ext_st
+        f"""SELECT id, email, ({sub_sql}) AS is_sub, ({ext_expr}) AS ext_st, ({os_expr}) AS os_st
             FROM accounts
             WHERE """ + " AND ".join(where_base) + " ORDER BY id DESC",
         params_base,
@@ -683,7 +684,8 @@ def _select_accounts(conn, spec: dict[str, Any]) -> tuple[list[tuple[int, str]],
             skipped_subscribed_count += 1
             continue
         ext_st = str(r["ext_st"] or "")
-        if ext_st in ("queued", "running", "result_unknown"):
+        os_st = str(r["os_st"] or "")
+        if ext_st in ("queued", "running", "result_unknown") or os_st in ("queued", "running"):
             busy_excluded_count += 1
             continue
         if skip_succ and ext_st == "success":
@@ -1042,6 +1044,8 @@ def _claim_account_for_batch(
         ext_status = str(acc.get("extract_link_status") or "").strip().lower()
         if ext_status in ("queued", "running"):
             return "skipped", acc, "该账号正在其他提链任务中"
+        if str(acc.get("one_stop_status") or "").strip().lower() in ("queued", "running"):
+            return "skipped", acc, "该账号正在一条龙任务中"
         if ext_status == "result_unknown":
             return "skipped", acc, "该账号存在待确认提链任务，请先核对结果"
         if skip_succeeded and ext_status == "success":
@@ -1864,6 +1868,125 @@ def start_batch_extract(**options) -> tuple[dict[str, Any], bool]:
     return _decorate_run(run_payload), True
 
 
+def resume_canceled_items(run_id: int) -> tuple[dict[str, Any], bool]:
+    """原地继续一键提链任务中已取消（canceled）的项：仅重置 canceled -> pending，不触碰成功/失败/跳过/待确认项。"""
+    rid = int(run_id)
+    now_ms = _now_iso()
+    allowed_lumen_keys = (
+        "payment_method", "plan_name", "processing_mode", "checkout_country",
+        "apply_promotion", "promotion_campaign_id", "promo_code",
+        "max_amount_cents", "max_concurrent",
+    )
+
+    with closing(_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        active_row = conn.execute(
+            "SELECT payload FROM batch_extract_link_runs WHERE status IN ('queued', 'running')"
+        ).fetchone()
+        if active_row is not None:
+            return _decorate_run(json.loads(active_row["payload"])), False
+
+        row = conn.execute(
+            "SELECT status, provider, link_type, payload FROM batch_extract_link_runs WHERE id=?",
+            (rid,),
+        ).fetchone()
+        if row is None:
+            raise LookupError("一键提链任务不存在")
+        cur_status = str(row["status"] or "")
+        if cur_status not in ("stopped", "interrupted", "failed", "completed"):
+            raise ValueError(f"当前任务状态（{cur_status}）不支持继续取消项")
+
+        orig_provider = str(row["provider"] or "").strip()
+        orig_link_type = str(row["link_type"] or "").strip()
+        active_provider = link_providers.active()
+        cur_provider = active_provider.name if active_provider else "cdk"
+        if cur_provider != orig_provider:
+            raise ValueError(
+                f"当前提链服务（{cur_provider}）与原任务（{orig_provider}）不一致，请先切回原服务再继续，或新建提链任务"
+            )
+        payload = json.loads(row["payload"])
+
+        lumen_opts: dict[str, Any] | None = None
+        if orig_provider == "lumen_flow" and isinstance(payload.get("lumen_options"), dict):
+            raw_lumen = payload["lumen_options"]
+            lumen_opts = {
+                k: raw_lumen[k]
+                for k in allowed_lumen_keys
+                if k in raw_lumen and raw_lumen[k] is not None
+            }
+            pm = str(lumen_opts.get("payment_method") or "").strip().upper()
+            if pm != "PAYPAL" and not lumen_opts.get("checkout_country"):
+                lumen_opts.pop("checkout_country", None)
+
+        raw_workers = payload.get("workers")
+        workers_val = (
+            None
+            if orig_provider == "pix"
+            else (raw_workers if type(raw_workers) is int and 1 <= raw_workers <= MAX_WORKERS else None)
+        )
+        spec = _validate_request(
+            archived=payload.get("archived") or "0",
+            eligibility=payload.get("eligibility") or "all",
+            scope="all",
+            skip_succeeded=True,
+            workers=workers_val,
+            lumen_options=lumen_opts,
+        )
+        if spec["provider"] != orig_provider:
+            raise ValueError(
+                f"当前提链服务（{spec['provider']}）与原任务（{orig_provider}）不一致，请先切回原服务再继续，或新建提链任务"
+            )
+        if orig_provider == "cdk" and orig_link_type and spec["link_type"] != orig_link_type:
+            raise ValueError(
+                f"当前 CDK 链接类型（{spec['link_type']}）与原任务（{orig_link_type}）不一致，请先切回原类型再继续"
+            )
+
+        cancel_rows = conn.execute(
+            """SELECT account_id, email
+               FROM batch_extract_link_items
+               WHERE run_id=? AND status='canceled'
+               ORDER BY id ASC""",
+            (rid,),
+        ).fetchall()
+        if not cancel_rows:
+            raise ValueError("该任务没有可继续的取消项")
+        items = [(int(r["account_id"]), str(r["email"] or "")) for r in cancel_rows]
+
+        conn.execute(
+            """UPDATE batch_extract_link_items
+               SET status='pending', remote_task_id='', progress_percent=0, current_step='',
+                   message='等待继续提交…', error='', failure_code='', failure_type='',
+                   completed_at='', updated_at=?
+               WHERE run_id=? AND status='canceled'""",
+            (now_ms, rid),
+        )
+
+        payload.pop("stop_requested", None)
+        payload.pop("force_cancel", None)
+        payload["status"] = "queued"
+        payload["finished_at"] = None
+        payload["error"] = ""
+        payload["resume_count"] = int(payload.get("resume_count") or 0) + 1
+        payload.update(_recompute_counts_locked(conn, rid))
+        conn.execute(
+            "UPDATE batch_extract_link_runs SET status='queued', finished_at=NULL, payload=? WHERE id=?",
+            (json.dumps(payload, ensure_ascii=False), rid),
+        )
+
+    control = _RunControl()
+    with _CONTROL_LOCK:
+        _ACTIVE_CONTROLS[rid] = control
+    try:
+        _EXECUTOR.submit(_execute_run, rid, items, spec, control)
+    except Exception as exc:
+        with _CONTROL_LOCK:
+            _ACTIVE_CONTROLS.pop(rid, None)
+        _cancel_remaining_pending_items(rid, f"续跑后台启动失败：{exc}")
+        _update_run_payload(rid, status="failed", finished_at=_now_sec(), error=f"续跑后台启动失败：{exc}")
+        raise
+    return _decorate_run(payload), True
+
+
 def stop_batch_extract(run_id: int, *, force: bool = False) -> bool:
     """停止继续排队；Lumen Flow 模式下取消远端 QUEUED 任务，force=True 时连同进行中任务一并取消。"""
     with _CONTROL_LOCK:
@@ -1897,6 +2020,13 @@ def _decorate_run(run: dict[str, Any]) -> dict[str, Any]:
         else:
             out["can_stop"] = False
             out["can_force_cancel"] = False
+    status_str = str(out.get("status") or "")
+    is_active = status_str in ("queued", "running")
+    out["can_resume_canceled"] = (
+        (not is_active)
+        and status_str in ("stopped", "interrupted", "failed", "completed")
+        and int(out.get("canceled_count") or 0) > 0
+    )
     return out
 
 
@@ -2064,6 +2194,55 @@ def get_run_detail(
         "skipped_canceled": [dict(r) for r in skipped_canceled_rows],
         "skipped_canceled_total": skipped_canceled_total,
     }
+
+
+def list_run_account_ids(
+    run_id: int,
+    *,
+    tab: str = "succeeded",
+    failed_categories: list[str] | None = None,
+) -> list[int] | None:
+    """返回一键提链任务指定 Tab 下的去重账号 ID 列表（不限分页；失败 Tab 支持按分类过滤）。"""
+    clean_tab = str(tab or "succeeded").strip().lower()
+    if clean_tab not in ("succeeded", "active", "failed", "skipped_canceled", "all"):
+        raise ValueError("tab 必须为 succeeded / active / failed / skipped_canceled / all")
+    filter_cat_set = {
+        c for c in (str(x or "").strip().lower() for x in (failed_categories or []))
+        if c in FAILURE_CATEGORY_KEYS
+    }
+    with closing(_conn()) as conn:
+        conn.execute("BEGIN")
+        if conn.execute("SELECT 1 FROM batch_extract_link_runs WHERE id=?", (int(run_id),)).fetchone() is None:
+            return None
+        if clean_tab == "failed" and filter_cat_set:
+            rows = conn.execute(
+                """SELECT account_id, failure_code, failure_type, error, message
+                   FROM batch_extract_link_items
+                   WHERE run_id=? AND status='failed'
+                   ORDER BY completed_at DESC, id DESC""",
+                (int(run_id),),
+            ).fetchall()
+            raw_ids = [
+                int(r["account_id"])
+                for r in rows
+                if int(r["account_id"] or 0) > 0
+                and classify_failure(r["failure_code"], r["failure_type"], r["error"], r["message"]) in filter_cat_set
+            ]
+            return list(dict.fromkeys(raw_ids))
+        tab_where = {
+            "succeeded": "status='succeeded'",
+            "active": "(status IN ('running', 'queued') OR (status = 'result_unknown' AND COALESCE(completed_at, '') = ''))",
+            "failed": "status='failed'",
+            "skipped_canceled": "(status IN ('skipped', 'canceled') OR (status = 'result_unknown' AND COALESCE(completed_at, '') != ''))",
+            "all": "1=1",
+        }
+        rows = conn.execute(
+            f"""SELECT account_id FROM batch_extract_link_items
+                WHERE run_id=? AND {tab_where[clean_tab]}
+                ORDER BY completed_at DESC, id DESC""",
+            (int(run_id),),
+        ).fetchall()
+    return list(dict.fromkeys(int(r["account_id"]) for r in rows if int(r["account_id"] or 0) > 0))
 
 
 def export_succeeded_items(run_id: int) -> list[dict[str, Any]] | None:

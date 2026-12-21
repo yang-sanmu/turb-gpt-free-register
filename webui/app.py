@@ -359,6 +359,10 @@ def create_app(auth_code: str | None = None) -> Flask:
             recovered_batch_extracts = batch_extract_link_service.recover_interrupted_runs()
             if recovered_batch_extracts:
                 logger.warning("已恢复 %s 个因 WebUI 重启中断的一键提链任务", recovered_batch_extracts)
+            from core import one_stop_service
+            recovered_one_stops = one_stop_service.recover_interrupted_runs()
+            if recovered_one_stops:
+                logger.warning("已恢复 %s 个因 WebUI 重启中断的一条龙任务", recovered_one_stops)
             db.recover_interrupted_account_inspections()
             recovered_live_checks = db.recover_interrupted_live_checks()
             if recovered_live_checks:
@@ -1222,6 +1226,8 @@ def create_app(auth_code: str | None = None) -> Flask:
     register_password_setup_routes(app)
     from webui.otp_gateway_routes import register_routes as register_otp_gateway_routes
     register_otp_gateway_routes(app)
+    from webui.one_stop_routes import register_routes as register_one_stop_routes
+    register_one_stop_routes(app)
 
     @app.post("/api/accounts/codex-agent")
     def api_account_codex_agent():

@@ -175,6 +175,21 @@ def register_routes(app) -> None:
                     it.update(snap)
         return jsonify({"ok": True, **detail})
 
+    @app.get("/api/accounts/extract-link-batch/<int:run_id>/account-ids")
+    def api_batch_extract_account_ids(run_id: int):
+        tab = str(request.args.get("tab", "succeeded") or "succeeded").strip().lower()
+        raw_failed_cats = (request.args.get("failed_categories") or "").strip()
+        failed_categories = [c.strip() for c in raw_failed_cats.split(",") if c.strip()] if raw_failed_cats else None
+        try:
+            ids = batch_extract_link_service.list_run_account_ids(
+                run_id, tab=tab, failed_categories=failed_categories,
+            )
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        if ids is None:
+            return jsonify({"ok": False, "error": "一键提链任务不存在"}), 404
+        return jsonify({"ok": True, "run_id": run_id, "tab": tab, "account_ids": ids, "count": len(ids)})
+
     @app.post("/api/accounts/extract-link-batch/<int:run_id>/stop")
     def api_stop_batch_extract_link(run_id: int):
         data = request.get_json(silent=True) or {}
@@ -182,6 +197,23 @@ def register_routes(app) -> None:
         if not batch_extract_link_service.stop_batch_extract(run_id, force=force):
             return jsonify({"ok": False, "error": "当前没有可停止的一键提链任务"}), 409
         return jsonify({"ok": True, "force": force}), 202
+
+    @app.post("/api/accounts/extract-link-batch/<int:run_id>/resume-canceled")
+    def api_resume_batch_extract_canceled(run_id: int):
+        try:
+            run, resumed = batch_extract_link_service.resume_canceled_items(run_id)
+        except LookupError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 404
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        except Exception as exc:
+            return jsonify({"ok": False, "error": f"{type(exc).__name__}: {exc}"}), 500
+        return jsonify({
+            "ok": resumed,
+            "run": run,
+            "resumed_count": int(run.get("pending_count") or 0) if resumed else 0,
+            "error": "" if resumed else "已有正在执行的一键提链任务，请先等待完成或停止后再继续",
+        }), 202 if resumed else 409
 
     @app.post("/api/accounts/extract-link-batch/<int:run_id>/refresh-unknown")
     def api_refresh_unknown_batch_extract_link(run_id: int):

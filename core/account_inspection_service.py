@@ -72,6 +72,19 @@ def _check_plan(account: dict, executor: ThreadPoolExecutor) -> dict:
     return queued["future"].result()
 
 
+def _check_quota(account: dict, executor: ThreadPoolExecutor) -> dict:
+    from core import quota_check_service
+
+    queued = quota_check_service.enqueue_account_quota_check(
+        account_id=account["id"], email=account.get("email", ""),
+        access_token=account.get("access_token", ""), trigger="one_click_quota",
+        return_future=True, executor=executor,
+    )
+    if not queued.get("accepted"):
+        return {"ok": False, "status": "rejected", "error": queued.get("error") or "限额查询入队被拒绝"}
+    return queued["future"].result()
+
+
 def _change_email(account: dict, selection: dict, executor: ThreadPoolExecutor) -> dict:
     from core import email_change_service
 
@@ -180,6 +193,8 @@ def _run(run: dict, live_progress: _LiveInspectionProgress | None = None) -> Non
     run.setdefault("email_change_failed_count", 0)
     run.setdefault("password_setup_success_count", 0)
     run.setdefault("password_setup_failed_count", 0)
+    run.setdefault("quota_success_count", 0)
+    run.setdefault("quota_failed_count", 0)
     mode = run.get("mode", "inspection")
     if mode == "totp_setup":
         run.setdefault("totp_setup_success_count", 0)
@@ -222,6 +237,7 @@ def _run(run: dict, live_progress: _LiveInspectionProgress | None = None) -> Non
         if run.get("selection") and (
             account.get("live_check_status") in {"queued", "running"}
             or account.get("plan_check_status") in {"queued", "running"}
+            or account.get("quota_check_status") in {"queued", "running"}
             or account.get("email_change_status") in {"queued", "running"}
             or account.get("password_setup_status") in {"queued", "running"}
             or account.get("totp_setup_status") in {"queued", "running"}
@@ -338,6 +354,18 @@ def _run(run: dict, live_progress: _LiveInspectionProgress | None = None) -> Non
                                                status="plan_failed", error=result.get("error") or "套餐查询失败"),
                    **{"plan_success_count" if ok else "plan_failed_count": 1})
             return
+        if mode == "quota":
+            try:
+                result = _check_quota(account, stage_executor)
+            except Exception as exc:
+                logger.exception("批量查限额异常 account_id=%s", account_id)
+                result = {"ok": False, "status": "error", "error": f"{type(exc).__name__}: {str(exc)[:1500]}"}
+            ok = bool(result.get("ok"))
+            record(checked_count=1, processed_count=1,
+                   failure=None if ok else dict(account_id=account_id, email=account.get("email", ""),
+                                               status="quota_failed", error=result.get("error") or "限额查询失败"),
+                   **{"quota_success_count" if ok else "quota_failed_count": 1})
+            return
         if mode == "inspection":
             invalid = token_needs_refresh(account.get("access_token", ""))
             record(checked_count=1, invalid_count=int(invalid), processed_count=int(not invalid))
@@ -356,6 +384,9 @@ def _run(run: dict, live_progress: _LiveInspectionProgress | None = None) -> Non
         if live_ok:
             plan_ok = bool((live_result.get("plan_result") or {}).get("ok"))
             counts["plan_success_count" if plan_ok else "plan_failed_count"] = 1
+            if isinstance(live_result.get("quota_result"), dict):
+                quota_ok = bool(live_result["quota_result"].get("ok"))
+                counts["quota_success_count" if quota_ok else "quota_failed_count"] = 1
         failure = None if live_ok else dict(account_id=account_id, email=account.get("email", ""),
                                             status=live_result.get("status") or "failed",
                                             error=live_result.get("error") or "查活失败，未返回具体原因")
@@ -465,7 +496,7 @@ def list_inspections(limit: int = 50, offset: int = 0) -> dict:
             _recover_orphaned_inspections()
         result = db.list_account_inspections(limit=limit, offset=offset)
         active = result["active"]
-        if active and active.get("mode") in ("live", "registration_resume", "password_setup", "totp_setup"):
+        if active and active.get("mode") in ("live", "quota", "registration_resume", "password_setup", "totp_setup"):
             with _CLAIM_LOCK:
                 progress = _LIVE_PROGRESS.get(active["id"])
                 if progress is not None:
@@ -485,8 +516,8 @@ def _validate_selection(*, workers=DEFAULT_WORKERS, archived="0", mode="inspecti
                         email_source=None, skip_same_domain=False, email_domains=None,
                         reset_if_exists=False):
     workers = validate_workers(workers)
-    if not isinstance(mode, str) or mode not in ("inspection", "plan", "live", "email_change", "registration_resume", "password_setup", "totp_setup"):
-        raise ValueError("任务类型必须为 inspection（巡检）、plan（查套餐）、live（查活刷新 AT）、email_change（换绑邮箱）、registration_resume（继续注册）、password_setup（设置密码）或 totp_setup（开启 2FA）")
+    if not isinstance(mode, str) or mode not in ("inspection", "plan", "quota", "live", "email_change", "registration_resume", "password_setup", "totp_setup"):
+        raise ValueError("任务类型必须为 inspection（巡检）、plan（查套餐）、quota（查限额）、live（查活刷新 AT）、email_change（换绑邮箱）、registration_resume（继续注册）、password_setup（设置密码）或 totp_setup（开启 2FA）")
     if type(archived) is bool:
         archived = "only" if archived else "0"
     if not isinstance(archived, str) or archived not in ("0", "only", "all"):
@@ -560,7 +591,7 @@ def start_inspection(workers: int = DEFAULT_WORKERS, archived: str | bool = "0",
         _recover_orphaned_inspections()
         run, created = db.create_account_inspection(workers=workers, archived=archived, mode=mode, selection=selection)
         if created:
-            live_progress = _LiveInspectionProgress() if mode in ("live", "registration_resume", "password_setup", "totp_setup") else None
+            live_progress = _LiveInspectionProgress() if mode in ("live", "quota", "registration_resume", "password_setup", "totp_setup") else None
             if live_progress is not None:
                 with _CLAIM_LOCK:
                     _LIVE_PROGRESS[run["id"]] = live_progress

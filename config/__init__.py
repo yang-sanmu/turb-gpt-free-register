@@ -217,6 +217,7 @@ _RELOADABLE_SUBMODULES = (
     "config.codex",
     "config.extract_link",
     "config.link_providers",
+    "config.one_stop",
     "config.icloud",
     "config.otp_gateway",
     "config.sub2api",

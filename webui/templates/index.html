@@ -2297,7 +2297,7 @@
           <button type="button" class="acc-v2-toggle" id="showArchivedAccountsV2" aria-pressed="false" title="默认只显示未归档账号；开启后单独查看归档账号">查看归档</button>
           <button type="button" class="acc-v2-toggle" id="showPlusAccountsOnlyV2" aria-pressed="false" title="只查询/显示已开通套餐的账号">已开通套餐</button>
           <div class="acc-v2-date-select" id="paidDateSelectAccountsV2">
-            <button type="button" class="acc-v2-date-select-btn" id="btnPaidDateFilterAccountsV2" title="按推算支付日期范围筛选已开通套餐账号（优先按续费/到期周期反推，缺失时回退最后一次提链成功时间）">💳 支付日期</button>
+            <button type="button" class="acc-v2-date-select-btn" id="btnPaidDateFilterAccountsV2" title="按支付日期范围筛选（优先取一条龙实际到账时间，已开通 Plus 账号兼容按续费/到期周期反推与提链时间兜底）">💳 支付日期</button>
             <div class="acc-v2-date-select-menu" id="paidDateFilterPanelAccountsV2"></div>
           </div>
           <div class="hidden">
@@ -2378,16 +2378,18 @@
           <span class="acc-v2-btn-group-title">套餐/提链</span>
 <button type="button" class="jobs-tb-btn" id="btnStartInspection" onclick="startAccountInspection()" title="按当前归档筛选巡检账号：本地解析 AT，失效后自动查活及查套餐">一键巡检</button>
 <button type="button" class="jobs-tb-btn" id="btnCheckAllPlans" onclick="startAccountInspection('plan')" title="无需勾选，查询当前归档范围内全部账号的套餐">一键查套餐</button>
-<button type="button" class="jobs-tb-btn" id="btnCheckAllLive" onclick="startAccountInspection('live')" title="无需勾选，查活当前归档范围内全部账号并刷新 AT">一键查活刷新 AT</button>
+<button type="button" class="jobs-tb-btn" id="btnCheckAllQuotas" onclick="startAccountInspection('quota')" title="使用现有 AT 批量查询限额类型（不自动查活，支持 1–32 并发与失败重试）">一键查限额</button>
+<button type="button" class="jobs-tb-btn" id="btnCheckAllLive" onclick="startAccountInspection('live')" title="无需勾选，查活刷新 AT 并自动查套餐；若已开通套餐则同会话顺便刷新限额">一键查活刷新 AT</button>
 <button type="button" class="jobs-tb-btn" id="btnChangeAllEmails" onclick="startAccountInspection('email_change')" title="批量换绑邮箱，查看进度并重试失败账号">一键换绑邮箱</button>
 <button type="button" class="jobs-tb-btn" id="btnResumeAllRegistration" onclick="startAccountInspection('registration_resume')" title="仅针对无 Token 的待完成账号一键继续注册，可查看进度并重试失败项">一键继续注册</button>
 <button type="button" class="jobs-tb-btn" id="btnSetupAllPasswords" onclick="startAccountInspection('password_setup')" title="仅针对无密码账号一键纯协议设置密码，可查看进度、停止排队并重试失败项">一键设密码</button>
 <button type="button" class="jobs-tb-btn" id="btnSetupAllTotp" onclick="startAccountInspection('totp_setup')" title="仅针对未开启 2FA 且有 Token 的账号一键开启 2FA，可查看进度、停止排队并重试失败项">一键开2FA</button>
 <button type="button" class="jobs-tb-btn" onclick="openInspectionHistory()">任务进度 / 历史</button>
-          <button type="button" class="jobs-tb-btn jobs-tb-btn--primary" id="btnCheckSelectedLiveV2" onclick="checkSelectedLive()" title="重新登录选中账号；成功且未封号则标记正常，并刷新最新 AT/accessToken">查活</button>
+          <button type="button" class="jobs-tb-btn jobs-tb-btn--primary" id="btnCheckSelectedLiveV2" onclick="checkSelectedLive()" title="重新登录选中账号刷新 AT 并自动查套餐；若已开通套餐则同会话顺便刷新限额">查活</button>
           <button type="button" class="jobs-tb-btn jobs-tb-btn--primary" id="btnCheckSelectedPlansV2" disabled title="查询选中账号当前套餐；free 账号会检查 Plus 试用资格">查套餐</button>
-          <button type="button" class="jobs-tb-btn jobs-tb-btn--primary" id="btnCheckSelectedQuotasV2" disabled title="通过通用代理池查询选中账号的限额类型。AT 失效时自动查活，刷新后重查一次">查限额</button>
+          <button type="button" class="jobs-tb-btn jobs-tb-btn--primary" id="btnCheckSelectedQuotasV2" disabled title="使用当前 AT 通过通用代理池查询选中账号的限额类型（AT 失效请先查活刷新）">查限额</button>
           <button type="button" class="jobs-tb-btn jobs-tb-btn--good" id="btnBatchExtractLinks" onclick="openBatchExtractDialog()" title="一键批量提链，支持选择所有/可Plus试用并实时查看成功链接">一键提链</button>
+          <button type="button" class="jobs-tb-btn jobs-tb-btn--good" id="btnOneStop" onclick="openOneStopDialog()" title="一条龙（提链 + 支付直充到账），按实际到账记录支付时间并支持到账后统一查套餐">一条龙</button>
           <button type="button" class="jobs-tb-btn jobs-tb-btn--good" id="btnBatchOtpLinks" onclick="openOtpGatewayBatchDialog()" title="按当前筛选范围、归档范围或已勾选账号一键生成限时接码链接">一键取码链接</button>
           <button type="button" class="jobs-tb-btn jobs-tb-btn--good" id="btnExtractSelectedLinksV2" disabled title="给选中的账号批量提链（有 AT 且未废即可提链）">提链</button>
         </div>
@@ -3837,26 +3839,32 @@ function _planCell(r) {
     const detail = stamp ? `${queued ? '入队' : '开始'}: ${esc(stamp)}` : '';
     return `<span class="pill status-running" title="${detail}">${label}</span>`;
   }
+  let oneStopFreeSubHtml = '';
+  if (r.plan_paid_at && r.plan_paid_at_source === 'one_stop') {
+    const osText = _fmtPlanTime(r.plan_paid_at, false) || String(r.plan_paid_at).replace('T', ' ').slice(0, 16);
+    const osTip = `实际到账: ${osText}（一条龙到账，请手动查套餐核验）`;
+    oneStopFreeSubHtml = `<div class="acc-v2-sub" title="${esc(osTip)}">到账 ${esc(osText)}</div>`;
+  }
   if (err || r.plan_check_status === 'failed') {
     const reason = err || '套餐查询失败，未返回具体原因';
     const hasLastSuccess = Boolean(r.plan_last_success_at);
     const lastPlan = hasLastSuccess ? `${plan}${promoSummaries.length ? `（${promoSummaries.join('；')}）` : ''}` : '';
     const lastText = lastPlan ? `（上次: ${lastPlan}）` : '';
     const lastTitle = hasLastSuccess ? `上次成功: ${esc(r.plan_last_success_at)}` : '';
-    return `<div class="extract-link-cell"><span class="pill status-failed" title="${[esc(reason), lastTitle].filter(Boolean).join('；')}">查询失败${esc(lastText)}</span><div class="extract-link-error" title="${esc(reason)}">${esc(reason)}</div></div>`;
+    return `<div class="extract-link-cell"><span class="pill status-failed" title="${[esc(reason), lastTitle].filter(Boolean).join('；')}">查询失败${esc(lastText)}</span><div class="extract-link-error" title="${esc(reason)}">${esc(reason)}</div>${oneStopFreeSubHtml}</div>`;
   }
   const lower = plan.toLowerCase();
 
   if (lower === 'free') {
     const checkedOk = ok === true || r.plan_check_status === 'success';
     if (!checkedOk) {
-      return `<span class="pill status-running" title="${title}">${esc(plan)}（待查资格）</span>`;
+      return `<span class="pill status-running" title="${title}">${esc(plan)}（待查资格）</span>${oneStopFreeSubHtml}`;
     }
     const cls = promoSummaries.length ? 'status-success' : 'status-used';
     const t = promoSummaries.length ? `${title}；可用套餐优惠：${promoSummaries.join('；')}` : title;
     const keys = Object.keys(campaigns);
     const detailBtn = keys.length ? `<button type="button" class="promo-detail-btn" data-promo-details="${esc(JSON.stringify(campaigns))}">详情(${keys.length})</button>` : '';
-    return _promoStackHtml('free', cls, promoSummaries, t, detailBtn);
+    return `${_promoStackHtml('free', cls, promoSummaries, t, detailBtn)}${oneStopFreeSubHtml}`;
   }
 
   const cls = 'status-success';
@@ -3873,12 +3881,14 @@ function _planCell(r) {
   const detail = [title];
   let paidSubHtml = '';
   if (r.plan_paid_at) {
-    const paidSrc = r.plan_paid_at_source === 'billing_cycle' ? '周期反推'
-      : (r.plan_paid_at_source === 'extract_link' ? '提链时间' : '');
+    const isOneStop = r.plan_paid_at_source === 'one_stop';
+    const paidSrc = isOneStop ? '一条龙到账'
+      : (r.plan_paid_at_source === 'billing_cycle' ? '周期反推'
+      : (r.plan_paid_at_source === 'extract_link' ? '提链时间' : ''));
     const paidText = _fmtPlanTime(r.plan_paid_at, false) || String(r.plan_paid_at).replace('T', ' ').slice(0, 16);
-    const paidTip = `推算支付: ${paidText}${paidSrc ? `（${paidSrc}）` : ''}`;
+    const paidTip = `${isOneStop ? '实际到账' : '推算支付'}: ${paidText}${paidSrc ? `（${paidSrc}）` : ''}`;
     detail.push(paidTip);
-    paidSubHtml = `<div class="acc-v2-sub" title="${esc(paidTip)}">支付 ${esc(paidText)}</div>`;
+    paidSubHtml = `<div class="acc-v2-sub" title="${esc(paidTip)}">${isOneStop ? '到账' : '支付'} ${esc(paidText)}</div>`;
   }
   if (expireRaw) detail.push(`到期时间: ${expireRaw}`);
   if (r.plan_renews_at) detail.push(`续费时间: ${r.plan_renews_at}`);
@@ -3933,7 +3943,7 @@ function _quotaAction(r) {
     const label = r.quota_check_status === 'queued' ? '查限额排队中…' : '查限额中…';
     return `<button data-quota-check="${esc(r.id)}" disabled title="限额查询正在执行">${label}</button>`;
   }
-  return `<button data-quota-check="${esc(r.id)}" title="通过代理池查询限额类型。AT 失效时自动查活，刷新后重查一次">查限额</button>`;
+  return `<button data-quota-check="${esc(r.id)}" title="使用当前 AT 通过代理池查询限额类型（AT 失效请先查活刷新）">查限额</button>`;
 }
 function _fmtExtractExpire(v) {
   if (!v) return '';
@@ -7267,6 +7277,7 @@ let CONFIG_CODEX_ACTIVE_SECTION_V2 = '基础配置';
 const CONFIG_PENDING_UPDATES = {};
 {% include "sms_tiger_catalog.js" %}
 {% include "link_provider_tabs.js" %}
+{% include "one_stop_provider_tabs.js" %}
 
 function configGroups() {
   const groups = {};
@@ -7380,6 +7391,7 @@ function configNavIcon(name) {
   if (n.includes('画像') || n.includes('指纹')) return '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>';
   if (n.includes('人工') || n.includes('节奏')) return '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>';
   if (n.includes('提链')) return '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>';
+  if (n.includes('一条龙')) return '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>';
   if (n.includes('Browser') || n.includes('Roxy') || n.includes('Skyvern') || n.includes('注册')) return '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>';
   return '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>';
 }
@@ -7404,6 +7416,7 @@ function configSectionIntro(name) {
   if (name === '浏览器画像') return '浏览器语言、时区、出口 IP 画像与注册省流量设置。';
   if (name === '代理池') return '代理列表与套餐/Agent 网络模式。';
   if (name === '提链') return '提链服务地址、CDK 与并发参数。';
+  if (name === '一条龙') return '提链 + 支付直充到账渠道配置，后续扩展其他一条龙渠道均归类于此。';
   return '';
 }
 function configFeatureIcon(key) {
@@ -7661,6 +7674,7 @@ function renderMixedConfigSectionV2(name, fields, intro) {
       ${extra}
       ${switches.length ? `<div class="config-switches-v2">${switches.map(f => renderFeatureSwitchField(f, { withIcon: false })).join('')}</div>` : ''}
       ${name === '提链' ? renderLinkConfigFields(inputs, renderConfigPlainFieldV2, true) :
+        name === '一条龙' ? renderOneStopConfigFields(inputs, renderConfigPlainFieldV2, true) :
         inputs.length ? `<div class="config-section-v2-body">${inputs.map(renderConfigPlainFieldV2).join('')}</div>` : ''}
       <div class="config-section-v2-actions">
         <button type="button" class="btn primary" data-save-config-v2>保存</button>
@@ -8234,6 +8248,7 @@ setInterval(() => { if (!$('#tab-accounts').classList.contains('hidden')) pollAc
 {% include 'promo_details.html' %}
 {% include 'account_inspections.html' %}
 {% include 'extract_link_batch.html' %}
+{% include 'one_stop_dialog.html' %}
 {% include 'otp_gateway_dialog.html' %}
 {% include 'account_sale_status_dialog.html' %}
 </body>

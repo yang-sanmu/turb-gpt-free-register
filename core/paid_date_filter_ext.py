@@ -1,8 +1,12 @@
 # -*- coding: utf-8 -*-
-"""已开通套餐账号支付日期推算与范围筛选扩展模块（独立模块，最小化上游改动）。
+"""已开通套餐 / 一条龙到账账号支付日期推算与范围筛选扩展模块（独立模块，最小化上游改动）。
 
 推算口径（按优先级分级，统一转为本地时区 YYYY-MM-DDTHH:MM:SS）：
-1. 周期反推（billing_cycle，主源）：
+0. 一条龙实际到账时间（one_stop，最高优先）：
+   账号经「一条龙」确认到账后持久化的实际到账时间 one_stop_paid_at；
+   即使尚未手动查套餐或查套餐未变 Plus，也按该实际到账时间展示并允许被「支付日期」筛选命中。
+   注意：一条龙不篡改 current_plan_type，因此「已开通套餐」筛选仍严格只命中真实 Plus 账号。
+1. 周期反推（billing_cycle，兼容原有提链/外部支付主源）：
    使用套餐查询返回的 plan_renews_at（兜底 plan_cancels_at、plan_expires_at - 6h 宽限期），
    按 billing_period（monthly/yearly/quarterly/weekly）在原时区扣减 1 个周期后再转为本地时间。
    注意：绝不使用裸 expires_at（那是登录会话过期时间，并非套餐到期时间）。
@@ -11,8 +15,9 @@
    extract_link_status == 'success' 或 extract_link_ok 为真时的 extract_link_completed_at / checked_at。
 
 筛选规则：
-- 传入 paid_from / paid_to 时，自动沿用旧「已开通套餐」过滤规则（plan 包含 plus 且不含 free），
-  再按推算出的本地支付时间做闭区间范围筛选（仅传起始日即 >= 起始日，仅传截止日即 <= 截止日）。
+- 传入 paid_from / paid_to 时，命中「旧已开通套餐规则（plan 包含 plus 且不含 free）」或「一条龙已到账（有 one_stop_paid_at）」的账号，
+  再按推算/实际本地支付时间做闭区间范围筛选（仅传起始日即 >= 起始日，仅传截止日即 <= 截止日）。
+- 当同时选择「已开通套餐」与「支付日期」时，两个条件取交集，实际没到账（查询不是 plus）的账号不会被「已开通套餐」筛出。
 """
 from __future__ import annotations
 
@@ -148,11 +153,26 @@ def _compute_paid_time_from_fields(
     return None, None
 
 
+def _normalize_one_stop_paid_at(value: Any) -> str | None:
+    dt = _parse_iso_datetime(value)
+    if dt is None:
+        return None
+    return _to_local_naive(dt).isoformat(timespec="seconds")
+
+
 def compute_account_paid_time(row: dict[str, Any] | None) -> tuple[str | None, str | None]:
-    """返回已开通套餐账号的 (plan_paid_at, plan_paid_at_source)；未开通账号返回 (None, None)。"""
+    """返回账号的 (plan_paid_at, plan_paid_at_source)：
+    0) 一条龙实际到账时间（one_stop_paid_at，不要求已查出 Plus）；
+    1) 已开通 Plus 账号的周期反推（billing_cycle）；
+    2) 已开通 Plus 账号的最后一次提链成功时间（extract_link）。
+    """
+    if not isinstance(row, dict):
+        return None, None
+    one_stop_ts = _normalize_one_stop_paid_at(row.get("one_stop_paid_at"))
+    if one_stop_ts is not None:
+        return one_stop_ts, "one_stop"
     if not is_old_rule_paid_account(row):
         return None, None
-    assert isinstance(row, dict)
     return _compute_paid_time_from_fields(
         row.get("plan_renews_at"),
         row.get("renews_at"),
@@ -169,6 +189,9 @@ def compute_account_paid_time(row: dict[str, Any] | None) -> tuple[str | None, s
 
 
 def _sqlite_account_paid_at(
+    one_stop_paid_at: Any,
+    current_plan_type: Any,
+    plan_type: Any,
     plan_renews_at: Any,
     renews_at: Any,
     plan_cancels_at: Any,
@@ -181,6 +204,11 @@ def _sqlite_account_paid_at(
     extract_link_completed_at: Any,
     extract_link_checked_at: Any,
 ) -> str:
+    one_stop_ts = _normalize_one_stop_paid_at(one_stop_paid_at)
+    if one_stop_ts is not None:
+        return one_stop_ts
+    if not is_old_rule_paid_account({"current_plan_type": current_plan_type, "plan_type": plan_type}):
+        return ""
     paid_at, _ = _compute_paid_time_from_fields(
         plan_renews_at,
         renews_at,
@@ -198,6 +226,9 @@ def _sqlite_account_paid_at(
 
 
 def _sqlite_account_paid_in_range(
+    one_stop_paid_at: Any,
+    current_plan_type: Any,
+    plan_type: Any,
     plan_renews_at: Any,
     renews_at: Any,
     plan_cancels_at: Any,
@@ -213,6 +244,9 @@ def _sqlite_account_paid_in_range(
     bound_to: Any,
 ) -> int:
     paid_at = _sqlite_account_paid_at(
+        one_stop_paid_at,
+        current_plan_type,
+        plan_type,
         plan_renews_at,
         renews_at,
         plan_cancels_at,
@@ -236,7 +270,7 @@ def _sqlite_account_paid_in_range(
 
 def register_sqlite_functions(conn) -> None:
     """在 SQLite 连接上注册支付日期范围判定 UDF。"""
-    conn.create_function("account_paid_in_range", 13, _sqlite_account_paid_in_range, deterministic=True)
+    conn.create_function("account_paid_in_range", 16, _sqlite_account_paid_in_range, deterministic=True)
 
 
 def _normalize_paid_bound(value: str | None, *, end_of_day: bool) -> str | None:
@@ -254,6 +288,9 @@ def _normalize_paid_bound(value: str | None, *, end_of_day: bool) -> str | None:
 
 _SQL_PAID_IN_RANGE_EXPR = (
     "account_paid_in_range("
+    "json_extract(payload, '$.one_stop_paid_at'), "
+    "json_extract(payload, '$.current_plan_type'), "
+    "json_extract(payload, '$.plan_type'), "
     "json_extract(payload, '$.plan_renews_at'), "
     "json_extract(payload, '$.renews_at'), "
     "json_extract(payload, '$.plan_cancels_at'), "
@@ -272,17 +309,15 @@ _SQL_OLD_PLAN_EXPR = (
     "lower(COALESCE(NULLIF(CAST(json_extract(payload, '$.current_plan_type') AS TEXT), ''), "
     "CAST(json_extract(payload, '$.plan_type') AS TEXT), ''))"
 )
+_SQL_ONE_STOP_PAID_EXPR = "trim(COALESCE(CAST(json_extract(payload, '$.one_stop_paid_at') AS TEXT), ''))"
 
 
 def paid_date_filter_sql(
     paid_from: str | None = None,
     paid_to: str | None = None,
 ) -> tuple[list[str], list[Any]]:
-    """构造支付日期范围筛选的 SQLite WHERE 条件（与旧「已开通套餐」规则保持一致）。
-
-    先用覆盖表达式索引 idx_accounts_plan_expr 过滤出已开通套餐的账号 ID，
-    再只对命中的少量行读取 payload 并单次调用 account_paid_in_range UDF，
-    避免全表读取大体积 payload。
+    """构造支付日期范围筛选的 SQLite WHERE 条件：
+    命中「已开通 Plus（兼容周期反推/提链时间）」或「一条龙已到账（实际到账时间）」。
     """
     bound_from = _normalize_paid_bound(paid_from, end_of_day=False)
     bound_to = _normalize_paid_bound(paid_to, end_of_day=True)
@@ -290,7 +325,7 @@ def paid_date_filter_sql(
         return [], []
 
     where = [
-        f"id IN (SELECT id FROM accounts WHERE {_SQL_OLD_PLAN_EXPR} LIKE ? AND {_SQL_OLD_PLAN_EXPR} NOT LIKE ?)",
+        f"id IN (SELECT id FROM accounts WHERE ({_SQL_OLD_PLAN_EXPR} LIKE ? AND {_SQL_OLD_PLAN_EXPR} NOT LIKE ?) OR length({_SQL_ONE_STOP_PAID_EXPR}) > 0)",
         f"{_SQL_PAID_IN_RANGE_EXPR} = 1",
     ]
     params: list[Any] = ["%plus%", "%free%", bound_from or "", bound_to or ""]

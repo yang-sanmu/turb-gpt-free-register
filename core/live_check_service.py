@@ -104,6 +104,27 @@ def complete_authenticated_live_check(*, account_id: int, expected_account: dict
         result["plan_result"] = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
     _safe_append_log(expected_account["email"], "[查活] 自动查套餐：" +
                      ("成功" if result["plan_result"].get("ok") else "失败 " + str(result["plan_result"].get("error") or "")))
+    plan_res = result.get("plan_result")
+    if isinstance(plan_res, dict) and plan_res.get("ok"):
+        try:
+            from core.batch_extract_link_service import _subscribed_plan_label
+            if _subscribed_plan_label(plan_res) is not None:
+                from core.quota_check_service import check_account_quota_in_session
+                result["quota_result"] = check_account_quota_in_session(
+                    account_id=account_id, email=expected_account["email"],
+                    access_token=result["access_token"], session=session,
+                )
+                _safe_append_log(
+                    expected_account["email"],
+                    "[查活] 已开通套餐，自动查限额："
+                    + ("成功 " + str(result["quota_result"].get("quota_type_label") or "")
+                       if result["quota_result"].get("ok")
+                       else "失败 " + str(result["quota_result"].get("error") or "")),
+                )
+        except Exception as exc:
+            logger.exception("[查活] 自动查限额异常: account_id=%s", account_id)
+            result["quota_result"] = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+            _safe_append_log(expected_account["email"], f"[查活] 已开通套餐，自动查限额：失败 {result['quota_result']['error']}")
     return result
 
 

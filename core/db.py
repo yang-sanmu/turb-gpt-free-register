@@ -3989,13 +3989,13 @@ def _inspection_selection_ids(conn, *, archived, mode, selection, only_account_i
     """预览和启动使用同一选择规则；启动时在占用任务的事务内固定 ID。"""
     scope = selection["scope"]
     status = lambda key: f"lower(trim(COALESCE(json_extract(payload, '$.{key}'), '')))"
-    live, plan = status("live_check_status"), status("plan_check_status")
+    live, plan, quota = status("live_check_status"), status("plan_check_status"), status("quota_check_status")
     email_change = status("email_change_status")
     password_setup = status("password_setup_status")
     totp_setup = status("totp_setup_status")
     where = [f"{live} NOT IN ('deactivated','queued','running')", f"{plan} NOT IN ('queued','running')",
-             f"{email_change} NOT IN ('queued','running')", f"{password_setup} NOT IN ('queued','running')",
-             f"{totp_setup} NOT IN ('queued','running')"]
+             f"{quota} NOT IN ('queued','running')", f"{email_change} NOT IN ('queued','running')",
+             f"{password_setup} NOT IN ('queued','running')", f"{totp_setup} NOT IN ('queued','running')"]
     params = []
     if mode == "email_change" and selection.get("skip_same_domain"):
         where.append("lower(trim(substr(email, instr(email, '@') + 1))) NOT IN (SELECT value FROM json_each(?))")
@@ -4053,7 +4053,7 @@ def _inspection_selection_ids(conn, *, archived, mode, selection, only_account_i
                                WHERE rj2.email = accounts.email COLLATE NOCASE
                                  AND json_extract(rj2.payload, '$.job_type') = 'registration_resume'))""")
         else:
-            where.append(f"{totp_setup if mode == 'totp_setup' else password_setup if mode == 'password_setup' else email_change if mode == 'email_change' else plan if mode == 'plan' else live} = 'failed'")
+            where.append(f"{totp_setup if mode == 'totp_setup' else password_setup if mode == 'password_setup' else email_change if mode == 'email_change' else quota if mode == 'quota' else plan if mode == 'plan' else live} = 'failed'")
     if scope == "history_failed":
         source_id = selection["source_inspection_id"]
         source = conn.execute("SELECT payload FROM account_inspections WHERE id=?", (source_id,)).fetchone()
@@ -4097,6 +4097,13 @@ def _inspection_selection_ids(conn, *, archived, mode, selection, only_account_i
                 success_status, success_value = totp_setup, "success"
                 checked_key = "totp_setup_checked_at"
                 completed_key = "totp_setup_completed_at"
+            elif mode == "quota":
+                if source.get("mode") != "quota":
+                    raise ValueError("来源任务不是查限额任务")
+                stage_status = "f.status = 'quota_failed'"
+                success_status, success_value = quota, "success"
+                checked_key = "quota_checked_at"
+                completed_key = "quota_check_completed_at"
             # 失败后账号已换邮箱、被删除或该阶段后来成功，则不重放旧任务。
             where.append(f"""EXISTS (SELECT 1 FROM account_inspection_failures f
                 WHERE f.inspection_id=? AND f.account_id=accounts.id
@@ -4176,6 +4183,8 @@ def create_account_inspection(account_ids: list[int] | None = None, workers: int
             run.update(password_setup_success_count=0, password_setup_failed_count=0)
         if mode == "totp_setup":
             run.update(totp_setup_success_count=0, totp_setup_failed_count=0)
+        if mode == "quota":
+            run.update(quota_success_count=0, quota_failed_count=0)
         if selection is not None:
             # ID 清单仅放在不可变快照表，避免每次更新进度重复写入。
             run["selection"] = {k: v for k, v in selection.items() if k != "account_ids"}

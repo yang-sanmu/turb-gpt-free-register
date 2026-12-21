@@ -297,12 +297,19 @@
       <div class="eb-kpi eb-kpi--amber"><div class="eb-kpi-label">跳过 / 取消 / 待确认</div><div class="eb-kpi-val" id="ebKpiOther">0</div></div>
     </div>
 
-    <div class="eb-tabs" role="tablist">
-      <button type="button" class="eb-tab eb-tab--good is-active" data-eb-tab="succeeded" onclick="switchBatchExtractTab('succeeded')">实时成功 (<span id="ebTabCountSucceeded">0</span>)</button>
-      <button type="button" class="eb-tab" data-eb-tab="active" onclick="switchBatchExtractTab('active')">进行中 / 排队 (<span id="ebTabCountActive">0</span>)</button>
-      <button type="button" class="eb-tab" data-eb-tab="failed" onclick="switchBatchExtractTab('failed')">失败 (<span id="ebTabCountFailed">0</span>)</button>
-      <button type="button" class="eb-tab" data-eb-tab="skipped_canceled" onclick="switchBatchExtractTab('skipped_canceled')">跳过 / 取消 (<span id="ebTabCountSkippedCanceled">0</span>)</button>
-      <button type="button" class="eb-tab" data-eb-tab="history" onclick="switchBatchExtractTab('history')">历史任务</button>
+    <div class="eb-subbar" style="align-items:flex-end;margin-bottom:12px">
+      <div class="eb-tabs" role="tablist" style="margin-bottom:0">
+        <button type="button" class="eb-tab eb-tab--good is-active" data-eb-tab="succeeded" onclick="switchBatchExtractTab('succeeded')">实时成功 (<span id="ebTabCountSucceeded">0</span>)</button>
+        <button type="button" class="eb-tab" data-eb-tab="active" onclick="switchBatchExtractTab('active')">进行中 / 排队 (<span id="ebTabCountActive">0</span>)</button>
+        <button type="button" class="eb-tab" data-eb-tab="failed" onclick="switchBatchExtractTab('failed')">失败 (<span id="ebTabCountFailed">0</span>)</button>
+        <button type="button" class="eb-tab" data-eb-tab="skipped_canceled" onclick="switchBatchExtractTab('skipped_canceled')">跳过 / 取消 (<span id="ebTabCountSkippedCanceled">0</span>)</button>
+        <button type="button" class="eb-tab" data-eb-tab="history" onclick="switchBatchExtractTab('history')">历史任务</button>
+      </div>
+      <div class="eb-subbar-actions" id="ebInspectBar" hidden>
+        <button class="eb-btn eb-btn--sm eb-btn--good" type="button" id="ebBtnInspectLive" onclick="startBatchExtractInspection('live')" disabled title="对当前页签范围一键查活刷新 AT + 查套餐（已开通套餐顺便刷新限额，支持 1–32 并发）">一键刷新AT</button>
+        <button class="eb-btn eb-btn--sm eb-btn--primary" type="button" id="ebBtnInspectPlan" onclick="startBatchExtractInspection('plan')" disabled title="对当前页签范围一键查套餐（使用现有 AT，支持 1–32 并发）">一键查套餐</button>
+        <button class="eb-btn eb-btn--sm eb-btn--primary" type="button" id="ebBtnCheckAllQuota" onclick="startBatchExtractInspection('quota')" disabled title="对当前页签范围一键查限额（使用现有 AT，不自动查活，支持 1–32 并发）">一键查限额</button>
+      </div>
     </div>
 
     <!-- Tab 1: 实时成功 -->
@@ -316,7 +323,6 @@
           <button class="eb-btn eb-btn--sm" type="button" id="ebBtnCopyAllCredentialsWithOtp" onclick="copyAllBatchExtractLinks('login_credentials_with_otp')" disabled title="按“邮箱---密码---2FA密钥---取码链接”格式复制全部成功账号的登录凭据（未设取码链接留空）">复制全部凭据(含取码)</button>
           <button class="eb-btn eb-btn--sm" type="button" id="ebBtnExportLinks" onclick="downloadBatchExtractLinks('links')" disabled>导出链接 TXT</button>
           <button class="eb-btn eb-btn--sm" type="button" id="ebBtnExportEmailLinks" onclick="downloadBatchExtractLinks('email_link')" disabled>导出 邮箱----链接</button>
-          <button class="eb-btn eb-btn--sm eb-btn--primary" type="button" id="ebBtnCheckAllQuota" onclick="checkBatchExtractQuotaBulk()" disabled title="通过通用代理池批量查询提链成功账号的套餐与限额。AT 失效时自动查活，刷新后重查一次">批量查限额</button>
           <button class="eb-btn eb-btn--sm eb-btn--primary" type="button" id="ebBtnCheckAllPaymentStatus" onclick="checkBatchExtractPaymentStatusBulk()" disabled title="实时检查当前成功 PIX 链接的支付状态（暂仅支持 PIX）">检查支付状态</button>
         </div>
         <input id="ebSucceededFilter" class="eb-input" style="width:240px;min-height:30px;padding:4px 10px" type="text" placeholder="筛选邮箱 / 链接 / 套餐 / 限额 / 支付状态…" oninput="renderBatchExtractSucceededTable()">
@@ -350,6 +356,7 @@
       <button class="eb-btn eb-btn--danger" id="ebBtnStopQueue" type="button" onclick="stopBatchExtractRun(false)" hidden>停止排队</button>
       <button class="eb-btn eb-btn--danger" id="ebBtnForceCancel" type="button" onclick="stopBatchExtractRun(true)" hidden>强制取消进行中</button>
       <button class="eb-btn" id="ebBtnRefreshUnknown" type="button" onclick="refreshBatchExtractUnknown()" hidden>核对待确认</button>
+      <button class="eb-btn eb-btn--good" id="ebBtnResumeCanceled" type="button" onclick="resumeBatchExtractCanceled()" hidden title="在当前任务内继续提交所有「已取消」的账号，不重开新任务">继续取消项</button>
       <button class="eb-btn" id="ebBtnRetrySkippedCanceled" type="button" onclick="retryBatchExtractSkippedCanceled()" hidden>重试跳过/取消项</button>
       <button class="eb-btn eb-btn--primary" id="ebBtnRetryFailed" type="button" onclick="retryBatchExtractFailed()" hidden>重试失败项</button>
     </div>
@@ -933,13 +940,13 @@
         ebPaymentBulkChecking = false;
         ebPaymentBulkToken++;
         ebLastMarkup.clear();
-        for (const btnId of ['ebBtnCopyAllLinks', 'ebBtnCopyAllEmailLinks', 'ebBtnCopyAllTokens', 'ebBtnCopyAllCredentials', 'ebBtnCopyAllCredentialsWithOtp', 'ebBtnExportLinks', 'ebBtnExportEmailLinks', 'ebBtnCheckAllQuota', 'ebBtnCheckAllPaymentStatus']) {
+        for (const btnId of ['ebBtnCopyAllLinks', 'ebBtnCopyAllEmailLinks', 'ebBtnCopyAllTokens', 'ebBtnCopyAllCredentials', 'ebBtnCopyAllCredentialsWithOtp', 'ebBtnExportLinks', 'ebBtnExportEmailLinks', 'ebBtnInspectLive', 'ebBtnInspectPlan', 'ebBtnCheckAllQuota', 'ebBtnCheckAllPaymentStatus']) {
           const el = document.getElementById(btnId);
           if (el) el.disabled = true;
         }
         const payBtnReset = document.getElementById('ebBtnCheckAllPaymentStatus');
         if (payBtnReset) payBtnReset.textContent = '检查支付状态';
-        for (const btnId of ['ebBtnStopQueue', 'ebBtnForceCancel', 'ebBtnRefreshUnknown', 'ebBtnRetryFailed', 'ebBtnRetrySkippedCanceled']) {
+        for (const btnId of ['ebBtnStopQueue', 'ebBtnForceCancel', 'ebBtnRefreshUnknown', 'ebBtnResumeCanceled', 'ebBtnRetryFailed', 'ebBtnRetrySkippedCanceled']) {
           const el = document.getElementById(btnId);
           if (el) el.hidden = true;
         }
@@ -962,6 +969,7 @@
     document.getElementById('ebPanelFailed').hidden = ebActiveTab !== 'failed';
     document.getElementById('ebPanelSkippedCanceled').hidden = ebActiveTab !== 'skipped_canceled';
     document.getElementById('ebPanelHistory').hidden = ebActiveTab !== 'history';
+    ebUpdateInspectButtons();
   }
 
   window.switchBatchExtractTab = function (tab) {
@@ -1277,8 +1285,14 @@
     }
   };
 
-  window.checkBatchExtractQuotaBulk = async function () {
-    if (!ebCurrentRunId || Number(ebCurrentDetail?.run?.id) !== Number(ebCurrentRunId)) return;
+  const EB_TAB_LABELS = {
+    succeeded: '实时成功',
+    active: '进行中 / 排队',
+    failed: '失败',
+    skipped_canceled: '跳过 / 取消',
+  };
+
+  function ebGetFilteredSucceededIds() {
     const items = ebCurrentDetail?.succeeded || [];
     const q = (document.getElementById('ebSucceededFilter')?.value || '').trim().toLowerCase();
     const filtered = q
@@ -1287,40 +1301,84 @@
           || (it.long_url || '').toLowerCase().includes(q)
           || (it.copy_paste || '').toLowerCase().includes(q)
           || (it.quota_plan_type || it.account_plan_type || '').toLowerCase().includes(q)
-          || (it.quota_type_label || '').toLowerCase().includes(q))
+          || (it.quota_type_label || '').toLowerCase().includes(q)
+          || (ebPaymentStatusLabel(it) || '').toLowerCase().includes(q)
+          || (it.payment_status || '').toLowerCase().includes(q))
       : items;
-    const body = q ? { account_ids: Array.from(new Set(filtered.map(it => Number(it.account_id)).filter(n => n > 0))) } : {};
-    if (q && (!body.account_ids || !body.account_ids.length)) {
-      ebFlashNotice('当前筛选结果暂无可查限额的账号');
+    return { q, ids: Array.from(new Set(filtered.map(it => Number(it.account_id)).filter(n => n > 0))) };
+  }
+
+  function ebUpdateInspectButtons() {
+    const bar = document.getElementById('ebInspectBar');
+    if (!bar) return;
+    const visible = Boolean(ebCurrentRunId) && ebActiveTab !== 'history';
+    bar.hidden = !visible;
+    if (!visible) return;
+    let count = 0;
+    const d = ebCurrentDetail;
+    const r = d?.run;
+    if (ebActiveTab === 'succeeded') {
+      const { q, ids } = ebGetFilteredSucceededIds();
+      count = q ? ids.length : Number(d?.succeeded_total ?? r?.succeeded_count ?? 0);
+    } else if (ebActiveTab === 'active') {
+      count = Number(r?.active_count || 0) || (d?.active_items || []).length;
+    } else if (ebActiveTab === 'failed') {
+      count = Number(d?.failed_filtered_total ?? d?.failed_total ?? r?.failed_count ?? 0);
+    } else if (ebActiveTab === 'skipped_canceled') {
+      count = Number(d?.skipped_canceled_total ?? (Number(r?.skipped_count || 0) + Number(r?.canceled_count || 0) + Number(r?.unknown_count || 0)));
+    }
+    const disabled = count <= 0;
+    for (const id of ['ebBtnInspectLive', 'ebBtnInspectPlan', 'ebBtnCheckAllQuota']) {
+      const el = document.getElementById(id);
+      if (el) el.disabled = disabled;
+    }
+  }
+
+  window.startBatchExtractInspection = async function (mode) {
+    if (!ebCurrentRunId || ebActiveTab === 'history') return;
+    if (typeof startAccountInspection !== 'function') {
+      ebFlashNotice('当前页面未加载批量任务弹窗');
       return;
     }
-    const btn = document.getElementById('ebBtnCheckAllQuota');
-    const oldText = btn ? btn.textContent : '';
-    if (btn) { btn.disabled = true; btn.textContent = '提交中…'; }
+    const runId = Number(ebCurrentRunId);
+    const tab = ebActiveTab;
+    const tabLabel = EB_TAB_LABELS[tab] || tab;
+    const btns = ['ebBtnInspectLive', 'ebBtnInspectPlan', 'ebBtnCheckAllQuota'].map(id => document.getElementById(id)).filter(Boolean);
+    btns.forEach(b => { b.disabled = true; });
     try {
-      const r = await api(`/api/accounts/extract-link-batch/${Number(ebCurrentRunId)}/check-quota`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      const startedSet = new Set((r.started || []).map(x => Number(x.id || x.account_id)));
-      items.forEach(it => {
-        if (startedSet.has(Number(it.account_id))) {
-          it.quota_check_status = 'queued';
-          delete it.quota_check_error;
+      let ids = [];
+      let label = `一键提链 #${runId} · ${tabLabel}`;
+      if (tab === 'succeeded') {
+        const { q, ids: filteredIds } = ebGetFilteredSucceededIds();
+        if (q) {
+          ids = filteredIds;
+          label += '（当前筛选）';
         }
-      });
-      ebQuotaHadActive = ebQuotaHadActive || startedSet.size > 0 || (r.busy_count || 0) > 0;
-      renderBatchExtractSucceededTable();
-      ebFlashNotice(`查限额已入队 ${r.started_count || 0} 个` + (r.busy_count ? `，进行中跳过 ${r.busy_count} 个` : '') + (r.skipped_count ? `，跳过 ${r.skipped_count} 个` : ''));
-      void window.pollBatchExtractQuotaStatuses();
-    } catch (err) {
-      ebFlashNotice('批量查限额失败：' + err.message);
-    } finally {
-      if (btn) {
-        btn.textContent = oldText || '批量查限额';
-        btn.disabled = !(Number(ebCurrentDetail?.succeeded_total || 0) > 0);
       }
+      if (!ids.length && !(tab === 'succeeded' && (document.getElementById('ebSucceededFilter')?.value || '').trim())) {
+        let qs = `tab=${encodeURIComponent(tab)}`;
+        if (tab === 'failed' && ebSelectedFailureCategories.size > 0) {
+          const cats = Array.from(ebSelectedFailureCategories);
+          qs += `&failed_categories=${encodeURIComponent(cats.join(','))}`;
+          label += '（' + cats.map(k => EB_FAILURE_CATEGORY_LABELS[k] || k).join('、') + '）';
+        }
+        const res = await api(`/api/accounts/extract-link-batch/${runId}/account-ids?${qs}`);
+        ids = (res.account_ids || []).map(Number).filter(n => Number.isInteger(n) && n > 0);
+      }
+      if (!ids.length) {
+        ebFlashNotice(`当前「${tabLabel}」页暂无可操作账号`);
+        return;
+      }
+      if (ids.length > 10000) {
+        ids = ids.slice(0, 10000);
+        label += '（前 10000 个）';
+      }
+      document.getElementById('extractBatchProgressDialog')?.close();
+      startAccountInspection(mode, { scope: 'selected', accountIds: ids, archived: 'all', label });
+    } catch (err) {
+      ebFlashNotice('读取当前范围账号失败：' + (err.message || err));
+    } finally {
+      ebUpdateInspectButtons();
     }
   };
 
@@ -1337,8 +1395,7 @@
     if (credOtpAllBtn) credOtpAllBtn.disabled = !hasLinks;
     document.getElementById('ebBtnExportLinks').disabled = !hasLinks;
     document.getElementById('ebBtnExportEmailLinks').disabled = !hasLinks;
-    const quotaAllBtn = document.getElementById('ebBtnCheckAllQuota');
-    if (quotaAllBtn) quotaAllBtn.disabled = !hasLinks;
+    ebUpdateInspectButtons();
     const payAllBtn = document.getElementById('ebBtnCheckAllPaymentStatus');
     if (payAllBtn && !ebPaymentBulkChecking) {
       payAllBtn.disabled = !items.some(ebIsPixPaymentLink);
@@ -1393,7 +1450,7 @@
       const copyToken = `<button type="button" class="eb-btn eb-btn--sm" data-eb-copy-token="${ebEsc(it.account_id)}" title="按需读取并复制该账号完整 Token">复制 Token</button>`;
       const copyCred = `<button type="button" class="eb-btn eb-btn--sm" data-eb-copy-secret="login_credentials" data-eb-account-id="${ebEsc(it.account_id)}" title="按“邮箱---密码---2FA密钥”格式复制登录凭据">复制登录凭据</button><button type="button" class="eb-btn eb-btn--sm" data-eb-copy-secret="login_credentials_with_otp" data-eb-account-id="${ebEsc(it.account_id)}" title="按“邮箱---密码---2FA密钥---取码链接”格式复制登录凭据">复制凭据(含取码)</button>`;
       const quotaBusy = ['queued', 'running'].includes(it.quota_check_status);
-      const quotaBtn = `<button type="button" class="eb-btn eb-btn--sm" data-eb-check-quota="${ebEsc(it.account_id)}" ${quotaBusy ? 'disabled' : ''} title="通过代理池查询限额类型。AT 失效时自动查活，刷新后重查一次">${quotaBusy ? '查限额中…' : '查限额'}</button>`;
+      const quotaBtn = `<button type="button" class="eb-btn eb-btn--sm" data-eb-check-quota="${ebEsc(it.account_id)}" ${quotaBusy ? 'disabled' : ''} title="使用当前 AT 通过代理池查询限额类型（AT 失效请先查活刷新）">${quotaBusy ? '查限额中…' : '查限额'}</button>`;
       const canCheckPay = ebIsPixPaymentLink(it);
       const payBusy = ebPaymentCheckingIds.has(id);
       const payBtn = canCheckPay
@@ -1603,7 +1660,8 @@
       runFailCats +
       (skippedSubRun ? ` · 启动前已跳过已开通套餐 ${skippedSubRun} 个` : '') +
       ` · 开始：${ebFormatTime(run.created_at)}` +
-      (run.finished_at ? ` · 结束：${ebFormatTime(run.finished_at)}` : ' · 每 2.5 秒自动更新');
+      (run.finished_at ? ` · 结束：${ebFormatTime(run.finished_at)}` : ' · 每 2.5 秒自动更新') +
+      (Number(run.resume_count || 0) > 0 ? ` · 续跑 ${Number(run.resume_count)} 次` : '');
 
     const alertBox = document.getElementById('ebRunAlertBox');
     alertBox.hidden = !run.error;
@@ -1644,9 +1702,12 @@
     document.getElementById('ebBtnRefreshUnknown').hidden = !canRefreshUnknown;
     const canRetryFailed = !ebActiveRun && isTerminal && failed > 0;
     document.getElementById('ebBtnRetryFailed').hidden = !canRetryFailed;
+    const resumeCanceledBtn = document.getElementById('ebBtnResumeCanceled');
+    if (resumeCanceledBtn) resumeCanceledBtn.hidden = !(!ebActiveRun && isTerminal && Boolean(run.can_resume_canceled));
     const skippedCanceledRetryable = Number(run.skipped_count || 0) + Number(run.canceled_count || 0);
     const canRetrySkippedCanceled = !ebActiveRun && isTerminal && skippedCanceledRetryable > 0;
     document.getElementById('ebBtnRetrySkippedCanceled').hidden = !canRetrySkippedCanceled;
+    ebUpdateInspectButtons();
   }
 
   window.changeBatchExtractHistoryPage = function (delta) {
@@ -1860,6 +1921,32 @@
       'history_failed',
       Array.from(ebSelectedFailureCategories),
     );
+  };
+
+  window.resumeBatchExtractCanceled = async function () {
+    if (!ebCurrentRunId || Number(ebCurrentDetail?.run?.id) !== Number(ebCurrentRunId)) return;
+    const cnt = Number(ebCurrentDetail?.run?.canceled_count || 0);
+    if (!confirm(
+      `确定在当前任务 #${ebCurrentRunId} 中继续提交 ${cnt} 条「已取消」账号吗？\n\n` +
+      '• 仅重置状态为「已取消」的项，不会触碰已成功、失败、已跳过或待确认项。\n' +
+      '• 将在当前窗口直接继续执行，不新建历史任务。'
+    )) return;
+    const btn = document.getElementById('ebBtnResumeCanceled');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api(`/api/accounts/extract-link-batch/${ebCurrentRunId}/resume-canceled`, { method: 'POST' });
+      if (res.run) {
+        ebActiveRun = res.run;
+        ebUpdateToolbarButton();
+        try { localStorage.setItem(EB_STORAGE_KEY, String(res.run.id)); } catch (_) {}
+      }
+      ebFlashNotice(`已恢复继续执行 ${res.resumed_count ?? cnt} 条取消项`);
+      await refreshBatchExtractView();
+    } catch (err) {
+      ebFlashNotice('继续取消项失败：' + err.message);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   };
 
   window.retryBatchExtractSkippedCanceled = function () {

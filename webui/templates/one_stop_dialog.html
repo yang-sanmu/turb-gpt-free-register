@@ -1,0 +1,1347 @@
+<style>
+  .os-dialog {
+    width: min(1240px, calc(100vw - 40px)); max-width: none; max-height: 90vh; max-height: 90dvh;
+    margin: auto; padding: 0; border: 1px solid var(--line, #d9e2ec); border-radius: 16px;
+    background: var(--surface, #fff); color: var(--text, #172033);
+    box-shadow: 0 24px 80px rgba(15, 23, 42, .22); font: inherit;
+  }
+  .os-dialog::backdrop { background: rgba(15, 23, 42, .42); backdrop-filter: blur(3px); }
+  .os-dialog[open] { display: flex; flex-direction: column; }
+  .os-dialog--start { width: min(680px, calc(100vw - 32px)); }
+  .os-dialog form { margin: 0; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  .os-header { display: flex; align-items: center; gap: 12px; padding: 18px 22px; border-bottom: 1px solid var(--line, #d9e2ec); flex-shrink: 0; }
+  .os-heading { flex: 1; min-width: 0; }
+  .os-heading h3 { margin: 0; font-size: 17px; font-weight: 750; line-height: 1.4; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .os-heading p { margin: 3px 0 0; font-size: 12px; color: var(--muted, #667085); line-height: 1.5; }
+  .os-body { padding: 18px 22px; overflow: auto; min-height: 0; flex: 1; }
+  .os-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 22px; border-top: 1px solid var(--line, #d9e2ec); background: var(--soft, #f7f9fc); font-size: 12px; color: var(--muted, #667085); flex-shrink: 0; flex-wrap: wrap; }
+  .os-footer-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .os-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 0 12px; border: 1px solid var(--line, #d9e2ec); border-radius: 8px; background: var(--surface, #fff); color: var(--text, #172033); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; text-decoration: none; }
+  .os-btn[hidden] { display: none; }
+  .os-btn:hover:not(:disabled) { background: var(--soft, #f7f9fc); border-color: #aebed0; }
+  .os-btn:disabled { background: #f8fafc; border-color: #e2e8f0; color: #98a2b3; cursor: not-allowed; }
+  .os-btn--primary { background: var(--blue, #2563eb); border-color: var(--blue, #2563eb); color: #fff; }
+  .os-btn--primary:hover:not(:disabled) { background: #1d4ed8; border-color: #1d4ed8; }
+  .os-btn--good { background: #16a34a; border-color: #16a34a; color: #fff; }
+  .os-btn--good:hover:not(:disabled) { background: #15803d; border-color: #15803d; }
+  .os-btn--warn { background: #fff7ed; border-color: #fed7aa; color: #9a3412; }
+  .os-btn--warn:hover:not(:disabled) { background: #ffedd5; border-color: #fdba74; }
+  .os-btn--danger { background: #fff1f2; border-color: #fecdd3; color: #be123c; }
+  .os-btn--danger:hover:not(:disabled) { background: #ffe4e6; border-color: #fda4af; }
+  .os-btn--sm { min-height: 28px; padding: 0 9px; font-size: 12px; border-radius: 6px; }
+  .os-close { width: 34px; padding: 0; color: var(--muted, #667085); font-size: 20px; font-weight: 400; }
+  .os-pill { display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 1.3; background: #f1f5f9; color: #475569; }
+  .os-pill--running, .os-pill--queued { background: #eff6ff; color: #2563eb; }
+  .os-pill--completed, .os-pill--succeeded, .os-pill--plus { background: #edf9f0; color: #16803c; }
+  .os-pill--failed { background: #fff1f2; color: #be123c; }
+  .os-pill--stopped, .os-pill--interrupted, .os-pill--canceled, .os-pill--result_unknown { background: #fff7ed; color: #b45309; }
+  .os-pill--provider { background: #eef2ff; color: #4338ca; }
+  .os-pill--quota-5h-weekly { background: #edf9f0; color: #15803d; }
+  .os-pill--quota-weekly { background: #fff7ed; color: #c2410c; }
+  .os-pill--quota-5w { background: #f1f5f9; color: #475569; }
+  .os-quota-err { font-size: 11px; color: #be123c; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+  .os-row-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .os-notice { padding: 10px 14px; border: 1px solid #dbeafe; border-radius: 10px; background: #f4f8ff; color: #334155; font-size: 12px; line-height: 1.65; margin-bottom: 14px; }
+  .os-notice--warn { border-color: #fed7aa; background: #fff7ed; color: #9a3412; }
+  .os-notice--err { border-color: #fecdd3; background: #fff1f2; color: #9f1239; }
+  .os-notice--good { border-color: #bbf7d0; background: #f0fdf4; color: #166534; }
+  .os-inline-toast { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; background: #dcfce7; color: #166534; font-size: 12px; font-weight: 600; }
+  .os-inline-toast[hidden] { display: none; }
+  .os-field { display: block; font-size: 13px; font-weight: 600; margin: 12px 0 6px; }
+  .os-input, .os-select { width: 100%; min-height: 38px; padding: 7px 10px; border: 1px solid var(--line, #d9e2ec); border-radius: 8px; background: var(--surface, #fff); color: var(--text, #172033); font: inherit; font-size: 13px; box-sizing: border-box; }
+  .os-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+  .os-seg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 6px; }
+  .os-seg-card { display: flex; align-items: flex-start; gap: 9px; padding: 11px 12px; border: 1.5px solid var(--line, #d9e2ec); border-radius: 10px; cursor: pointer; background: var(--surface, #fff); }
+  .os-seg-card:has(input:checked) { border-color: var(--blue, #2563eb); background: #f0f6ff; }
+  .os-seg-card input { width: auto; margin-top: 2px; }
+  .os-seg-card strong { display: block; font-size: 13px; color: var(--text, #172033); }
+  .os-seg-card span { display: block; font-size: 11px; color: var(--muted, #667085); margin-top: 2px; line-height: 1.45; }
+  .os-box { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--line, #d9e2ec); border-radius: 10px; background: var(--soft, #f7f9fc); }
+  .os-kpi-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .os-kpi { padding: 11px 13px; border: 1px solid var(--line, #d9e2ec); border-radius: 10px; background: var(--surface, #fff); }
+  .os-kpi--good { border-color: #86efac; background: linear-gradient(180deg, #f0fdf4, #ffffff); }
+  .os-kpi-label { font-size: 11px; color: var(--muted, #667085); font-weight: 600; }
+  .os-kpi-val { font-size: 22px; font-weight: 750; font-variant-numeric: tabular-nums; margin-top: 2px; line-height: 1.2; }
+  .os-kpi--good .os-kpi-val { color: #15803d; }
+  .os-kpi--blue .os-kpi-val { color: #2563eb; }
+  .os-kpi--red .os-kpi-val { color: #be123c; }
+  .os-kpi--amber .os-kpi-val { color: #b45309; }
+  .os-remote-panel { padding: 12px 14px; border: 1px solid #dbeafe; border-radius: 10px; background: #f8fbff; margin-bottom: 14px; font-size: 12px; }
+  .os-remote-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+  .os-progress-wrap { margin-bottom: 10px; }
+  .os-progress-wrap[hidden] { display: none; }
+  .os-progress-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; color: #334155; margin-bottom: 5px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+  .os-progress-bar { width: 100%; height: 8px; border-radius: 999px; background: #dbeafe; overflow: hidden; }
+  .os-progress-bar > span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #2563eb, #16a34a); transition: width .25s ease; }
+  .os-stages { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .os-stage-chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 999px; border: 1px solid #d9e2ec; background: #fff; color: #475569; font-size: 11.5px; font-weight: 600; }
+  .os-stage-chip.is-nonzero { border-color: #93c5fd; background: #eff6ff; color: #1d4ed8; }
+  .os-tabs { display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--line, #d9e2ec); margin-bottom: 12px; flex-wrap: wrap; }
+  .os-tab { padding: 8px 14px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: #64748b; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; margin-bottom: -1px; }
+  .os-tab:hover { color: var(--text, #172033); }
+  .os-tab.is-active { color: var(--blue, #2563eb); border-bottom-color: var(--blue, #2563eb); }
+  .os-tab--good.is-active { color: #15803d; border-bottom-color: #16a34a; }
+  .os-subbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+  .os-subbar-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .os-table-wrap { overflow-x: auto; border: 1px solid var(--line, #d9e2ec); border-radius: 10px; }
+  .os-table { width: 100%; border-collapse: collapse; font-size: 12.5px; text-align: left; }
+  .os-table th { padding: 10px 12px; background: var(--soft, #f7f9fc); color: #64748b; font-weight: 600; font-size: 12px; white-space: nowrap; border-bottom: 1px solid var(--line, #d9e2ec); }
+  .os-table td { padding: 10px 12px; border-bottom: 1px solid #edf1f5; vertical-align: middle; background: var(--surface, #fff); }
+  .os-table tbody tr:last-child td { border-bottom: 0; }
+  .os-table tbody tr:hover td { background: #fafcff; }
+  .os-reason { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 460px; color: #9f1239; }
+  .os-reason--muted { color: #475569; }
+  .os-empty { padding: 34px 16px; text-align: center; color: #94a3b8; font-size: 13px; }
+  .os-empty strong { display: block; color: #475569; font-size: 14px; margin-bottom: 4px; }
+  .os-pager { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; font-size: 12px; color: var(--muted, #667085); flex-wrap: wrap; }
+  .os-pager[hidden] { display: none; }
+  .os-pager-actions { display: flex; align-items: center; gap: 6px; }
+  .os-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+  @media (max-width: 760px) {
+    .os-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .os-grid, .os-seg { grid-template-columns: 1fr; }
+  }
+</style>
+
+<!-- 1. 启动一条龙弹窗 -->
+<dialog id="oneStopStartDialog" class="os-dialog os-dialog--start" aria-labelledby="osStartTitle">
+  <form onsubmit="submitOneStopRun(event)">
+    <div class="os-header">
+      <div class="os-heading">
+        <h3 id="osStartTitle">一条龙（提链 + 支付） <span id="osProviderBadge" class="os-pill os-pill--provider">加载中…</span></h3>
+        <p id="osStartSubtitle">导入 AT → 远端提链并完成支付 → 实时记录实际到账时间（不篡改套餐，到账后手动统一查套餐核验）</p>
+      </div>
+      <button class="os-btn os-btn--sm" type="button" onclick="openOneStopHistoryFromStart()">历史 / 进度</button>
+      <button class="os-btn os-close" type="button" aria-label="关闭一条龙启动弹窗" onclick="document.getElementById('oneStopStartDialog').close()">×</button>
+    </div>
+    <div class="os-body">
+      <div id="osRemoteStatusBox" class="os-notice" hidden></div>
+      <div id="osStartErrorBox" class="os-notice os-notice--err" hidden></div>
+
+      <label class="os-field">账号资格范围</label>
+      <div class="os-seg" role="radiogroup" aria-label="一条龙账号资格范围">
+        <label class="os-seg-card">
+          <input type="radio" name="osEligibility" value="all" checked onchange="changeOneStopSelection()">
+          <div><strong>所有账号</strong><span>有 AT、未废且未开通套餐的账号（自动排除已开通套餐）</span></div>
+        </label>
+        <label class="os-seg-card">
+          <input type="radio" name="osEligibility" value="plus_trial" onchange="changeOneStopSelection()">
+          <div><strong>仅可 Plus 试用</strong><span>仅限已查套餐为 free 且可 Plus 试用的账号</span></div>
+        </label>
+      </div>
+
+      <label class="os-field" for="osScopeSelect">账号来源范围（归档：<span id="osArchivedLabel">未归档</span>）</label>
+      <select id="osScopeSelect" class="os-select" onchange="changeOneStopSelection()">
+        <option value="all">当前归档范围全部</option>
+        <option value="filtered">当前筛选结果（所有分页）</option>
+        <option value="selected">已勾选账号</option>
+        <option value="history_failed" id="osHistoryFailedOption" hidden>重试历史任务的失败项</option>
+        <option value="history_skipped_canceled" id="osHistorySkippedCanceledOption" hidden>重试历史任务的跳过 / 取消项</option>
+      </select>
+
+      <label style="display:flex;align-items:center;gap:8px;margin-top:12px;font-size:13px;cursor:pointer">
+        <input id="osSkipSucceeded" type="checkbox" checked style="width:auto" onchange="changeOneStopSelection()">
+        <span>跳过本地已有一条龙到账记录的账号（避免重复提交）</span>
+      </label>
+
+      <!-- Rolls-bao UPI 渠道参数 -->
+      <div id="osSboaiOptionsBox" class="os-box">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+          <strong style="font-size:13px">Rolls-bao UPI（upi.sboai.xyz）参数</strong>
+          <button class="os-btn os-btn--sm" type="button" id="osBtnRefreshRemote" onclick="loadOneStopProviderStatus(true)">刷新余额 / 在途</button>
+        </div>
+        <div class="os-grid">
+          <div>
+            <label class="os-field" style="margin-top:0" for="osBatchName">批次备注 batch_name（可选，最多 100 字）</label>
+            <input id="osBatchName" class="os-input" type="text" maxlength="100" placeholder="如 batch-20261218-01">
+          </div>
+          <div>
+            <label class="os-field" style="margin-top:0" for="osTargetCount">到账目标数 target_count（可选，留空不限）</label>
+            <input id="osTargetCount" class="os-input" type="number" min="1" max="1000000000" step="1" placeholder="留空表示持续工作">
+          </div>
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;margin-top:10px;font-size:12.5px;cursor:pointer">
+          <input id="osSkipRemoteSucceeded" type="checkbox" checked style="width:auto">
+          <span>启动前预检远端 /success-emails，自动跳过远端已成功邮箱（防止重复导入）</span>
+        </label>
+      </div>
+
+      <div class="os-notice" style="margin-top:14px;margin-bottom:0;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+        <div id="osPreviewText" role="status">正在统计预计执行账号…</div>
+        <button class="os-btn os-btn--sm" type="button" onclick="previewOneStopRun()">重新统计</button>
+      </div>
+    </div>
+    <div class="os-footer">
+      <span id="osStartFooterHint">仅按实际到账邮箱记录支付时间；支付后 AT 通常过期，到账后可在进度页点「一键刷新AT」（付费号自动刷新限额）</span>
+      <div class="os-footer-actions">
+        <button class="os-btn" type="button" onclick="document.getElementById('oneStopStartDialog').close()">取消</button>
+        <button class="os-btn os-btn--good" type="submit" id="osBtnStartSubmit" disabled>启动一条龙</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<!-- 2. 一条龙实时进度与结果弹窗 -->
+<dialog id="oneStopProgressDialog" class="os-dialog" aria-labelledby="osProgressTitle">
+  <div class="os-header">
+    <div class="os-heading">
+      <h3 id="osProgressTitle">
+        一条龙任务 #<span id="osRunIdLabel">-</span>
+        <span id="osRunStatusPill" class="os-pill">-</span>
+        <span id="osRunProviderPill" class="os-pill os-pill--provider">-</span>
+        <span id="osInlineToast" class="os-inline-toast" hidden></span>
+      </h3>
+      <p id="osRunMetaLine">-</p>
+    </div>
+    <button class="os-btn os-btn--sm" type="button" onclick="openOneStopHistoryFromProgress()">全部历史</button>
+    <button class="os-btn os-close" type="button" aria-label="关闭一条龙进度弹窗" onclick="closeOneStopProgressDialog()">×</button>
+  </div>
+  <div class="os-body">
+    <div id="osRunErrorBox" class="os-notice os-notice--err" hidden></div>
+
+    <div class="os-kpi-grid">
+      <div class="os-kpi"><div class="os-kpi-label">本批总数</div><div class="os-kpi-val" id="osKpiTotal">0</div></div>
+      <div class="os-kpi os-kpi--good"><div class="os-kpi-label">已到账</div><div class="os-kpi-val" id="osKpiSucceeded">0</div></div>
+      <div class="os-kpi os-kpi--blue"><div class="os-kpi-label">处理中</div><div class="os-kpi-val" id="osKpiActive">0</div></div>
+      <div class="os-kpi os-kpi--red"><div class="os-kpi-label">失败 / 未到账</div><div class="os-kpi-val" id="osKpiFailed">0</div></div>
+      <div class="os-kpi os-kpi--amber"><div class="os-kpi-label">跳过 / 取消 / 待核对</div><div class="os-kpi-val" id="osKpiOther">0</div></div>
+    </div>
+
+    <div id="osRemotePanel" class="os-remote-panel" hidden>
+      <div class="os-remote-top">
+        <div><strong>远端余额：</strong><span id="osRemoteBalanceText">-</span></div>
+        <div id="osRemoteGoalText" style="color:#475569"></div>
+      </div>
+      <div id="osRemoteProgressWrap" class="os-progress-wrap" hidden>
+        <div class="os-progress-meta">
+          <span id="osRemoteProgressText">远端处理进度：0 / 0（0%）</span>
+          <span id="osRemoteProgressDetail" style="color:#475569"></span>
+        </div>
+        <div class="os-progress-bar" role="progressbar" aria-label="一条龙远端处理进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <span id="osRemoteProgressFill" style="width:0%"></span>
+        </div>
+      </div>
+      <div class="os-stages" id="osRemoteStages"></div>
+    </div>
+
+    <div class="os-subbar">
+      <div class="os-tabs" style="margin-bottom:0;border-bottom:0">
+        <button type="button" class="os-tab os-tab--good is-active" data-os-tab="succeeded" onclick="switchOneStopTab('succeeded')">已到账 (<span id="osTabCntSucceeded">0</span>)</button>
+        <button type="button" class="os-tab" data-os-tab="active" onclick="switchOneStopTab('active')">处理中 (<span id="osTabCntActive">0</span>)</button>
+        <button type="button" class="os-tab" data-os-tab="failed" onclick="switchOneStopTab('failed')">失败 / 未到账 (<span id="osTabCntFailed">0</span>)</button>
+        <button type="button" class="os-tab" data-os-tab="skipped_canceled" onclick="switchOneStopTab('skipped_canceled')">跳过 / 取消 / 待核对 (<span id="osTabCntOther">0</span>)</button>
+      </div>
+      <div class="os-subbar-actions">
+        <button type="button" class="os-btn os-btn--sm os-btn--good" id="osBtnInspectLive" onclick="startOneStopInspection('live')" disabled title="对当前页签范围一键查活刷新 AT + 查套餐（已开通套餐顺便刷新限额，支持 1–32 并发）">一键刷新AT</button>
+        <button type="button" class="os-btn os-btn--sm os-btn--primary" id="osBtnPlanCheck" onclick="startOneStopInspection('plan')" disabled title="对当前页签范围一键查套餐（使用现有 AT，支持 1–32 并发）">一键查套餐</button>
+        <button type="button" class="os-btn os-btn--sm os-btn--primary" id="osBtnQuotaCheck" onclick="startOneStopInspection('quota')" disabled title="对当前页签范围一键查限额（使用现有 AT，不自动查活，支持 1–32 并发）">一键查限额</button>
+        <button type="button" class="os-btn os-btn--sm os-btn--good" id="osBtnResumeRun" onclick="resumeCurrentOneStopRun()" hidden title="按当前渠道规则在当前窗口继续本任务（不重复导入已导入 AT，须保持同一 CDK 且有可用余额）">继续本任务</button>
+        <button type="button" class="os-btn os-btn--sm os-btn--warn" id="osBtnSyncRun" onclick="syncCurrentOneStopRun()" hidden>核对最新结果</button>
+        <button type="button" class="os-btn os-btn--sm os-btn--danger" id="osBtnStopRun" onclick="stopCurrentOneStopRun()" hidden>停止本地跟踪</button>
+      </div>
+    </div>
+
+    <!-- 已到账面板 -->
+    <div id="osPaneSucceeded">
+      <div class="os-subbar">
+        <span style="font-size:12px;color:#64748b">支付后原 AT 通常必过期：推荐点上方「一键刷新AT」（刷新 AT + 查套餐 + 付费号顺便刷新限额）；「一键查套餐 / 一键查限额」仅使用现有 AT，均自动选中当前页签全部账号。</span>
+        <div class="os-subbar-actions">
+          <button type="button" class="os-btn os-btn--sm" onclick="copyOneStopExport('emails')">复制邮箱</button>
+          <button type="button" class="os-btn os-btn--sm" onclick="copyOneStopExport('login_credentials')">复制凭据</button>
+          <button type="button" class="os-btn os-btn--sm" onclick="copyOneStopExport('login_credentials_with_otp')">复制凭据(含取码链接)</button>
+          <button type="button" class="os-btn os-btn--sm" onclick="downloadOneStopExport('emails')">下载邮箱</button>
+          <button type="button" class="os-btn os-btn--sm" onclick="downloadOneStopExport('login_credentials_with_otp')">下载凭据(含取码)</button>
+        </div>
+      </div>
+      <div class="os-table-wrap">
+        <table class="os-table">
+          <thead>
+            <tr>
+              <th>邮箱</th>
+              <th>实际到账时间</th>
+              <th>实时套餐</th>
+              <th>限额</th>
+              <th>说明</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="osTbodySucceeded"></tbody>
+        </table>
+      </div>
+      <div id="osPagerSucceeded" class="os-pager" hidden></div>
+    </div>
+
+    <!-- 处理中面板 -->
+    <div id="osPaneActive" hidden>
+      <div class="os-table-wrap">
+        <table class="os-table">
+          <thead>
+            <tr>
+              <th>邮箱</th>
+              <th>状态 / 阶段</th>
+              <th>远端任务 ID</th>
+              <th>进度说明</th>
+              <th>更新时间</th>
+            </tr>
+          </thead>
+          <tbody id="osTbodyActive"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 失败面板 -->
+    <div id="osPaneFailed" hidden>
+      <div class="os-subbar">
+        <span style="font-size:12px;color:#64748b">含导入被拒绝的账号，以及远端在途归零后未出现在成功邮箱中的账号。</span>
+        <div class="os-subbar-actions">
+          <button type="button" class="os-btn os-btn--sm os-btn--primary" id="osBtnRefreshFailedAt" onclick="refreshOneStopFailedAt()" hidden>一键查活刷新失败 AT</button>
+          <button type="button" class="os-btn os-btn--sm os-btn--good" id="osBtnRetryFailed" onclick="retryOneStopFromCurrent('history_failed')" hidden>重试失败项</button>
+        </div>
+      </div>
+      <div class="os-table-wrap">
+        <table class="os-table">
+          <thead>
+            <tr>
+              <th>邮箱</th>
+              <th>阶段</th>
+              <th>原因</th>
+              <th>完成时间</th>
+            </tr>
+          </thead>
+          <tbody id="osTbodyFailed"></tbody>
+        </table>
+      </div>
+      <div id="osPagerFailed" class="os-pager" hidden></div>
+    </div>
+
+    <!-- 跳过/取消/待核对面板 -->
+    <div id="osPaneOther" hidden>
+      <div class="os-subbar">
+        <span style="font-size:12px;color:#64748b">待核对项（停止跟踪/重启中断）请先点「核对最新结果」找回已到账账号；若同一 CDK 已充值可点上方「继续本任务」，若要换卡重开可点「放弃并解锁待核对」。</span>
+        <div class="os-subbar-actions">
+          <button type="button" class="os-btn os-btn--sm os-btn--danger" id="osBtnUnlockUnknown" onclick="unlockCurrentOneStopUnknown()" hidden>放弃并解锁待核对</button>
+          <button type="button" class="os-btn os-btn--sm os-btn--good" id="osBtnRetryOther" onclick="retryOneStopFromCurrent('history_skipped_canceled')" hidden>重试跳过 / 取消项</button>
+        </div>
+      </div>
+      <div class="os-table-wrap">
+        <table class="os-table">
+          <thead>
+            <tr>
+              <th>邮箱</th>
+              <th>状态</th>
+              <th>说明</th>
+              <th>时间</th>
+            </tr>
+          </thead>
+          <tbody id="osTbodyOther"></tbody>
+        </table>
+      </div>
+      <div id="osPagerOther" class="os-pager" hidden></div>
+    </div>
+  </div>
+  <div class="os-footer">
+    <span id="osProgressFooterHint">每 3 秒自动刷新进度；关闭弹窗不会中断后台任务</span>
+    <div class="os-footer-actions">
+      <button class="os-btn os-btn--sm" type="button" onclick="refreshOneStopProgress(true)">立即刷新</button>
+      <button class="os-btn" type="button" onclick="closeOneStopProgressDialog()">关闭</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- 3. 一条龙历史任务弹窗 -->
+<dialog id="oneStopHistoryDialog" class="os-dialog" aria-labelledby="osHistoryTitle">
+  <div class="os-header">
+    <div class="os-heading">
+      <h3 id="osHistoryTitle">一条龙任务历史</h3>
+      <p>查看所有批次执行记录、余额快照、到账明细，并可随时核对最新结果或统一查套餐</p>
+    </div>
+    <button class="os-btn os-btn--sm os-btn--good" type="button" onclick="openOneStopStartFromHistory()">新建一条龙</button>
+    <button class="os-btn os-close" type="button" onclick="document.getElementById('oneStopHistoryDialog').close()">×</button>
+  </div>
+  <div class="os-body">
+    <div class="os-table-wrap">
+      <table class="os-table">
+        <thead>
+          <tr>
+            <th>任务</th>
+            <th>渠道</th>
+            <th>状态</th>
+            <th>总 / 到账 / 失败 / 其他</th>
+            <th>创建时间</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="osTbodyHistory"></tbody>
+      </table>
+    </div>
+    <div id="osPagerHistory" class="os-pager" hidden></div>
+  </div>
+  <div class="os-footer">
+    <span id="osHistoryFooterMeta">-</span>
+    <div class="os-footer-actions">
+      <button class="os-btn os-btn--sm" type="button" onclick="loadOneStopHistory()">刷新</button>
+      <button class="os-btn" type="button" onclick="document.getElementById('oneStopHistoryDialog').close()">关闭</button>
+    </div>
+  </div>
+</dialog>
+
+<script>
+(() => {
+  const _esc = v => typeof esc === 'function' ? esc(v) : String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const STAGE_LABELS = {
+    waiting_submission: '等待提交',
+    extracting: '提链中',
+    ready: '待扫码',
+    scanning: '扫码中',
+    awaiting_credit: '待到账',
+    confirming: '确认中',
+    settling: '结算中',
+  };
+  const STATUS_LABELS = {
+    queued: '排队中',
+    running: '执行中',
+    completed: '已完成',
+    stopped: '已停止跟踪',
+    failed: '失败',
+    interrupted: '已中断',
+  };
+
+  let osProviderInfo = null;
+  let osArchived = '0';
+  let osFilters = {};
+  let osSelectedIds = [];
+  let osSourceRunId = null;
+  let osCurrentRunId = null;
+  let osCurrentRun = null;
+  let osLastRunStatus = null;
+  let osHadActiveItemChecks = false;
+  let osActiveTab = 'succeeded';
+  let osPages = { succeeded: 1, failed: 1, skipped_canceled: 1 };
+  let osHistoryPage = 1;
+  let osPollTimer = null;
+  let osToastTimer = null;
+  let osPreviewSeq = 0;
+  let osDetailSeq = 0;
+
+  function _flash(msg) {
+    const el = document.getElementById('osInlineToast');
+    if (el) {
+      el.textContent = msg;
+      el.hidden = false;
+      clearTimeout(osToastTimer);
+      osToastTimer = setTimeout(() => { el.hidden = true; }, 3200);
+    }
+    if (typeof showToast === 'function') showToast(msg);
+  }
+
+  function _postJson(url, payload = {}) {
+    return api(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async function osCopy(text, okMsg = '已复制') {
+    if (!text) return;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        // showModal() 顶层对话框打开时 document.body 为 inert，临时 textarea 须挂在最上层对话框内才能选中复制
+        const host = ['oneStopProgressDialog', 'oneStopHistoryDialog', 'oneStopStartDialog']
+          .map(id => document.getElementById(id))
+          .find(el => el && el.open) || document.body;
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        ta.style.top = '0';
+        ta.style.opacity = '0';
+        host.appendChild(ta);
+        ta.focus();
+        ta.select();
+        const ok = typeof document.execCommand === 'function' ? document.execCommand('copy') : false;
+        ta.remove();
+        if (!ok) throw new Error('execCommand copy failed');
+      }
+      _flash(okMsg);
+    } catch (err) {
+      _flash('复制失败：' + (err.message || err));
+    }
+  }
+
+  function _renderPager(elId, key, page, pageSize, total) {
+    const el = document.getElementById(elId);
+    if (!el) return;
+    const tot = Number(total || 0);
+    const totalPages = Math.max(1, Math.ceil(tot / pageSize));
+    if (tot <= pageSize) {
+      el.hidden = true;
+      el.innerHTML = '';
+      return;
+    }
+    const cur = Math.min(Math.max(1, Number(page || 1)), totalPages);
+    el.hidden = false;
+    el.innerHTML = `<span>第 ${cur} / ${totalPages} 页（共 ${tot} 条）</span>
+      <div class="os-pager-actions">
+        <button type="button" class="os-btn os-btn--sm" ${cur <= 1 ? 'disabled' : ''} onclick="changeOneStopDetailPage('${key}', ${cur - 1})">上一页</button>
+        <button type="button" class="os-btn os-btn--sm" ${cur >= totalPages ? 'disabled' : ''} onclick="changeOneStopDetailPage('${key}', ${cur + 1})">下一页</button>
+      </div>`;
+  }
+
+  function _collectCurrentPageContext(retry = null) {
+    osArchived = retry?.archived || (typeof SHOW_ARCHIVED_ACCOUNTS !== 'undefined' && SHOW_ARCHIVED_ACCOUNTS ? 'only' : '0');
+    osSourceRunId = retry?.runId || null;
+    osSelectedIds = typeof ACCOUNT_SELECTED === 'undefined' ? [] : Array.from(ACCOUNT_SELECTED).map(Number).filter(n => Number.isInteger(n) && n > 0);
+    const valOf = id => document.getElementById(id)?.value || '';
+    osFilters = {
+      q: typeof getAccountsQuery === 'function' ? getAccountsQuery() : valOf('qAccounts'),
+      plan: typeof getAccountsPlanFilter === 'function' ? getAccountsPlanFilter() : '',
+      codex_status: typeof getAccountsCodexFilter === 'function' ? getAccountsCodexFilter() : '',
+      totp_status: typeof getAccountsTotpFilter === 'function' ? getAccountsTotpFilter() : '',
+      date_from: valOf('dateFromAccountsV2'),
+      date_to: valOf('dateToAccountsV2'),
+    };
+    if (typeof getAccountsPaidDateFilter === 'function') {
+      const pf = getAccountsPaidDateFilter() || {};
+      if (pf.paid_from) osFilters.paid_from = pf.paid_from;
+      if (pf.paid_to) osFilters.paid_to = pf.paid_to;
+    }
+    if (typeof getAccountsEmailSuffixFilter === 'function') {
+      const s = getAccountsEmailSuffixFilter();
+      if (s) osFilters.email_suffix = s;
+    }
+    if (typeof getAccountsExtractLinkFilter === 'function') {
+      const s = getAccountsExtractLinkFilter();
+      if (s) osFilters.extract_link_status = s;
+    }
+    if (typeof getAccountsOtpLinkFilter === 'function') {
+      const s = getAccountsOtpLinkFilter();
+      if (s) osFilters.otp_link_status = s;
+    }
+    if (typeof getAccountsSoldFilter === 'function') {
+      const s = getAccountsSoldFilter();
+      if (s && s !== 'all') osFilters.sold_status = s;
+    }
+    if (typeof getAccountsListedFilter === 'function') {
+      const s = getAccountsListedFilter();
+      if (s && s !== 'all') osFilters.listed_status = s;
+    }
+  }
+
+  function _buildSelectionPayload() {
+    const eligInput = document.querySelector('input[name="osEligibility"]:checked');
+    const eligibility = eligInput ? eligInput.value : 'all';
+    const scope = document.getElementById('osScopeSelect')?.value || 'all';
+    const skip_succeeded = Boolean(document.getElementById('osSkipSucceeded')?.checked);
+    const body = { archived: osArchived, eligibility, scope, skip_succeeded };
+    if (scope === 'selected') body.account_ids = osSelectedIds;
+    if (scope === 'filtered') body.filters = osFilters;
+    if (scope === 'history_failed' || scope === 'history_skipped_canceled') body.source_run_id = osSourceRunId;
+
+    const batchName = (document.getElementById('osBatchName')?.value || '').trim();
+    const targetRaw = (document.getElementById('osTargetCount')?.value || '').trim();
+    const skipRemote = Boolean(document.getElementById('osSkipRemoteSucceeded')?.checked);
+    const pOpts = { skip_remote_succeeded: skipRemote };
+    if (batchName) pOpts.batch_name = batchName;
+    if (targetRaw) pOpts.target_count = Number(targetRaw);
+    body.provider_options = pOpts;
+    return body;
+  }
+
+  function _renderStartRemoteStatus(info) {
+    const badge = document.getElementById('osProviderBadge');
+    const box = document.getElementById('osRemoteStatusBox');
+    if (badge) {
+      const ver = info.api_version_label ? ` · ${info.api_version_label}` : '';
+      badge.textContent = `${info.provider_label || info.provider || '一条龙'}${ver}`;
+    }
+    if (!box) return;
+    box.hidden = false;
+    if (info.remote_error) {
+      box.className = 'os-notice os-notice--err';
+      box.innerHTML = `<strong>远端状态暂不可用：</strong>${_esc(info.remote_error)}`;
+      return;
+    }
+    const bal = info.remote_balance || {};
+    const sum = info.remote_summary || {};
+    const inFlight = Number(sum.in_flight_count || 0);
+    box.className = inFlight > 0 ? 'os-notice os-notice--warn' : 'os-notice os-notice--good';
+    const lines = [
+      `<div><strong>当前余额：</strong>${_esc(bal.display_text || '已连接')}</div>`,
+      `<div><strong>远端整卡状态：</strong>在途 <strong>${inFlight}</strong> 单 · 累计成功 ${Number(sum.succeeded || 0)} · 失败 ${Number(sum.failed || 0)}</div>`,
+    ];
+    if (inFlight > 0) {
+      lines.push('<div>⚠️ 检测到该 CDK 远端当前有在途订单；发起新批次将追加导入并共同工作，请留意余额与目标数。</div>');
+    }
+    box.innerHTML = lines.join('');
+  }
+
+  window.loadOneStopProviderStatus = async function (showErrToast = false) {
+    const btn = document.getElementById('osBtnRefreshRemote');
+    if (btn) btn.disabled = true;
+    try {
+      const data = await api('/api/one-stop/status?include_remote=1');
+      osProviderInfo = data;
+      _renderStartRemoteStatus(data);
+    } catch (err) {
+      const box = document.getElementById('osRemoteStatusBox');
+      if (box) {
+        box.hidden = false;
+        box.className = 'os-notice os-notice--err';
+        box.textContent = '加载一条龙配置失败：' + (err.message || err);
+      }
+      if (showErrToast) _flash('刷新失败：' + (err.message || err));
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  window.previewOneStopRun = async function () {
+    const seq = ++osPreviewSeq;
+    const textEl = document.getElementById('osPreviewText');
+    const submitBtn = document.getElementById('osBtnStartSubmit');
+    if (textEl) textEl.textContent = '正在统计预计执行账号…';
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const body = _buildSelectionPayload();
+      if (body.scope === 'selected' && (!body.account_ids || !body.account_ids.length)) {
+        if (seq !== osPreviewSeq) return;
+        if (textEl) textEl.textContent = '当前未勾选任何账号，请先勾选或切换其他来源范围。';
+        return;
+      }
+      const res = await _postJson('/api/one-stop/preview', body);
+      if (seq !== osPreviewSeq) return;
+      const total = Number(res.total_count || 0);
+      const parts = [`预计提交 <strong>${total}</strong> 个账号`];
+      if (res.skipped_subscribed_count) parts.push(`排除已开通套餐 ${res.skipped_subscribed_count}`);
+      if (res.skipped_succeeded_count) parts.push(`跳过已到账 ${res.skipped_succeeded_count}`);
+      if (res.busy_excluded_count) parts.push(`排除忙碌中 ${res.busy_excluded_count}`);
+      if (textEl) textEl.innerHTML = parts.join(' · ');
+      if (submitBtn) submitBtn.disabled = total <= 0;
+    } catch (err) {
+      if (seq !== osPreviewSeq) return;
+      if (textEl) textEl.textContent = '统计失败：' + (err.message || err);
+      if (submitBtn) submitBtn.disabled = true;
+    }
+  };
+
+  window.changeOneStopSelection = function () {
+    previewOneStopRun();
+  };
+
+  window.openOneStopDialog = async function (retry = null) {
+    // 若无重试参数，先检查是否已有运行中的一条龙任务，有则直接打开实时进度
+    if (!retry) {
+      try {
+        const list = await api('/api/one-stop/runs?page=1');
+        if (list.active && list.active.id) {
+          openOneStopProgress(list.active.id);
+          return;
+        }
+      } catch (_) {}
+    }
+    _collectCurrentPageContext(retry);
+    const archLabel = document.getElementById('osArchivedLabel');
+    if (archLabel) archLabel.textContent = osArchived === 'only' ? '已归档' : (osArchived === 'all' ? '全部' : '未归档');
+
+    const scopeSel = document.getElementById('osScopeSelect');
+    const optFail = document.getElementById('osHistoryFailedOption');
+    const optOther = document.getElementById('osHistorySkippedCanceledOption');
+    if (optFail) optFail.hidden = !(retry && retry.scope === 'history_failed');
+    if (optOther) optOther.hidden = !(retry && retry.scope === 'history_skipped_canceled');
+    if (scopeSel) {
+      if (retry && retry.scope) scopeSel.value = retry.scope;
+      else if (osSelectedIds.length > 0) scopeSel.value = 'selected';
+      else scopeSel.value = 'all';
+    }
+    const batchNameInput = document.getElementById('osBatchName');
+    const targetCountInput = document.getElementById('osTargetCount');
+    const skipRemoteInput = document.getElementById('osSkipRemoteSucceeded');
+    const skipSuccInput = document.getElementById('osSkipSucceeded');
+    const eligAll = document.querySelector('input[name="osEligibility"][value="all"]');
+    if (batchNameInput) batchNameInput.value = '';
+    if (targetCountInput) targetCountInput.value = '';
+    if (skipRemoteInput) skipRemoteInput.checked = true;
+    if (skipSuccInput) skipSuccInput.checked = true;
+    if (!retry?.scope && eligAll) eligAll.checked = true;
+    const startErr = document.getElementById('osStartErrorBox');
+    if (startErr) { startErr.hidden = true; startErr.textContent = ''; }
+    const dlg = document.getElementById('oneStopStartDialog');
+    if (dlg && !dlg.open) dlg.showModal();
+    loadOneStopProviderStatus(false);
+    previewOneStopRun();
+  };
+
+  window.submitOneStopRun = async function (ev) {
+    ev.preventDefault();
+    const submitBtn = document.getElementById('osBtnStartSubmit');
+    const errBox = document.getElementById('osStartErrorBox');
+    if (errBox) { errBox.hidden = true; errBox.textContent = ''; }
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const body = _buildSelectionPayload();
+      const res = await _postJson('/api/one-stop/runs', body);
+      document.getElementById('oneStopStartDialog')?.close();
+      if (res.run && res.run.id) {
+        openOneStopProgress(res.run.id);
+      }
+      _flash('一条龙任务已启动');
+    } catch (err) {
+      const msg = '启动失败：' + (err.message || err);
+      if (errBox) { errBox.hidden = false; errBox.textContent = msg; }
+      _flash(msg);
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  };
+
+  function _renderRemotePanel(run) {
+    const panel = document.getElementById('osRemotePanel');
+    const balEl = document.getElementById('osRemoteBalanceText');
+    const goalEl = document.getElementById('osRemoteGoalText');
+    const stagesEl = document.getElementById('osRemoteStages');
+    const progWrap = document.getElementById('osRemoteProgressWrap');
+    const progText = document.getElementById('osRemoteProgressText');
+    const progDetail = document.getElementById('osRemoteProgressDetail');
+    const progFill = document.getElementById('osRemoteProgressFill');
+    if (!panel) return;
+    const bal = run.remote_balance || {};
+    const sum = run.remote_summary || {};
+    const hasBal = Boolean(bal.display_text);
+    const hasStages = sum.stages && typeof sum.stages === 'object';
+    const hasSummaryCounts = sum.succeeded != null || sum.failed != null || sum.expired != null || sum.in_flight_count != null;
+    panel.hidden = !hasBal && !hasStages && !hasSummaryCounts;
+    if (panel.hidden) return;
+    if (balEl) balEl.textContent = bal.display_text || '-';
+    if (goalEl) {
+      const goal = sum.work_goal || {};
+      const goalParts = [];
+      if (goal.target_count) goalParts.push(`目标到账：${goal.confirmed_count ?? 0} / ${goal.target_count}`);
+      if (sum.stop_reason) goalParts.push(`停工原因：${sum.stop_reason}`);
+      goalParts.push(`远端累计成功：${sum.succeeded ?? 0}`);
+      goalEl.textContent = goalParts.join(' · ');
+    }
+    if (progWrap) {
+      const total = Number(run.total_count || 0);
+      if (total > 0 && hasSummaryCounts) {
+        const base = run.baseline_counts || {};
+        const bSucc = Number(base.succeeded || 0);
+        const bFail = Number(base.failed || 0);
+        const bExp = Number(base.expired || 0);
+        const dSucc = Math.max(0, Number(sum.succeeded || 0) - bSucc);
+        const dFail = Math.max(0, Number(sum.failed || 0) - bFail);
+        const dExp = Math.max(0, Number(sum.expired || 0) - bExp);
+        const done = Math.min(total, dSucc + dFail + dExp);
+        const pct = Math.min(100, Math.floor((done / total) * 100));
+        const waiting = Number(sum.waiting_count ?? sum.stages?.waiting_submission ?? 0);
+        const inFlight = Number(sum.in_flight_count || 0);
+        const hasBaseline = bSucc > 0 || bFail > 0 || bExp > 0 || Boolean(base.had_inflight_before);
+        const detailParts = [`成功 ${dSucc}`, `失败 ${dFail}`];
+        if (dExp > 0) detailParts.push(`过期 ${dExp}`);
+        if (waiting > 0) detailParts.push(`待提交 ${waiting}`);
+        else if (inFlight > 0) detailParts.push(`在途 ${inFlight}`);
+        if (base.had_inflight_before) detailParts.push('（启动前整卡含在途，仅供参考）');
+        else if (hasBaseline) detailParts.push('（已扣基线）');
+        progWrap.hidden = false;
+        if (progText) progText.textContent = `远端处理进度：${done} / ${total}（${pct}%）`;
+        if (progDetail) progDetail.textContent = detailParts.join(' · ');
+        if (progFill) progFill.style.width = `${pct}%`;
+        const pb = progWrap.querySelector('[role="progressbar"]');
+        if (pb) pb.setAttribute('aria-valuenow', String(pct));
+      } else {
+        progWrap.hidden = true;
+      }
+    }
+    if (stagesEl && hasStages) {
+      stagesEl.innerHTML = Object.entries(STAGE_LABELS).map(([k, label]) => {
+        const v = Number(sum.stages[k] || 0);
+        return `<span class="os-stage-chip ${v > 0 ? 'is-nonzero' : ''}">${_esc(label)} <strong>${v}</strong></span>`;
+      }).join('');
+    }
+  }
+
+  function _planBadgeHtml(it) {
+    if (it.live_check_status === 'queued' || it.live_check_status === 'running') {
+      return '<span class="os-pill os-pill--running" title="正在重新登录刷新 AT 并自动查套餐">刷新AT中…</span>';
+    }
+    if (it.plan_check_status === 'queued' || it.plan_check_status === 'running') {
+      return '<span class="os-pill os-pill--running">查套餐中…</span>';
+    }
+    if (it.live_check_status === 'deactivated') {
+      return `<span class="os-pill os-pill--failed" title="${_esc(it.live_check_error || '账号已废')}">账号已废</span>`;
+    }
+    if (it.is_confirmed_plus) {
+      const exp = it.plan_expires_at ? ` · 到期 ${String(it.plan_expires_at).slice(0, 10)}` : '';
+      return `<span class="os-pill os-pill--plus">${_esc(it.current_plan_type || 'plus')}${_esc(exp)}</span>`;
+    }
+    if (it.plan_check_status === 'failed') {
+      const err = it.plan_check_error || '查套餐失败';
+      return `<div><span class="os-pill os-pill--failed" title="${_esc(err)}">查套餐失败</span><div class="os-quota-err" title="${_esc(err)}">${_esc(err)}</div></div>`;
+    }
+    if (it.live_check_status === 'failed' && it.live_check_error) {
+      const err = it.live_check_error;
+      return `<div><span class="os-pill os-pill--failed" title="${_esc(err)}">查AT失败</span><div class="os-quota-err" title="${_esc(err)}">${_esc(err)}</div></div>`;
+    }
+    const quotaPlan = String(it.quota_plan_type || '').trim();
+    const quotaIsPaid = ['plus', 'pro', 'team', 'business', 'enterprise', 'go'].some(k => quotaPlan.toLowerCase().includes(k));
+    if (it.current_plan_type) {
+      const tip = quotaIsPaid
+        ? `限额接口返回 ${quotaPlan}，本地套餐尚未同步，可点「查AT」刷新并核验；未核验为 Plus 前不会被「已开通套餐」筛出`
+        : '实际查询非 Plus，不会被「已开通套餐」筛出';
+      const sub = quotaIsPaid ? `<div style="font-size:11px;color:#047857;margin-top:2px" title="${_esc(tip)}">限额: ${_esc(quotaPlan)}</div>` : '';
+      return `<div><span class="os-pill os-pill--result_unknown" title="${_esc(tip)}">${_esc(it.current_plan_type)}（非Plus）</span>${sub}</div>`;
+    }
+    if (quotaPlan) {
+      return `<div><span class="os-pill" title="限额接口返回 ${ _esc(quotaPlan) }，请点「查AT」核验同步套餐">待查套餐</span><div style="font-size:11px;color:#475569;margin-top:2px">限额: ${_esc(quotaPlan)}</div></div>`;
+    }
+    return '<span class="os-pill">待查套餐</span>';
+  }
+
+  function _quotaBadgeHtml(it) {
+    const st = String(it.quota_check_status || '').trim();
+    const label = String(it.quota_type_label || '').trim();
+    const qtype = String(it.quota_type || '').trim();
+    const err = String(it.quota_check_error || '').trim();
+    const tipParts = [];
+    if (it.quota_plan_type) tipParts.push(`套餐: ${it.quota_plan_type}`);
+    if (it.quota_window_summary) tipParts.push(it.quota_window_summary);
+    if (it.quota_checked_at) tipParts.push(`查询: ${it.quota_checked_at}`);
+    if (it.quota_check_proxy_used) tipParts.push(`代理: ${it.quota_check_proxy_used}`);
+    const baseTip = tipParts.join('；');
+
+    if (st === 'queued') return '<span class="os-pill os-pill--queued" title="限额查询排队中">排队中</span>';
+    if (st === 'running' && ['queued', 'running'].includes(it.live_check_status)) {
+      return '<span class="os-pill os-pill--running" title="查活中…">查活中…</span>';
+    }
+    if (st === 'running') return '<span class="os-pill os-pill--running" title="正在查询限额">查询中…</span>';
+    if (st === 'failed' || err) {
+      const reason = err || '查限额失败';
+      const tip = [reason, label ? `上次成功: ${label}` : '', baseTip].filter(Boolean).join('；');
+      const statusText = it.live_check_status === 'deactivated' ? '已废' : '失败';
+      return `<div><span class="os-pill os-pill--failed" title="${_esc(tip)}">${statusText}</span><div class="os-quota-err" title="${_esc(reason)}">${_esc(reason)}</div></div>`;
+    }
+    if (label) {
+      const cls = qtype === '5h_weekly' ? 'os-pill--quota-5h-weekly'
+        : qtype === 'weekly' ? 'os-pill--quota-weekly'
+        : qtype === '5w' ? 'os-pill--quota-5w'
+        : 'os-pill--provider';
+      return `<span class="os-pill ${cls}" title="${_esc(baseTip || label)}">${_esc(label)}</span>`;
+    }
+    return '<span style="color:#94a3b8">未查</span>';
+  }
+
+  function _hasActiveSucceededChecks(data) {
+    const list = data?.succeeded || [];
+    return list.some(it =>
+      ['queued', 'running'].includes(it.quota_check_status)
+      || ['queued', 'running'].includes(it.live_check_status)
+      || ['queued', 'running'].includes(it.plan_check_status)
+    );
+  }
+
+  const OS_TAB_LABELS = {
+    succeeded: '已到账',
+    active: '处理中',
+    failed: '失败 / 未到账',
+    skipped_canceled: '跳过 / 取消 / 待核对',
+  };
+  let osLastDetail = null;
+
+  function _updateOneStopInspectButtons() {
+    const d = osLastDetail;
+    const r = d?.run || osCurrentRun;
+    let count = 0;
+    if (osActiveTab === 'succeeded') count = Number(d?.succeeded_total ?? r?.succeeded_count ?? 0);
+    else if (osActiveTab === 'active') count = Number(r?.active_count || 0) + Number(r?.pending_count || 0);
+    else if (osActiveTab === 'failed') count = Number(d?.failed_total ?? r?.failed_count ?? 0);
+    else if (osActiveTab === 'skipped_canceled') count = Number(d?.skipped_canceled_total ?? (Number(r?.skipped_count || 0) + Number(r?.canceled_count || 0) + Number(r?.unknown_count || 0)));
+    const disabled = !osCurrentRunId || count <= 0;
+    for (const id of ['osBtnInspectLive', 'osBtnPlanCheck', 'osBtnQuotaCheck']) {
+      const el = document.getElementById(id);
+      if (el) el.disabled = disabled;
+    }
+  }
+
+  function _renderProgressDetail(data) {
+    osLastDetail = data;
+    const run = data.run || {};
+    osCurrentRun = run;
+    const isActive = run.status === 'queued' || run.status === 'running';
+
+    document.getElementById('osRunIdLabel').textContent = run.id || '-';
+    const stPill = document.getElementById('osRunStatusPill');
+    stPill.className = `os-pill os-pill--${run.status || 'queued'}`;
+    stPill.textContent = STATUS_LABELS[run.status] || run.status || '-';
+    const pPill = document.getElementById('osRunProviderPill');
+    const ver = run.provider_options?.api_version ? ` · ${run.provider_options.api_version}` : '';
+    pPill.textContent = `${run.provider_label || run.provider || ''}${ver}`;
+
+    const metaParts = [`创建：${run.created_at || '-'}`];
+    if (run.finished_at) metaParts.push(`结束：${run.finished_at}`);
+    if (run.provider_options?.batch_name) metaParts.push(`备注：${run.provider_options.batch_name}`);
+    if (run.provider_options?.target_count) metaParts.push(`目标：${run.provider_options.target_count}`);
+    if (Number(run.resume_count || 0) > 0) metaParts.push(`续跑 ${Number(run.resume_count)} 次`);
+    document.getElementById('osRunMetaLine').textContent = metaParts.join(' · ');
+
+    const errBox = document.getElementById('osRunErrorBox');
+    if (run.error) {
+      errBox.hidden = false;
+      errBox.textContent = run.error;
+    } else {
+      errBox.hidden = true;
+    }
+
+    const otherCount = Number(run.skipped_count || 0) + Number(run.canceled_count || 0) + Number(run.unknown_count || 0);
+    document.getElementById('osKpiTotal').textContent = run.total_count ?? 0;
+    document.getElementById('osKpiSucceeded').textContent = run.succeeded_count ?? 0;
+    document.getElementById('osKpiActive').textContent = Number(run.active_count || 0) + Number(run.pending_count || 0);
+    document.getElementById('osKpiFailed').textContent = run.failed_count ?? 0;
+    document.getElementById('osKpiOther').textContent = otherCount;
+
+    document.getElementById('osTabCntSucceeded').textContent = data.succeeded_total ?? 0;
+    document.getElementById('osTabCntActive').textContent = (data.active_items || []).length;
+    document.getElementById('osTabCntFailed').textContent = data.failed_total ?? 0;
+    document.getElementById('osTabCntOther').textContent = data.skipped_canceled_total ?? 0;
+
+    document.getElementById('osBtnStopRun').hidden = !run.can_stop;
+    document.getElementById('osBtnSyncRun').hidden = !run.can_sync;
+    const resumeBtn = document.getElementById('osBtnResumeRun');
+    if (resumeBtn) resumeBtn.hidden = !run.can_resume;
+    const unlockBtn = document.getElementById('osBtnUnlockUnknown');
+    if (unlockBtn) unlockBtn.hidden = !run.can_unlock_unknown;
+    _updateOneStopInspectButtons();
+    document.getElementById('osBtnRefreshFailedAt').hidden = isActive || !(Number(data.failed_total || 0) > 0);
+    document.getElementById('osBtnRetryFailed').hidden = isActive || !(Number(data.failed_total || 0) > 0);
+    const retryableOtherCount = Number(run.skipped_count || 0) + Number(run.canceled_count || 0);
+    document.getElementById('osBtnRetryOther').hidden = isActive || !(retryableOtherCount > 0);
+
+    _renderRemotePanel(run);
+
+    // 已到账表
+    const succBody = document.getElementById('osTbodySucceeded');
+    const succList = data.succeeded || [];
+    if (!succList.length) {
+      succBody.innerHTML = '<tr><td colspan="6"><div class="os-empty"><strong>暂无已到账账号</strong>远端扫码确认到账后将实时出现在此列表</div></td></tr>';
+    } else {
+      succBody.innerHTML = succList.map(it => {
+        const aid = Number(it.account_id);
+        const paid = String(it.paid_at || it.completed_at || '').replace('T', ' ').slice(0, 19);
+        const quotaBusy = ['queued', 'running'].includes(it.quota_check_status);
+        const liveBusy = ['queued', 'running'].includes(it.live_check_status);
+        const planBusy = ['queued', 'running'].includes(it.plan_check_status);
+        return `<tr>
+          <td class="os-mono">${_esc(it.email)}</td>
+          <td class="os-mono">${_esc(paid || '-')}</td>
+          <td>${_planBadgeHtml(it)}</td>
+          <td>${_quotaBadgeHtml(it)}</td>
+          <td class="os-reason--muted">${_esc(it.message || '一条龙已到账')}</td>
+          <td>
+            <div class="os-row-actions">
+              <button type="button" class="os-btn os-btn--sm os-btn--primary" ${quotaBusy ? 'disabled' : ''} onclick="oneStopCheckSingleQuota(${aid})" title="使用当前 AT 通过代理池查询限额类型（AT 失效请先查AT刷新）">${quotaBusy ? '查限额中…' : '查限额'}</button>
+              <button type="button" class="os-btn os-btn--sm" ${liveBusy ? 'disabled' : ''} onclick="oneStopCheckSingleLive(${aid})" title="重新登录刷新最新 AT 并自动查套餐；若已开通套餐则同会话顺便刷新限额">${liveBusy ? '查AT中…' : '查AT'}</button>
+              <button type="button" class="os-btn os-btn--sm" ${planBusy || liveBusy ? 'disabled' : ''} onclick="oneStopCheckSinglePlan(${aid})" title="复用当前 AT 仅查套餐">${planBusy ? '查套餐中…' : '查套餐'}</button>
+            </div>
+          </td>
+        </tr>`;
+      }).join('');
+    }
+
+    // 处理中表
+    const actBody = document.getElementById('osTbodyActive');
+    const actList = data.active_items || [];
+    if (!actList.length) {
+      actBody.innerHTML = '<tr><td colspan="5"><div class="os-empty"><strong>当前没有处理中的账号</strong></div></td></tr>';
+    } else {
+      actBody.innerHTML = actList.map(it => `<tr>
+        <td class="os-mono">${_esc(it.email)}</td>
+        <td><span class="os-pill os-pill--running">${_esc(it.stage || it.status)}</span></td>
+        <td class="os-mono">${_esc(it.remote_task_id || '-')}</td>
+        <td>${_esc(it.message || '-')}</td>
+        <td class="os-mono">${_esc(String(it.updated_at || '').replace('T', ' ').slice(0, 19))}</td>
+      </tr>`).join('');
+    }
+
+    // 失败表
+    const failBody = document.getElementById('osTbodyFailed');
+    const failList = data.failed || [];
+    if (!failList.length) {
+      failBody.innerHTML = '<tr><td colspan="4"><div class="os-empty"><strong>暂无失败项</strong></div></td></tr>';
+    } else {
+      failBody.innerHTML = failList.map(it => `<tr>
+        <td class="os-mono">${_esc(it.email)}</td>
+        <td><span class="os-pill os-pill--failed">${_esc(it.stage === 'import_failed' ? '导入失败' : '未到账')}</span></td>
+        <td class="os-reason">${_esc(it.error || it.message || '-')}</td>
+        <td class="os-mono">${_esc(String(it.completed_at || '').replace('T', ' ').slice(0, 19))}</td>
+      </tr>`).join('');
+    }
+
+    // 跳过/取消/待核对表
+    const otherBody = document.getElementById('osTbodyOther');
+    const otherList = data.skipped_canceled || [];
+    if (!otherList.length) {
+      otherBody.innerHTML = '<tr><td colspan="4"><div class="os-empty"><strong>暂无跳过 / 取消 / 待核对项</strong></div></td></tr>';
+    } else {
+      otherBody.innerHTML = otherList.map(it => {
+        const label = it.status === 'result_unknown'
+          ? '待核对'
+          : (it.status === 'canceled' ? (it.stage === 'abandoned_unknown' ? '已放弃解锁' : '已取消') : '已跳过');
+        return `<tr>
+          <td class="os-mono">${_esc(it.email)}</td>
+          <td><span class="os-pill os-pill--${_esc(it.status)}">${label}</span></td>
+          <td class="os-reason--muted">${_esc(it.message || it.error || '-')}</td>
+          <td class="os-mono">${_esc(String(it.completed_at || it.updated_at || '').replace('T', ' ').slice(0, 19))}</td>
+        </tr>`;
+      }).join('');
+    }
+    _renderPager('osPagerSucceeded', 'succeeded', osPages.succeeded, 200, data.succeeded_total);
+    _renderPager('osPagerFailed', 'failed', osPages.failed, 100, data.failed_total);
+    _renderPager('osPagerOther', 'skipped_canceled', osPages.skipped_canceled, 100, data.skipped_canceled_total);
+  }
+
+  window.changeOneStopDetailPage = function (key, nextPage) {
+    if (!osPages || !(key in osPages)) return;
+    osPages[key] = Math.max(1, Number(nextPage) || 1);
+    refreshOneStopProgress(false);
+  };
+
+  window.switchOneStopTab = function (tab) {
+    osActiveTab = tab;
+    document.querySelectorAll('#oneStopProgressDialog [data-os-tab]').forEach(btn => {
+      btn.classList.toggle('is-active', btn.dataset.osTab === tab);
+    });
+    document.getElementById('osPaneSucceeded').hidden = tab !== 'succeeded';
+    document.getElementById('osPaneActive').hidden = tab !== 'active';
+    document.getElementById('osPaneFailed').hidden = tab !== 'failed';
+    document.getElementById('osPaneOther').hidden = tab !== 'skipped_canceled';
+    _updateOneStopInspectButtons();
+  };
+
+  window.refreshOneStopProgress = async function (manual = false) {
+    if (!osCurrentRunId) return;
+    const seq = ++osDetailSeq;
+    try {
+      const qs = `succeeded_page=${osPages.succeeded}&failed_page=${osPages.failed}&skipped_canceled_page=${osPages.skipped_canceled}`;
+      const data = await api(`/api/one-stop/runs/${osCurrentRunId}?${qs}`);
+      if (seq !== osDetailSeq) return;
+      const prevStatus = osLastRunStatus;
+      _renderProgressDetail(data);
+      const st = data.run?.status;
+      osLastRunStatus = st;
+      const runActive = st === 'queued' || st === 'running';
+      const checksActive = _hasActiveSucceededChecks(data);
+      clearTimeout(osPollTimer);
+      if (document.getElementById('oneStopProgressDialog')?.open && (runActive || checksActive)) {
+        osPollTimer = setTimeout(() => refreshOneStopProgress(false), runActive ? 3000 : 2500);
+      } else if (manual) {
+        _flash('已刷新最新状态');
+      }
+      const becameTerminal = (prevStatus === 'queued' || prevStatus === 'running') && !runActive;
+      const checksFinished = osHadActiveItemChecks && !checksActive;
+      osHadActiveItemChecks = checksActive;
+      if (becameTerminal || checksFinished || (manual && !runActive)) {
+        if (typeof loadAccounts === 'function') loadAccounts();
+        if (typeof loadSummary === 'function') loadSummary();
+      }
+    } catch (err) {
+      if (seq !== osDetailSeq) return;
+      if (manual) _flash('刷新失败：' + (err.message || err));
+    }
+  };
+
+  window.openOneStopProgress = function (runId) {
+    osCurrentRunId = Number(runId);
+    osCurrentRun = null;
+    osLastDetail = null;
+    osLastRunStatus = null;
+    osHadActiveItemChecks = false;
+    osPages = { succeeded: 1, failed: 1, skipped_canceled: 1 };
+    for (const id of ['osBtnResumeRun', 'osBtnUnlockUnknown', 'osBtnSyncRun', 'osBtnStopRun']) {
+      const el = document.getElementById(id);
+      if (el) el.hidden = true;
+    }
+    switchOneStopTab('succeeded');
+    const dlg = document.getElementById('oneStopProgressDialog');
+    if (dlg && !dlg.open) dlg.showModal();
+    refreshOneStopProgress(false);
+  };
+
+  window.closeOneStopProgressDialog = function () {
+    clearTimeout(osPollTimer);
+    document.getElementById('oneStopProgressDialog')?.close();
+    if (typeof loadAccounts === 'function') loadAccounts();
+    if (typeof loadSummary === 'function') loadSummary();
+  };
+
+  document.getElementById('oneStopProgressDialog')?.addEventListener('close', () => {
+    clearTimeout(osPollTimer);
+  });
+
+  window.stopCurrentOneStopRun = async function () {
+    if (!osCurrentRunId) return;
+    if (!confirm('确定停止本地排队与跟踪吗？\n\n注意：平台 API 暂不提供远端停工接口，已提交到远端的订单仍可能继续扫码支付，后续可随时点击「核对最新结果」同步到账状态。')) return;
+    try {
+      await api(`/api/one-stop/runs/${osCurrentRunId}/stop`, { method: 'POST' });
+      _flash('已请求停止本地跟踪');
+      refreshOneStopProgress(false);
+    } catch (err) {
+      _flash('停止失败：' + (err.message || err));
+    }
+  };
+
+  window.resumeCurrentOneStopRun = async function () {
+    if (!osCurrentRunId) return;
+    const provLabel = osCurrentRun?.provider_label || osCurrentRun?.provider || '当前渠道';
+    if (!confirm(
+      `确定在当前窗口继续本任务 #${osCurrentRunId}（${provLabel}）吗？\n\n` +
+      '• 续跑逻辑由当前渠道定制：已导入远端的 AT 不会重复导入，仅补导未导入的取消项并重新开工轮询。\n' +
+      '• 请确认当前配置的仍是同一张 CDK 且已充值可用余额。\n' +
+      '• 若已更换新 CDK，请先点「核对最新结果」，再点「放弃并解锁待核对」后新建任务。'
+    )) return;
+    const btn = document.getElementById('osBtnResumeRun');
+    if (btn) btn.disabled = true;
+    try {
+      await api(`/api/one-stop/runs/${osCurrentRunId}/resume`, { method: 'POST' });
+      _flash('已恢复继续执行本任务');
+      refreshOneStopProgress(false);
+    } catch (err) {
+      _flash('继续任务失败：' + (err.message || err));
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  window.unlockCurrentOneStopUnknown = async function () {
+    if (!osCurrentRunId) return;
+    const cnt = Number(osCurrentRun?.unknown_count || 0);
+    if (!confirm(
+      `确定放弃继续跟踪并解锁本任务中的 ${cnt} 条「待核对」账号吗？\n\n` +
+      '• 建议先点击「核对最新结果」找回已到账账号。\n' +
+      '• 解锁后这些账号将被标为「已放弃解锁」，可用于新建一条龙任务重跑。\n' +
+      '• 警告：若打算换新 CDK 重跑，请切勿再充值原 CDK 继续跑原任务，以免同一账号重复扣费。'
+    )) return;
+    const btn = document.getElementById('osBtnUnlockUnknown');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api(`/api/one-stop/runs/${osCurrentRunId}/unlock-unknown`, { method: 'POST' });
+      _flash(`已放弃并解锁 ${res.unlocked_count ?? cnt} 条待核对账号`);
+      refreshOneStopProgress(false);
+      if (typeof loadAccounts === 'function') loadAccounts();
+      if (typeof loadSummary === 'function') loadSummary();
+    } catch (err) {
+      _flash('解锁失败：' + (err.message || err));
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  window.syncCurrentOneStopRun = async function () {
+    if (!osCurrentRunId) return;
+    const btn = document.getElementById('osBtnSyncRun');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api(`/api/one-stop/runs/${osCurrentRunId}/sync`, { method: 'POST' });
+      const notice = res.notice ? `（${res.notice}）` : '';
+      _flash(`核对完成：新到账 ${res.newly_succeeded ?? 0}，未到账 ${res.resolved_failed ?? 0}，待核对 ${res.still_unknown ?? 0}，远端在途 ${res.in_flight_count ?? 0}${notice}`);
+      refreshOneStopProgress(false);
+      if (typeof loadAccounts === 'function') loadAccounts();
+    } catch (err) {
+      _flash('核对失败：' + (err.message || err));
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  window.startOneStopInspection = async function (mode) {
+    if (!osCurrentRunId) return;
+    if (typeof startAccountInspection !== 'function') {
+      _flash('当前页面未加载批量任务弹窗');
+      return;
+    }
+    const runId = Number(osCurrentRunId);
+    const tab = osActiveTab;
+    const tabLabel = OS_TAB_LABELS[tab] || tab;
+    const btns = ['osBtnInspectLive', 'osBtnPlanCheck', 'osBtnQuotaCheck'].map(id => document.getElementById(id)).filter(Boolean);
+    btns.forEach(b => { b.disabled = true; });
+    try {
+      const res = await api(`/api/one-stop/runs/${runId}/account-ids?tab=${encodeURIComponent(tab)}`);
+      let ids = (res.account_ids || []).map(Number).filter(n => Number.isInteger(n) && n > 0);
+      if (!ids.length) {
+        _flash(`当前「${tabLabel}」页暂无可操作账号`);
+        return;
+      }
+      let label = `一条龙 #${runId} · ${tabLabel}`;
+      if (ids.length > 10000) {
+        ids = ids.slice(0, 10000);
+        label += '（前 10000 个）';
+      }
+      closeOneStopProgressDialog();
+      startAccountInspection(mode, { scope: 'selected', accountIds: ids, archived: 'all', label });
+    } catch (err) {
+      _flash('读取当前范围账号失败：' + (err.message || err));
+    } finally {
+      _updateOneStopInspectButtons();
+    }
+  };
+
+  window.oneStopCheckSingleQuota = async function (accountId) {
+    try {
+      await _postJson('/api/accounts/check-quota', { account_id: accountId, trigger: 'one_stop_single' });
+      osHadActiveItemChecks = true;
+      _flash('已入队查限额');
+      refreshOneStopProgress(false);
+    } catch (err) {
+      _flash('入队查限额失败：' + (err.message || err));
+    }
+  };
+
+  window.oneStopCheckSingleLive = async function (accountId) {
+    try {
+      const res = await _postJson('/api/accounts/check-live-bulk', { account_ids: [accountId] });
+      if ((res.started_count || 0) > 0) {
+        osHadActiveItemChecks = true;
+        _flash('已入队查活刷新 AT + 查套餐（付费号自动查限额）');
+      } else if ((res.busy_count || 0) > 0) {
+        osHadActiveItemChecks = true;
+        _flash('该账号正在查活中');
+      } else {
+        const reason = res.failed?.[0]?.error || res.skipped?.[0]?.reason || '未入队';
+        _flash('查AT 未入队：' + reason);
+      }
+      refreshOneStopProgress(false);
+    } catch (err) {
+      _flash('入队查AT 失败：' + (err.message || err));
+    }
+  };
+
+  window.oneStopCheckSinglePlan = async function (accountId) {
+    try {
+      await _postJson('/api/accounts/check-plan', { account_id: accountId });
+      osHadActiveItemChecks = true;
+      _flash('已入队查套餐');
+      refreshOneStopProgress(false);
+    } catch (err) {
+      _flash('入队查套餐失败：' + (err.message || err));
+    }
+  };
+
+  window.refreshOneStopFailedAt = async function () {
+    if (!osCurrentRunId) return;
+    try {
+      const prev = await _postJson(`/api/one-stop/runs/${osCurrentRunId}/refresh-failed-at/preview`, {});
+      if (!prev.eligible_count) {
+        _flash('当前没有可查活刷新 AT 的失败账号');
+        return;
+      }
+      if (!confirm(`确定对本批 ${prev.eligible_count} 个失败账号发起查活刷新 AT 吗？`)) return;
+      await _postJson(`/api/one-stop/runs/${osCurrentRunId}/refresh-failed-at`, { workers: prev.default_workers || 4 });
+      _flash(`已启动查活刷新 AT（${prev.eligible_count} 个账号）`);
+      if (typeof openInspectionHistory === 'function') {
+        closeOneStopProgressDialog();
+        openInspectionHistory();
+      }
+    } catch (err) {
+      _flash('启动查活刷新失败：' + (err.message || err));
+    }
+  };
+
+  window.retryOneStopFromCurrent = function (scope) {
+    if (!osCurrentRunId) return;
+    const archived = osCurrentRun?.archived || '0';
+    closeOneStopProgressDialog();
+    openOneStopDialog({ runId: osCurrentRunId, scope, archived });
+  };
+
+  window.copyOneStopExport = async function (format) {
+    if (!osCurrentRunId) return;
+    try {
+      const res = await api(`/api/one-stop/runs/${osCurrentRunId}/export?format=${encodeURIComponent(format)}&raw=1`);
+      if (!res.count || !res.text) {
+        _flash('暂无可复制的已到账记录');
+        return;
+      }
+      await osCopy(res.text, `已复制 ${res.count} 条记录`);
+    } catch (err) {
+      _flash('复制失败：' + (err.message || err));
+    }
+  };
+
+  window.downloadOneStopExport = function (format) {
+    if (!osCurrentRunId) return;
+    window.open(`/api/one-stop/runs/${osCurrentRunId}/export?format=${encodeURIComponent(format)}`, '_blank');
+  };
+
+  window.loadOneStopHistory = async function (page = null) {
+    if (page !== null) osHistoryPage = Math.max(1, Number(page) || 1);
+    const tbody = document.getElementById('osTbodyHistory');
+    const meta = document.getElementById('osHistoryFooterMeta');
+    const pager = document.getElementById('osPagerHistory');
+    if (tbody) tbody.innerHTML = '<tr><td colspan="6"><div class="os-empty">加载中…</div></td></tr>';
+    try {
+      const res = await api(`/api/one-stop/runs?page=${osHistoryPage}`);
+      const items = res.items || [];
+      const total = Number(res.total || items.length);
+      if (meta) meta.textContent = `共 ${total} 条记录`;
+      if (pager) {
+        const totalPages = Math.max(1, Math.ceil(total / 20));
+        if (total <= 20) {
+          pager.hidden = true;
+          pager.innerHTML = '';
+        } else {
+          const cur = Math.min(osHistoryPage, totalPages);
+          pager.hidden = false;
+          pager.innerHTML = `<span>第 ${cur} / ${totalPages} 页（共 ${total} 条）</span>
+            <div class="os-pager-actions">
+              <button type="button" class="os-btn os-btn--sm" ${cur <= 1 ? 'disabled' : ''} onclick="loadOneStopHistory(${cur - 1})">上一页</button>
+              <button type="button" class="os-btn os-btn--sm" ${cur >= totalPages ? 'disabled' : ''} onclick="loadOneStopHistory(${cur + 1})">下一页</button>
+            </div>`;
+        }
+      }
+      if (!items.length) {
+        tbody.innerHTML = '<tr><td colspan="6"><div class="os-empty"><strong>暂无一条龙历史记录</strong></div></td></tr>';
+        return;
+      }
+      tbody.innerHTML = items.map(r => {
+        const other = Number(r.skipped_count || 0) + Number(r.canceled_count || 0) + Number(r.unknown_count || 0);
+        const ver = r.provider_options?.api_version ? ` (${r.provider_options.api_version})` : '';
+        return `<tr>
+          <td class="os-mono">#${Number(r.id)}</td>
+          <td>${_esc((r.provider_label || r.provider || '') + ver)}</td>
+          <td><span class="os-pill os-pill--${_esc(r.status)}">${_esc(STATUS_LABELS[r.status] || r.status)}</span></td>
+          <td class="os-mono">${Number(r.total_count || 0)} / <strong style="color:#15803d">${Number(r.succeeded_count || 0)}</strong> / <span style="color:#be123c">${Number(r.failed_count || 0)}</span> / ${other}</td>
+          <td class="os-mono">${_esc(String(r.created_at || '').replace('T', ' '))}</td>
+          <td><button type="button" class="os-btn os-btn--sm os-btn--primary" onclick="openOneStopProgressFromHistory(${Number(r.id)})">查看详情</button></td>
+        </tr>`;
+      }).join('');
+    } catch (err) {
+      if (pager) pager.hidden = true;
+      if (tbody) tbody.innerHTML = `<tr><td colspan="6"><div class="os-empty">加载失败：${_esc(err.message || err)}</div></td></tr>`;
+    }
+  };
+
+  window.openOneStopHistoryFromStart = function () {
+    document.getElementById('oneStopStartDialog')?.close();
+    const dlg = document.getElementById('oneStopHistoryDialog');
+    if (dlg && !dlg.open) dlg.showModal();
+    loadOneStopHistory(1);
+  };
+
+  window.openOneStopHistoryFromProgress = function () {
+    closeOneStopProgressDialog();
+    const dlg = document.getElementById('oneStopHistoryDialog');
+    if (dlg && !dlg.open) dlg.showModal();
+    loadOneStopHistory(1);
+  };
+
+  window.openOneStopStartFromHistory = function () {
+    document.getElementById('oneStopHistoryDialog')?.close();
+    openOneStopDialog({ forceStart: true });
+  };
+
+  window.openOneStopProgressFromHistory = function (runId) {
+    document.getElementById('oneStopHistoryDialog')?.close();
+    openOneStopProgress(runId);
+  };
+})();
+</script>

@@ -272,8 +272,9 @@ def check_account_quota(
     timeout: float = 15.0,
     max_attempts: int = 3,
     retry_delay: float = 1.5,
+    session: Any = None,
 ) -> dict:
-    """查询单个账号的限额类型（仅使用通用代理池 PROXY_POOL）。"""
+    """查询单个账号的限额类型（独立调用时仅使用通用代理池 PROXY_POOL；传入 session 时复用查活会话）。"""
     token = normalize_token(token)
     if not token:
         return {"ok": False, "checked_at": now_iso(), "http_status": None, "error": "token 为空", "retryable": False}
@@ -295,7 +296,17 @@ def check_account_quota(
     base_delay = max(0.0, min(30.0, float(retry_delay or 0.0)))
 
     try:
-        route = resolve_quota_check_route(proxy)
+        if session is None:
+            route = resolve_quota_check_route(proxy)
+        else:
+            session_proxy = str(getattr(session, "proxy", "") or "").strip()
+            route = {
+                "proxy": session_proxy,
+                "upstream_proxy": "",
+                "proxy_used": _mask_proxy(session_proxy) or None,
+                "network_route": "proxy" if session_proxy else "direct",
+                "proxy_mode": "live_session",
+            }
     except Exception as exc:
         return {
             "ok": False,
@@ -309,28 +320,30 @@ def check_account_quota(
 
     identity = str(claims.get("email") or claims.get("account_id") or token[:32]).lower()
     task_seed = f"quota-check:{identity}:{uuid.uuid4()}"
-    env: BrowserSession | None = None
+    env: BrowserSession | None = session
+    owns_session = session is None
     relay = None
     last_result: dict | None = None
 
     try:
-        if proxy is not None:
-            effective_proxy = route["proxy"]
-        else:
-            effective_proxy, relay = open_proxy_pool_proxy(route["proxy"], timeout=timeout_seconds)
+        if owns_session:
+            if proxy is not None:
+                effective_proxy = route["proxy"]
+            else:
+                effective_proxy, relay = open_proxy_pool_proxy(route["proxy"], timeout=timeout_seconds)
 
-        env = BrowserSession(
-            proxy=effective_proxy,
-            detect_exit_geo=True,
-            fingerprint_seed=task_seed,
-        )
-        logger.info(
-            "[Quota] 查询会话：route=%s proxy=%s device_id=%s",
-            route_meta.get("network_route") or "direct",
-            route_meta.get("proxy_used") or "direct",
-            str(env.device_id)[:12] + "...",
-        )
-        _warm_plan_session(env)
+            env = BrowserSession(
+                proxy=effective_proxy,
+                detect_exit_geo=True,
+                fingerprint_seed=task_seed,
+            )
+            logger.info(
+                "[Quota] 查询会话：route=%s proxy=%s device_id=%s",
+                route_meta.get("network_route") or "direct",
+                route_meta.get("proxy_used") or "direct",
+                str(env.device_id)[:12] + "...",
+            )
+            _warm_plan_session(env)
 
         for attempt in range(1, attempts + 1):
             resp = None
@@ -425,7 +438,7 @@ def check_account_quota(
             **{k: v for k, v in claims.items() if k != "payload"},
         }
     finally:
-        if env is not None:
+        if owns_session and env is not None:
             try:
                 close_browser_session(env)
             except Exception:

@@ -1379,6 +1379,132 @@ class BatchExtractLinkTests(unittest.TestCase):
         bad_no_tok = client.post("/api/accounts/extract-link", json={"account_id": 4})
         self.assertEqual(bad_no_tok.status_code, 400)
 
+    def test_resume_canceled_items_in_place_and_guards(self):
+        from contextlib import closing
+
+        payload = {
+            "id": 10,
+            "status": "stopped",
+            "provider": "lumen_flow",
+            "provider_label": "Lumen Flow",
+            "link_type": "ideal",
+            "archived": "0",
+            "eligibility": "all",
+            "scope": "all",
+            "skip_succeeded": True,
+            "workers": 3,
+            "lumen_options": {
+                "api_base": "https://api.int31.space",
+                "payment_method": "IDEAL",
+                "plan_name": "chatgptplusplan",
+                "processing_mode": "auto",
+                "checkout_country": "",
+                "apply_promotion": "auto",
+                "promotion_campaign_id": "",
+                "promo_code": "",
+                "max_amount_cents": 0,
+                "max_concurrent": 0,
+                "poll_interval": 2,
+                "timeout": 60,
+            },
+            "created_at": "2026-12-18T10:00:00",
+            "finished_at": "2026-12-18T10:05:00",
+            "total_count": 5,
+            "succeeded_count": 1,
+            "failed_count": 1,
+            "skipped_count": 1,
+            "canceled_count": 1,
+            "unknown_count": 1,
+            "processed_count": 5,
+            "error": "用户已停止",
+        }
+        with closing(svc._conn()) as conn, conn:
+            conn.execute(
+                """INSERT INTO batch_extract_link_runs(id, status, provider, link_type, created_at, finished_at, payload)
+                   VALUES (10, 'stopped', 'lumen_flow', 'ideal', '2026-12-18T10:00:00', '2026-12-18T10:05:00', ?)""",
+                (json.dumps(payload, ensure_ascii=False),),
+            )
+            conn.executemany(
+                """INSERT INTO batch_extract_link_items
+                   (run_id, account_id, email, status, remote_task_id, message, error, updated_at, completed_at)
+                   VALUES (10, ?, ?, ?, ?, ?, ?, '2026-12-18T10:05:00', '2026-12-18T10:05:00')""",
+                [
+                    (1, "plus1@example.test", "canceled", "", "用户已停止排队", "用户已停止排队"),
+                    (2, "plus2@example.test", "succeeded", "t-ok", "ok", ""),
+                    (3, "regular@example.test", "failed", "t-fail", "bad", "bad"),
+                    (4, "notoken@example.test", "skipped", "", "skip", ""),
+                    (5, "dead@example.test", "result_unknown", "t-unk", "unk", "unk"),
+                ],
+            )
+
+        app = create_app(auth_code="resume-auth")
+        client = app.test_client()
+        hdrs = {"X-Auth-Code": "resume-auth", "Accept-Encoding": "identity"}
+
+        d0 = client.get("/api/accounts/extract-link-batch/10", headers=hdrs).get_json()
+        self.assertTrue(d0["run"]["can_resume_canceled"])
+
+        # 1) 提链服务不一致时直接返回 400 服务不一致（不先报 PIX CDK 错误）
+        with patch.object(cfg, "LINK_PROVIDER", "pix"), patch.object(cfg, "PIX_CDK", ""):
+            r_mismatch = client.post("/api/accounts/extract-link-batch/10/resume-canceled", headers=hdrs)
+            self.assertEqual(r_mismatch.status_code, 400)
+            self.assertIn("不一致", r_mismatch.get_json()["error"])
+
+        # 2) 存在其他进行中任务时返回 409
+        with closing(svc._conn()) as conn, conn:
+            conn.execute(
+                """INSERT INTO batch_extract_link_runs(id, status, provider, link_type, created_at, finished_at, payload)
+                   VALUES (11, 'running', 'lumen_flow', 'ideal', '2026-12-18T10:06:00', NULL, ?)""",
+                (json.dumps({"id": 11, "status": "running", "provider": "lumen_flow"}),),
+            )
+        r_conflict = client.post("/api/accounts/extract-link-batch/10/resume-canceled", headers=hdrs)
+        self.assertEqual(r_conflict.status_code, 409)
+        self.assertFalse(r_conflict.get_json()["ok"])
+        with closing(svc._conn()) as conn, conn:
+            conn.execute("DELETE FROM batch_extract_link_runs WHERE id=11")
+
+        # 3) 正常原地继续：仅提交 acc1（canceled），其余 4 条状态丝毫不变
+        submitted_tokens = []
+
+        def fake_submit_batch(items_arg, **kw):
+            submitted_tokens.extend(it["accessToken"] for it in items_arg)
+            return {
+                "total": len(items_arg), "accepted": len(items_arg), "reused": 0, "rejected": 0, "unknown": 0,
+                "results": [{
+                    "index": 0, "outcome": "ACCEPTED", "status": 202,
+                    "task": {
+                        "taskId": "33333333-3333-3333-3333-333333333333",
+                        "status": "SUCCEEDED",
+                        "paymentMethodType": "IDEAL",
+                        "result": {"paymentArtifact": {"url": "https://pay.test/resumed-1"}},
+                    },
+                }],
+            }
+
+        with patch.object(lf, "validate_cdk", return_value={"valid": True, "remainingUses": 5, "reservedUses": 0, "allowedPlans": ["chatgptplusplan"], "maxConcurrent": 3, "maxActiveTasks": 50}), \
+             patch.object(lf, "get_service_status", return_value={"acceptingTasks": True, "acceptUserProxy": False, "strictModePaymentMethods": [], "blockedEmailDomains": {}}), \
+             patch.object(lf, "submit_batch", side_effect=fake_submit_batch):
+            r_ok = client.post("/api/accounts/extract-link-batch/10/resume-canceled", headers=hdrs)
+            self.assertEqual(r_ok.status_code, 202)
+            body = r_ok.get_json()
+            self.assertEqual(body["resumed_count"], 1)
+            self.assertEqual(body["run"]["id"], 10)
+            self.assertEqual(body["run"]["resume_count"], 1)
+            self.assertEqual(body["run"]["error"], "")
+            final = self._wait_finished(10)
+
+        self.assertEqual(submitted_tokens, ["tok-1"])
+        self.assertEqual(final["run"]["status"], "completed")
+        self.assertEqual(final["run"]["succeeded_count"], 2)
+        self.assertEqual(final["run"]["failed_count"], 1)
+        self.assertEqual(final["run"]["skipped_count"], 1)
+        self.assertEqual(final["run"]["canceled_count"], 0)
+        self.assertEqual(final["run"]["unknown_count"], 1)
+        self.assertFalse(final["run"]["can_resume_canceled"])
+        with closing(svc._conn()) as conn:
+            statuses = {int(r["account_id"]): r["status"] for r in conn.execute("SELECT account_id, status FROM batch_extract_link_items WHERE run_id=10").fetchall()}
+        self.assertEqual(statuses, {1: "succeeded", 2: "succeeded", 3: "failed", 4: "skipped", 5: "result_unknown"})
+
 
 if __name__ == "__main__":
     unittest.main()

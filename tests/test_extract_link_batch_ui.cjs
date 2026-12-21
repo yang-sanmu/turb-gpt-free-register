@@ -18,6 +18,7 @@ function createHarness() {
   let execCopyResult = true;
   let accountsReloaded = 0;
   let inspectionHistoryOpened = 0;
+  const startedInspections = [];
   let startedRun = false;
   let deferStatusResolve = null;
   const deferredDetailResolvers = new Map();
@@ -105,6 +106,7 @@ function createHarness() {
     loadAccounts() { accountsReloaded++; },
     loadSummary() {},
     openInspectionHistory() { inspectionHistoryOpened++; },
+    startAccountInspection(mode, opts) { startedInspections.push({ mode, opts }); },
     esc(v) {
       return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     },
@@ -194,7 +196,7 @@ function createHarness() {
               finished_at: '2026-12-15T22:03:19',
               total_count: 7, processed_count: 7, succeeded_count: 1, active_count: 0, pending_count: 0,
               failed_count: 3, skipped_count: 1, canceled_count: 1, unknown_count: 1,
-              can_stop: false, can_force_cancel: false,
+              can_stop: false, can_force_cancel: false, can_resume_canceled: true,
             },
             succeeded_total: 1,
             succeeded: [],
@@ -326,6 +328,9 @@ function createHarness() {
       if (url === '/api/accounts/check-quota') {
         return Promise.resolve({ ok: true, started: true, accepted: true, account_id: 7, status: 'queued' });
       }
+      if (url.startsWith('/api/accounts/extract-link-batch/21/account-ids')) {
+        return Promise.resolve({ ok: true, run_id: 21, tab: 'succeeded', account_ids: [7, 8], count: 2 });
+      }
       if (url === '/api/accounts/extract-link-batch/21/check-quota' || url === '/api/accounts/extract-link-batch/42/check-quota') {
         return Promise.resolve({ ok: true, started: [{ id: 7 }], started_count: 1, busy_count: 0, skipped_count: 0, failed_count: 0 });
       }
@@ -380,7 +385,7 @@ function createHarness() {
 
   vm.runInContext(script, context);
   return {
-    context, makeEl, requests, toasts, copied, execCopyAppendedTo, radioAll, radioTrial,
+    context, makeEl, requests, toasts, copied, execCopyAppendedTo, radioAll, radioTrial, startedInspections,
     setDeferStatus(v) { deferStatusResolve = v; },
     resolveDeferredStatus() { if (typeof deferStatusResolve === 'function') { const fn = deferStatusResolve; deferStatusResolve = null; fn(); } },
     deferDetail(rid) { deferredDetailResolvers.set(rid, 'pending'); },
@@ -551,9 +556,14 @@ function createHarness() {
   assert.match(h.makeEl('ebSucceededContent').innerHTML, /plus/);
   assert.match(h.makeEl('ebSucceededContent').innerHTML, /5小时\+周限/);
 
-  await h.context.checkBatchExtractQuotaBulk();
+  await h.context.startBatchExtractInspection('quota');
   await flush();
-  assert.ok(h.requests.some(r => r.url === '/api/accounts/extract-link-batch/21/check-quota'));
+  assert.ok(h.requests.some(r => r.url === '/api/accounts/extract-link-batch/21/account-ids?tab=succeeded'));
+  assert.equal(h.startedInspections.length, 1);
+  assert.equal(h.startedInspections[0].mode, 'quota');
+  assert.deepEqual(h.startedInspections[0].opts.accountIds, [7, 8]);
+  assert.equal(h.startedInspections[0].opts.scope, 'selected');
+  assert.match(h.startedInspections[0].opts.label, /一键提链 #21 · 实时成功/);
 
   // 限额任务始终为 running，查活状态变化也要刷新表格。
   const originalApi = h.context.api;
@@ -650,6 +660,7 @@ function createHarness() {
   assert.match(h.makeEl('ebFailedContent').innerHTML, /查活刷新 AT 失效 \(1\)/);
   assert.doesNotMatch(h.makeEl('ebFailedContent').innerHTML, /cancel83@example\.test/);
   assert.equal(h.makeEl('ebBtnRetryFailed').hidden, false);
+  assert.equal(h.makeEl('ebBtnResumeCanceled').hidden, false);
   assert.equal(h.makeEl('ebBtnRetrySkippedCanceled').hidden, false);
 
   // 一键查活刷新 AT 失效弹窗：统计预览并启动批量查活后打开账号任务进度
@@ -720,6 +731,30 @@ function createHarness() {
   assert.match(skipHtml, /skip82@example\.test/);
   assert.match(skipHtml, /不会随「重试跳过\/取消项」重提/);
   assert.doesNotMatch(skipHtml, /fail81@example\.test/);
+
+  // 点击“继续取消项”在当前窗口原地调用 /resume-canceled，不关闭进度弹窗
+  h.context.openBatchExtractProgress(88, 'skipped_canceled');
+  await flush();
+  assert.equal(h.makeEl('extractBatchProgressDialog').open, true);
+  const origApiResume = h.context.api;
+  h.context.api = (url, opts) => {
+    h.requests.push({ url, opts });
+    if (url === '/api/accounts/extract-link-batch/88/resume-canceled') {
+      return Promise.resolve({
+        ok: true,
+        resumed_count: 1,
+        run: { id: 88, status: 'queued', total_count: 7, pending_count: 1, succeeded_count: 1, canceled_count: 0, resume_count: 1 },
+      });
+    }
+    return origApiResume(url, opts);
+  };
+  await h.context.resumeBatchExtractCanceled();
+  await flush();
+  assert.ok(h.requests.some(r => r.url === '/api/accounts/extract-link-batch/88/resume-canceled'));
+  assert.equal(h.makeEl('extractBatchProgressDialog').open, true);
+  assert.match(h.toasts[h.toasts.length - 1], /已恢复继续执行 1 条取消项/);
+  h.context.api = origApiResume;
+  h.setStartedRun(false);
 
   // 点击“重试跳过/取消项”打开启动弹窗并选中 history_skipped_canceled
   h.context.retryBatchExtractSkippedCanceled();
