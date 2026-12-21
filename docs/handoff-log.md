@@ -2,12 +2,13 @@
 
 ## 阶段：一键提链 & 一条龙 联动链动小铺验活自动上架（`batch-auto-list`）
 
-- **状态**：`R3 定向封口待确认`
-- **基准提交**：`15e347f`（`feat(ban-monitor): add incremental ban email sync, wzyp stock cleanup, reissue alerts, and 1/3/5d ban rates`）
-- **提交链（本地，不 push）**：
-  - R1 初版提交：`b01239f`（`feat(wzyp,batch-list): add refresh-AT verified auto-listing for extract-link and one-stop`）
-  - R1 阻断项修复提交：`96bcb42`（`fix(wzyp,batch-list): close all R1 review blockers (P0-01 and P1-01..P1-10)`）
-  - R2 唯一 P0 修复提交：见本提交（R3 定向封口确认后回填完整哈希并标为 `已完成`）
+- **状态**：`已完成`
+- **基准提交**：`15e347f`（`15e347f0da2e8f6f76923d75f20330884939bdf3`）
+- **完整提交链（本地，未 push）**：
+  1. R1 初版实现：`b01239f`（`b01239faff7bcd453ecce3df7fba8cde8becee2a` — `feat(wzyp,batch-list): add refresh-AT verified auto-listing for extract-link and one-stop`）
+  2. R1 全部 11 项阻断修复：`96bcb42`（`96bcb42a9ff1975ae7d53484797d763ff5cb24db` — `fix(wzyp,batch-list): close all R1 review blockers (P0-01 and P1-01..P1-10)`）
+  3. R2 唯一 P0 回归修复：`442c618`（`442c6189ef668d06ebdf543be2646ca5d1eb32d2` — `fix(wzyp,batch-list): protect unverified partial-duplicate accounts from false listing and cost clearing (P0-R2-01)`）
+  4. 最终封口归档：本提交（更新 `docs/handoff-log.md` 为 `已完成`）
 - **技术栈 / 数据库**：Python 3.11 + Flask WebUI + SQLite WAL（`turb.sqlite3`，非 Oracle 19c）+ 原生 JS 模板弹窗
 - **上游原则（`AGENTS.md`）**：新增独立扩展模块与数据表，仅通过 `core/db_perf_ext.py` 与极薄回调钩子接入，未修改上游 `core/db.py`、`core/live_check_service.py`、`core/plan_check_service.py`、`webui/app.py`。
 
@@ -73,10 +74,11 @@
 
 ### 5. 跨模型复审记录与后续工单
 
-- **R1 复审**：已完成（针对 `b01239f`，发现 1 P0 + 10 强 P1 + 10 `[F*]`；全部 11 项阻断项已在 `96bcb42` 修复关闭）
-- **R2 复审**：已完成（针对 `96bcb42`，确认 R1 全部 11 项关闭；发现唯一 P0 回归 `[P0-R2-01]`：部分重复且反查中断时误清未上架账号显式 `sale_cost` 并标 `listed`；另新增 2 项非阻断工单 `[F11]`、`[F12]`）
-  - **`[P0-R2-01]` 已关闭**：`wzyp_shop_ext.execute_auto_list` 在 `has_remote_dups and remote_cid is None` 且 `!email_verified_complete` 时（无论全部重复或部分重复）一律归类为 `remote_duplicate_unverified`，保留原 `sale_status`/`sale_cost` 且不写虚假 `wzyp_listings`；`batch_auto_list_ext._process_shop_batch_group` 对 `remote_duplicate_unverified` 收口为 `failed`（保留 `next_action=list_shop, at_refreshed=1`），触发熔断暂停且恢复时不重推已成功项、不无条件重推未核实项；已补充部分重复组合回归用例。
-- **R3 定向封口验收**：待执行（仅核验 `[P0-R2-01]` 关闭情况）
+- **R1 复审**：已完成（针对 `b01239f`，发现 1 P0 + 10 强 P1 + 10 `[F*]`；全部 11 项阻断项已在 `96bcb42` 修复并由 R2 确认关闭）
+- **R2 复审**：已完成（针对 `96bcb42`，确认 R1 全部 11 项关闭；发现唯一 P0 回归 `[P0-R2-01]`：部分重复且反查中断时误清未上架账号显式 `sale_cost` 并标 `listed`；新增 2 项非阻断工单 `[F11]`、`[F12]`）
+- **R3 定向封口验收**：**已通过（R3 FINAL PASS，准予收网）**
+  - 独立复审方针对 `442c618`（`442c6189ef668d06ebdf543be2646ca5d1eb32d2`）执行 R2/R3 同条件差分复现及 6 类部分重复组合回归，确认 `[P0-R2-01]` 彻底关闭、新增阻断项 0、新增非阻断工单 0；独立复跑 77 个 Python 单测与 4 套 Node UI 测试全部通过。
+- **剩余阻断项**：0
 - **后续工单 `[F*]`（非阻断，全部延期登记，共 12 项）**：
   - `[F1]` 共享弹窗调整配置时保留/支持配置 `initial_delay_sec`
   - `[F2]` 弹窗切换批次异步加载时清除旧商品与提交按钮短暂残留；一条龙启动弹窗高级选项统一复位
