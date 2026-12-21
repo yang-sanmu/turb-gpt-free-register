@@ -29,9 +29,15 @@ assert.match(listDialogHtml, /强制跳过/);
 // 3) Embedded main-page tab markup & scoping checks
 assert.match(shopTabHtml, /<div id="tab-wzyp" class="hidden">/);
 assert.match(shopTabHtml, /id="wzypPanelStats"/);
+assert.match(shopTabHtml, /id="wzypPanelBans"/);
 assert.match(shopTabHtml, /id="wzypPanelSync"/);
 assert.match(shopTabHtml, /id="wzypPanelGoods"/);
 assert.match(shopTabHtml, /id="wzypPanelConfig"/);
+assert.match(shopTabHtml, /id="wzypKpiBanCard"/);
+assert.match(shopTabHtml, /id="wzypKpiReissueCard"/);
+assert.match(shopTabHtml, /<dialog id="wzypReissueDialog"/);
+assert.match(shopTabHtml, /id="wzypBanRateDailyBody"/);
+assert.match(shopTabHtml, /id="wzypBtnTopBanSync"/);
 assert.match(shopTabHtml, /id="wzypDailyChartBars"/);
 assert.match(shopTabHtml, /id="wzypDiscBody"/);
 assert.match(shopTabHtml, /id="wzypBtnTopBackfill10d"/);
@@ -63,6 +69,7 @@ tabCtx.window = tabCtx;
 vm.runInNewContext(tabScriptMatch[1], tabCtx);
 assert.equal(typeof tabCtx.loadWzypShopTab, 'function');
 assert.equal(typeof tabCtx.openWzypShopTab, 'function');
+assert.equal(typeof tabCtx.openWzypReissueDialog, 'function');
 tabCtx.openWzypShopTab('config');
 assert.deepEqual(tabActivated, ['wzyp']);
 

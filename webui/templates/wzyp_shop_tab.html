@@ -130,12 +130,14 @@
   }
 
   #tab-wzyp .wz-kpi-grid {
-    display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px;
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px;
   }
   #tab-wzyp .wz-kpi-card {
     padding: 12px 14px; border: 1px solid var(--wz-line); border-radius: 10px;
     background: #fff; min-width: 0;
   }
+  #tab-wzyp .wz-kpi-card--click { cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+  #tab-wzyp .wz-kpi-card--click:hover { border-color: var(--wz-blue); box-shadow: 0 2px 10px rgba(55, 125, 255, .12); }
   #tab-wzyp .wz-kpi-card .k { font-size: 12px; color: var(--wz-muted); }
   #tab-wzyp .wz-kpi-card .v {
     font-size: 20px; font-weight: 800; margin-top: 4px;
@@ -146,8 +148,52 @@
   #tab-wzyp .wz-kpi-card--profit .v { color: #15803d; }
   #tab-wzyp .wz-kpi-card--loss { border-color: #fda4af; background: linear-gradient(180deg, #fff1f2, #ffffff); }
   #tab-wzyp .wz-kpi-card--loss .v { color: #be123c; }
+  #tab-wzyp .wz-kpi-card--warn { border-color: #fdba74; background: linear-gradient(180deg, #fff7ed, #ffffff); }
+  #tab-wzyp .wz-kpi-card--warn .v { color: #c2410c; }
   #tab-wzyp .wz-kpi-card--income .v { color: #1d4ed8; }
   #tab-wzyp .wz-kpi-card--cost .v { color: #b45309; }
+  #tab-wzyp .wz-rate-grid {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px;
+  }
+  #wzypReissueDialog {
+    width: min(980px, 94vw); max-height: 86vh; padding: 0; border: 1px solid #d9e2ec;
+    border-radius: 12px; box-shadow: 0 20px 50px rgba(15, 23, 42, .22);
+    background: #fff; color: #172033; overflow: hidden;
+  }
+  #wzypReissueDialog::backdrop { background: rgba(15, 23, 42, .45); }
+  #wzypReissueDialog .wz-dlg-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 14px 18px; border-bottom: 1px solid #ebeef5; background: #f8fafc;
+  }
+  #wzypReissueDialog .wz-dlg-head h3 { margin: 0; font-size: 15px; font-weight: 700; }
+  #wzypReissueDialog .wz-dlg-body {
+    padding: 14px 18px; max-height: calc(86vh - 116px); overflow-y: auto; display: grid; gap: 12px;
+  }
+  #wzypReissueDialog .wz-dlg-foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 12px 18px; border-top: 1px solid #ebeef5; background: #f8fafc;
+  }
+  #wzypReissueDialog .wz-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  #wzypReissueDialog .wz-table th,
+  #wzypReissueDialog .wz-table td {
+    padding: 8px 10px; border-bottom: 1px solid #eef2f6; text-align: left; vertical-align: middle;
+  }
+  #wzypReissueDialog .wz-table th { background: #f5f7fa; font-size: 12px; color: #64748b; }
+  #wzypReissueDialog .wz-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+  #wzypReissueDialog .wz-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    min-height: 30px; padding: 0 11px; border: 1px solid #d9e2ec; border-radius: 6px;
+    background: #fff; color: #172033; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  #wzypReissueDialog .wz-btn--good { background: #059669; border-color: #059669; color: #fff; }
+  #wzypReissueDialog .wz-btn--primary { background: #377DFF; border-color: #377DFF; color: #fff; }
+  #wzypReissueDialog .wz-pill {
+    display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+    font-size: 11px; font-weight: 600; background: #f1f5f9; color: #475569;
+  }
+  #wzypReissueDialog .wz-pill--err { background: #ffe4e6; color: #9f1239; }
+  #wzypReissueDialog .wz-pill--good { background: #dcfce7; color: #166534; }
+  #wzypReissueDialog .wz-pill--warn { background: #fef3c7; color: #92400e; }
 
   #tab-wzyp .wz-inv-strip {
     display: flex; align-items: center; gap: 18px; flex-wrap: wrap; padding: 10px 14px;
@@ -202,11 +248,13 @@
   }
 
   @media (max-width: 1200px) {
-    #tab-wzyp .wz-kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    #tab-wzyp .wz-kpi-grid,
+    #tab-wzyp .wz-rate-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     #tab-wzyp .wz-grid2 { grid-template-columns: 1fr; }
   }
   @media (max-width: 680px) {
-    #tab-wzyp .wz-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #tab-wzyp .wz-kpi-grid,
+    #tab-wzyp .wz-rate-grid { grid-template-columns: 1fr; }
     #tab-wzyp .wz-row2 { grid-template-columns: 1fr; }
   }
 </style>
@@ -217,14 +265,20 @@
       <h1 class="register-title">卡网统计 · 链动小铺</h1>
       <span class="wz-pill" id="wzypTopConnBadge">加载中…</span>
       <span class="wz-pill wz-pill--muted" id="wzypTopAutoSyncBadge">定时同步：关闭</span>
+      <span class="wz-pill wz-pill--muted" id="wzypTopBanMonitorBadge">封号监控：加载中…</span>
     </div>
     <div class="wz-actions">
+      <button type="button" class="wz-btn wz-btn--warn" id="wzypBtnTopBanSync" title="增量拉取 Cloud Mail 封号邮件、自动标废、清理小铺未售库存并核对补发订单">同步封号邮件</button>
       <button type="button" class="wz-btn wz-btn--primary" id="wzypBtnTopBackfill10d" title="回补最近 10 天已完成/退款订单、同步本地账号已售状态与利润，并对齐当前在售库存">同步近 10 天</button>
       <button type="button" class="wz-btn wz-btn--good" id="wzypBtnTopSyncNow">立即同步已售/库存</button>
     </div>
   </div>
 
   <div id="wzypGlobalAlertBanner" class="wz-notice wz-notice--err" hidden></div>
+  <div id="wzypGlobalReissueBanner" class="wz-notice wz-notice--err" hidden>
+    <span id="wzypGlobalReissueText"></span>
+    <button type="button" class="wz-btn wz-btn--sm wz-btn--danger" id="wzypBtnOpenReissueFromBanner">查看补发订单列表</button>
+  </div>
   <div id="wzypGlobalDiscBanner" class="wz-notice wz-notice--warn" hidden>
     <span id="wzypGlobalDiscText"></span>
     <button type="button" class="wz-btn wz-btn--sm wz-btn--warn" id="wzypBtnJumpDisc">立即处理差异</button>
@@ -232,6 +286,10 @@
 
   <div class="wz-subtabs" id="wzypSubTabs" role="tablist">
     <button type="button" class="wz-subtab-btn is-active" data-wzyp-subtab="stats">📊 销售与利润统计</button>
+    <button type="button" class="wz-subtab-btn" data-wzyp-subtab="bans">
+      🚫 封号监控与封号率
+      <span class="wz-subtab-badge" id="wzypTabReissueBadge" hidden>0</span>
+    </button>
     <button type="button" class="wz-subtab-btn" data-wzyp-subtab="sync">
       🔄 同步与差异确认
       <span class="wz-subtab-badge" id="wzypTabDiscBadge" hidden>0</span>
@@ -280,14 +338,24 @@
         <div class="s" id="wzypKpiMissCostSub">缺失成本 0 单</div>
       </div>
       <div class="wz-kpi-card wz-kpi-card--profit" id="wzypKpiProfitCard">
-        <div class="k">净利润</div>
+        <div class="k">净利润（已扣封号亏损）</div>
         <div class="v" id="wzypKpiProfit">¥0.00</div>
-        <div class="s" id="wzypKpiRefundLossSub">含退款亏损 ¥0.00</div>
+        <div class="s" id="wzypKpiRefundLossSub">含退款亏损 ¥0.00 · 封号亏损 ¥0.00</div>
       </div>
       <div class="wz-kpi-card">
         <div class="k">净利润率</div>
         <div class="v" id="wzypKpiMargin">0.0%</div>
         <div class="s">净利润 / 实际到手</div>
+      </div>
+      <div class="wz-kpi-card wz-kpi-card--loss wz-kpi-card--click" id="wzypKpiBanCard" title="点击查看封号亏损明细、删库记录与 1/3/5 天封号率">
+        <div class="k">封号数量 / 封号亏损</div>
+        <div class="v" id="wzypKpiBanLoss">0 个 / ¥0.00</div>
+        <div class="s" id="wzypKpiBanSub">未售封号（含未上架 Plus）· 删库 0 件</div>
+      </div>
+      <div class="wz-kpi-card wz-kpi-card--click" id="wzypKpiReissueCard" title="点击查看需要补发的订单号列表并标记已补发">
+        <div class="k">需要补发订单（点击查看）</div>
+        <div class="v" id="wzypKpiReissueCount">0 笔</div>
+        <div class="s" id="wzypKpiReissueSub">封号后售出 / 售出 30 分钟内封号</div>
       </div>
     </div>
 
@@ -296,6 +364,16 @@
       <span>本地已上架（含归档）：<strong id="wzypInvListed">0</strong>（在售成本 <strong id="wzypInvListedCost">¥0.00</strong>）</span>
       <span>本地已售（含归档）：<strong id="wzypInvSold">0</strong></span>
       <span>待确认差异：<strong id="wzypInvDisc">0</strong></span>
+    </div>
+
+    <div class="wz-inv-strip" id="wzypBanRateStrip" style="justify-content:space-between;">
+      <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;">
+        <span style="font-weight:700;color:#303133;">Plus 封号率（开通日期起·满期样本）：</span>
+        <span>1天：<strong id="wzypStripRate1d">-</strong></span>
+        <span>3天：<strong id="wzypStripRate3d">-</strong></span>
+        <span>5天：<strong id="wzypStripRate5d">-</strong></span>
+      </div>
+      <button type="button" class="wz-btn wz-btn--sm" id="wzypBtnJumpBansFromStrip">查看封号率按日明细 →</button>
     </div>
 
     <div class="wz-card">
@@ -326,6 +404,7 @@
               <th class="wz-num">手续费</th>
               <th class="wz-num">实际到手</th>
               <th class="wz-num">总成本</th>
+              <th class="wz-num">封号删库 / 亏损</th>
               <th class="wz-num">净利润</th>
               <th class="wz-num">利润率</th>
               <th class="wz-num">缺失成本</th>
@@ -362,7 +441,209 @@
     </div>
   </section>
 
-  <!-- ==================== 子页 2: 同步与差异确认 ==================== -->
+  <!-- ==================== 子页 2: 封号监控、删库亏损、补发预警与封号率 ==================== -->
+  <section id="wzypPanelBans" class="wz-panel" hidden>
+    <div class="wz-card">
+      <div class="wz-card-head">
+        <div>
+          <h2>Cloud Mail 封号邮件增量监控与自动删库</h2>
+          <p class="wz-sub" style="margin-bottom:0;">按 <code>afterEmailId</code> 增量游标仅拉取新邮件元数据（省 CF 免费额度），自动识别多语言 <code>[C-xxx]</code> 封号邮件、标废本地账号、清理小铺全商品未售库存并核对补发订单。</p>
+        </div>
+        <div class="wz-actions">
+          <button type="button" class="wz-btn wz-btn--warn" id="wzypBtnBanSyncNow">立即同步封号邮件</button>
+          <button type="button" class="wz-btn wz-btn--primary" id="wzypBtnBanCleanupStock">清理待处理小铺库存</button>
+          <button type="button" class="wz-btn wz-btn--danger" id="wzypBtnOpenReissueModal">补发订单列表 (<span id="wzypBtnReissueCnt">0</span>)</button>
+        </div>
+      </div>
+      <div id="wzypBanStatusMeta" class="wz-hint" style="margin-bottom:12px;">加载封号监控状态中…</div>
+      <div class="wz-filter-bar" style="gap:12px;padding-top:10px;border-top:1px solid #eef2f6;">
+        <label class="wz-check" style="margin-bottom:0;font-size:12px;">
+          <input type="checkbox" id="wzypBanCfgEnabled" checked>
+          开启定时监控
+        </label>
+        <label class="wz-check" style="margin-bottom:0;font-size:12px;">
+          <input type="checkbox" id="wzypBanCfgAutoDel" checked>
+          自动删小铺未售库存
+        </label>
+        <span style="font-size:12px;color:var(--wz-muted);">间隔(分)</span>
+        <input type="number" id="wzypBanCfgInterval" class="wz-inline-input" min="3" max="1440" value="10">
+        <span style="font-size:12px;color:var(--wz-muted);">补发窗口(分)</span>
+        <input type="number" id="wzypBanCfgReissueWin" class="wz-inline-input" min="0" max="1440" value="30">
+        <span style="font-size:12px;color:var(--wz-muted);" title="用于未上架且未填单号成本的封号 Plus 账号计亏兜底">默认Plus成本(元)</span>
+        <input type="number" id="wzypBanCfgDefPlusCost" class="wz-inline-input" min="0" max="1000000" step="0.01" placeholder="留空不兜底">
+        <button type="button" class="wz-btn wz-btn--sm wz-btn--primary" id="wzypBtnSaveBanCfg">保存监控配置</button>
+      </div>
+    </div>
+
+    <div class="wz-card">
+      <div class="wz-card-head">
+        <div>
+          <h2>已开通 Plus 账号封号率（1天 / 3天 / 5天）</h2>
+          <p class="wz-sub" style="margin-bottom:0;">仅统计已开通 Plus 套餐账号（含已归档），从开通套餐日期算起；1/3/5 天封号率的分母严格只取「已开通满 1/3/5 天」的成熟样本，避免新开账号稀释统计。</p>
+        </div>
+        <div class="wz-filter-bar">
+          <span style="font-size:12px;color:var(--wz-muted);">开通日期：</span>
+          <input type="date" id="wzypRatePaidFrom">
+          <span style="font-size:12px;color:var(--wz-muted);">至</span>
+          <input type="date" id="wzypRatePaidTo">
+          <button type="button" class="wz-btn wz-btn--sm wz-btn--primary" id="wzypBtnReloadRates">刷新封号率</button>
+        </div>
+      </div>
+      <div class="wz-rate-grid" style="margin-bottom:14px;">
+        <div class="wz-kpi-card wz-kpi-card--warn">
+          <div class="k">1天封号率（开通后 ≤ 24h）</div>
+          <div class="v" id="wzypRate1dVal">-</div>
+          <div class="s" id="wzypRate1dSub">满期样本 0</div>
+        </div>
+        <div class="wz-kpi-card wz-kpi-card--warn">
+          <div class="k">3天封号率（开通后 ≤ 72h）</div>
+          <div class="v" id="wzypRate3dVal">-</div>
+          <div class="s" id="wzypRate3dSub">满期样本 0</div>
+        </div>
+        <div class="wz-kpi-card wz-kpi-card--loss">
+          <div class="k">5天封号率（开通后 ≤ 120h）</div>
+          <div class="v" id="wzypRate5dVal">-</div>
+          <div class="s" id="wzypRate5dSub">满期样本 0</div>
+        </div>
+        <div class="wz-kpi-card">
+          <div class="k">已开通 Plus 总计</div>
+          <div class="v" id="wzypRateTotalVal">0 / 0</div>
+          <div class="s" id="wzypRateTotalSub">累计封号率 0.0%</div>
+        </div>
+      </div>
+      <div class="wz-tbl-wrap">
+        <table class="wz-table">
+          <thead>
+            <tr>
+              <th>开通日期</th>
+              <th class="wz-num">已开通数</th>
+              <th class="wz-num">累计封号 (总率)</th>
+              <th class="wz-num">1天封号率 (被封/满期)</th>
+              <th class="wz-num">3天封号率 (被封/满期)</th>
+              <th class="wz-num">5天封号率 (被封/满期)</th>
+            </tr>
+          </thead>
+          <tbody id="wzypBanRateDailyBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="wz-card">
+      <div class="wz-card-head">
+        <div>
+          <h2>需要补发订单列表</h2>
+          <p class="wz-sub" style="margin-bottom:0;">封号时间早于售出时间，或在售出后设定窗口内（默认 30 分钟）收到封号邮件的已完成订单；标记「已补发」后不再计入待补发数量。</p>
+        </div>
+        <div class="wz-actions">
+          <select id="wzypReissueStatusFilter" style="width:auto;min-height:30px;height:30px;padding:3px 10px;">
+            <option value="pending" selected>待补发</option>
+            <option value="reissued">已补发</option>
+            <option value="ignored">已忽略</option>
+            <option value="all">全部</option>
+          </select>
+          <button type="button" class="wz-btn wz-btn--sm" id="wzypBtnCopyPendingOrders">复制全部待补发单号</button>
+          <button type="button" class="wz-btn wz-btn--sm" id="wzypBtnReloadReissues">刷新</button>
+        </div>
+      </div>
+      <div class="wz-tbl-wrap">
+        <table class="wz-table">
+          <thead>
+            <tr>
+              <th>订单号</th>
+              <th>商品</th>
+              <th>被封账号</th>
+              <th>售出时间</th>
+              <th>封号时间</th>
+              <th>触发原因</th>
+              <th>状态</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="wzypReissueBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="wz-card">
+      <div class="wz-card-head">
+        <div>
+          <h2>未售封号亏损明细 <span class="wz-pill wz-pill--muted" id="wzypBanLossRangeHint">当前区间</span></h2>
+          <p class="wz-sub" style="margin-bottom:0;">统计全部未售封号的 Plus 账号（含未上架）以及从小铺自动删库的未售库存；已售订单与已计亏退款单不重复计亏。可单条修改亏损成本。</p>
+        </div>
+        <button type="button" class="wz-btn wz-btn--sm" id="wzypBtnBanLossShowAll" title="将统计区间切换为「全部」以查看所有历史未售封号亏损">查看全部日期</button>
+      </div>
+      <div class="wz-tbl-wrap">
+        <table class="wz-table">
+          <thead>
+            <tr>
+              <th>封号时间</th>
+              <th>邮箱</th>
+              <th>来源</th>
+              <th>所属商品 / 删库</th>
+              <th class="wz-num">计亏成本</th>
+              <th>成本来源</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="wzypBanLossBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="wz-card">
+      <div class="wz-card-head">
+        <div>
+          <h2>封号邮件同步记录与日志</h2>
+        </div>
+        <div class="wz-actions">
+          <select id="wzypBanEventsCleanupFilter" style="width:auto;min-height:30px;height:30px;padding:3px 10px;">
+            <option value="all" selected>全部清理状态</option>
+            <option value="deleted">已删小铺库存</option>
+            <option value="pending">待清理</option>
+            <option value="failed">清理失败</option>
+            <option value="skipped_sold">已售出</option>
+            <option value="not_in_stock">未在售</option>
+          </select>
+          <button type="button" class="wz-btn wz-btn--sm" id="wzypBtnReloadBanEvents">刷新</button>
+        </div>
+      </div>
+      <div class="wz-tbl-wrap" style="margin-bottom:14px;">
+        <table class="wz-table">
+          <thead>
+            <tr>
+              <th>封号时间</th>
+              <th>被封邮箱</th>
+              <th>主题 / Case ID</th>
+              <th>账号套餐</th>
+              <th>小铺未售清理</th>
+              <th>关联订单</th>
+            </tr>
+          </thead>
+          <tbody id="wzypBanEventsBody"></tbody>
+        </table>
+      </div>
+      <div class="wz-tbl-wrap">
+        <table class="wz-table">
+          <thead>
+            <tr>
+              <th>同步时间</th>
+              <th>触发</th>
+              <th>状态</th>
+              <th class="wz-num">扫描邮件</th>
+              <th class="wz-num">新封号</th>
+              <th class="wz-num">自动标废</th>
+              <th class="wz-num">删库数</th>
+              <th class="wz-num">新增补发</th>
+              <th>备注 / 错误</th>
+            </tr>
+          </thead>
+          <tbody id="wzypBanLogsBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 子页 3: 同步与差异确认 ==================== -->
   <section id="wzypPanelSync" class="wz-panel" hidden>
     <div class="wz-card">
       <h2>增量同步控制</h2>
@@ -578,6 +859,46 @@
   </section>
 </div>
 
+<dialog id="wzypReissueDialog">
+  <div class="wz-dlg-head">
+    <h3>需要补发订单列表（封号后售出 / 售出后半小时内封号）</h3>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <select id="wzypDlgReissueFilter" style="min-height:30px;height:30px;padding:3px 10px;border:1px solid #d9e2ec;border-radius:6px;">
+        <option value="pending" selected>待补发</option>
+        <option value="reissued">已补发</option>
+        <option value="ignored">已忽略</option>
+        <option value="all">全部</option>
+      </select>
+      <button type="button" class="wz-btn wz-btn--primary" id="wzypDlgCopyAllBtn">复制全部待补发单号</button>
+      <button type="button" class="wz-btn" id="wzypDlgCloseBtn">关闭</button>
+    </div>
+  </div>
+  <div class="wz-dlg-body">
+    <div id="wzypDlgReissueSummary" style="font-size:12px;color:#64748b;">加载中…</div>
+    <div style="width:100%;overflow-x:auto;">
+      <table class="wz-table">
+        <thead>
+          <tr>
+            <th>订单号</th>
+            <th>商品</th>
+            <th>被封账号</th>
+            <th>售出时间</th>
+            <th>封号时间</th>
+            <th>触发原因</th>
+            <th>状态</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="wzypDlgReissueBody"></tbody>
+      </table>
+    </div>
+  </div>
+  <div class="wz-dlg-foot">
+    <span style="font-size:12px;color:#64748b;">点击「标记已补发」后将立即移出待补发计数，后续自动同步不会重复提醒。</span>
+    <button type="button" class="wz-btn" id="wzypDlgCloseFootBtn">关闭</button>
+  </div>
+</dialog>
+
 <script>
 (() => {
   const byId = id => document.getElementById(id);
@@ -644,19 +965,64 @@
     if (dt && !dt.value) dt.value = _dateOffsetStr(0);
   }
 
-  function _syncGlobalDiscBadges(discCnt) {
-    const cnt = Number(discCnt || 0);
-    ['wzypTabDiscBadge', 'wzypDiscBadgeV2', 'wzypSidebarDiscBadge'].forEach(id => {
+  function _syncGlobalDiscBadges(discCnt, reissueCnt) {
+    const dCnt = Number(discCnt || 0);
+    const rCnt = Number(reissueCnt || 0);
+    const totalAlert = dCnt + rCnt;
+    const tabDisc = byId('wzypTabDiscBadge');
+    if (tabDisc) { tabDisc.hidden = dCnt <= 0; tabDisc.textContent = String(dCnt); }
+    const tabReissue = byId('wzypTabReissueBadge');
+    if (tabReissue) { tabReissue.hidden = rCnt <= 0; tabReissue.textContent = String(rCnt); }
+    const btnReissue = byId('wzypBtnReissueCnt');
+    if (btnReissue) btnReissue.textContent = String(rCnt);
+    ['wzypDiscBadgeV2', 'wzypSidebarDiscBadge'].forEach(id => {
       const el = byId(id);
       if (!el) return;
-      el.hidden = cnt <= 0;
-      el.textContent = String(cnt);
+      el.hidden = totalAlert <= 0;
+      el.textContent = String(totalAlert);
     });
+    const reissueBanner = byId('wzypGlobalReissueBanner');
+    if (reissueBanner) {
+      if (rCnt > 0) {
+        reissueBanner.hidden = false;
+        const rTxt = byId('wzypGlobalReissueText');
+        if (rTxt) rTxt.textContent = `🚨 当前有 ${rCnt} 笔订单触发补发提醒（封号后售出或售出后短时间内封号），请核对并标记已补发。`;
+      } else {
+        reissueBanner.hidden = true;
+      }
+    }
+  }
+
+  let _lastDiscCnt = 0;
+  let _lastReissueCnt = 0;
+
+  async function _copyText(text) {
+    const str = String(text || '');
+    if (!str) return;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(str);
+        _toast('已复制到剪贴板');
+        return;
+      }
+    } catch {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = str;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      _toast('已复制到剪贴板');
+    } catch {
+      _toast('复制失败，请手动复制');
+    }
   }
 
   function _switchSubTab(subTab, { reload = true } = {}) {
     const map = {
       stats: 'wzypPanelStats',
+      bans: 'wzypPanelBans',
       sync: 'wzypPanelSync',
       goods: 'wzypPanelGoods',
       config: 'wzypPanelConfig',
@@ -671,7 +1037,8 @@
       if (p) p.hidden = key !== subTab;
     });
     if (!reload) return;
-    if (subTab === 'stats') void _loadStats();
+    if (subTab === 'stats') { void _loadStats(); void _loadBanRates(); }
+    if (subTab === 'bans') { void _loadBanPanelAll(); }
     if (subTab === 'sync') { void _loadDiscrepancies(); void _loadSyncLogs(); }
     if (subTab === 'goods') void _loadGoods(false);
   }
@@ -712,7 +1079,29 @@
     }
 
     const discCnt = Number(st.pending_discrepancies || 0);
-    _syncGlobalDiscBadges(discCnt);
+    const reissueCnt = Number(st.pending_reissue_count || 0);
+    _lastDiscCnt = discCnt;
+    _lastReissueCnt = reissueCnt;
+    _syncGlobalDiscBadges(discCnt, reissueCnt);
+
+    const banBadge = byId('wzypTopBanMonitorBadge');
+    if (banBadge) {
+      const banOn = st.ban_monitor_enabled !== false;
+      const banIv = Number(st.ban_monitor_interval_minutes || 10);
+      banBadge.textContent = banOn ? `封号监控：每 ${banIv} 分钟` : '封号监控：关闭';
+      banBadge.className = banOn ? 'wz-pill wz-pill--good' : 'wz-pill wz-pill--muted';
+    }
+
+    const reissueBanner = byId('wzypGlobalReissueBanner');
+    if (reissueBanner) {
+      if (reissueCnt > 0) {
+        reissueBanner.hidden = false;
+        const rTxt = byId('wzypGlobalReissueText');
+        if (rTxt) rTxt.textContent = `🚨 当前有 ${reissueCnt} 笔订单触发补发提醒（封号后售出或售出后短时间内封号），请核对并标记已补发。`;
+      } else {
+        reissueBanner.hidden = true;
+      }
+    }
 
     const discBanner = byId('wzypGlobalDiscBanner');
     if (discBanner) {
@@ -848,8 +1237,43 @@
     if (profitCard) {
       profitCard.className = `wz-kpi-card ${Number(k.net_profit || 0) < 0 ? 'wz-kpi-card--loss' : 'wz-kpi-card--profit'}`;
     }
-    setTxt('wzypKpiRefundLossSub', `含已确认退款亏损 ${_fmtYuan(k.refund_loss)}`);
+    const ordProfitStr = _fmtYuan(k.order_profit !== undefined ? k.order_profit : k.net_profit, true);
+    setTxt('wzypKpiRefundLossSub', `订单净利 ${ordProfitStr} · 退款亏 ${_fmtYuan(k.refund_loss)} · 扣封号亏 ${_fmtYuan(k.ban_loss)}`);
     setTxt('wzypKpiMargin', `${Number(k.profit_margin_pct || 0).toFixed(1)}%`);
+
+    const banCnt = Number(k.ban_count || 0);
+    const banLossVal = Number(k.ban_loss || 0);
+    setTxt('wzypKpiBanLoss', `${banCnt} 个 / ${_fmtYuan(-banLossVal)}`);
+    const banCard = byId('wzypKpiBanCard');
+    if (banCard) {
+      banCard.className = `wz-kpi-card wz-kpi-card--click ${banLossVal > 0 || banCnt > 0 ? 'wz-kpi-card--loss' : ''}`;
+    }
+    const banSubParts = [
+      `总封号 ${k.banned_total_count || 0}`,
+      `删库 ${k.ban_stock_deleted_count || 0} 件`,
+    ];
+    if (Number(k.ban_missing_cost_count || 0) > 0) {
+      banSubParts.push(`⚠️ 缺成本 ${k.ban_missing_cost_count} 个`);
+    }
+    setTxt('wzypKpiBanSub', banSubParts.join(' · '));
+
+    const reissueCnt = Number(k.pending_reissue_count || 0);
+    _lastReissueCnt = reissueCnt;
+    _syncGlobalDiscBadges(_lastDiscCnt, reissueCnt);
+    setTxt('wzypKpiReissueCount', `${reissueCnt} 笔`);
+    const reissueCard = byId('wzypKpiReissueCard');
+    if (reissueCard) {
+      reissueCard.className = `wz-kpi-card wz-kpi-card--click ${reissueCnt > 0 ? 'wz-kpi-card--loss' : 'wz-kpi-card--profit'}`;
+    }
+    setTxt('wzypKpiReissueSub', reissueCnt > 0
+      ? `含 ${k.pending_reissue_item_count || reissueCnt} 个被封账号，点击查看订单号并标记已补发`
+      : '当前无待补发订单（点击查看历史记录）');
+
+    const rangeHint = byId('wzypBanLossRangeHint');
+    if (rangeHint) {
+      rangeHint.textContent = (df || dt) ? `${df || '起始'} 至 ${dt || '至今'}` : '全部日期';
+    }
+    _renderBanLossTable((res.ban_summary && res.ban_summary.loss_items) || []);
 
     setTxt('wzypInvUnlisted', String(inv.unlisted || 0));
     setTxt('wzypInvListed', String(inv.listed || 0));
@@ -868,7 +1292,7 @@
         const h = v => Math.max(2, Math.round((Math.abs(Number(v || 0)) / maxVal) * 124));
         chart.innerHTML = daily.map(d => {
           const pCls = Number(d.profit) < 0 ? 'wz-bar--loss' : 'wz-bar--profit';
-          const tip = `${d.date}\n订单：${d.orders} 单（${d.quantity} 件）\n实际到手：${_fmtYuan(d.net_income)}\n总成本：${_fmtYuan(d.cost)}\n净利润：${_fmtYuan(d.profit, true)}`;
+          const tip = `${d.date}\n订单：${d.orders} 单（${d.quantity} 件）\n实际到手：${_fmtYuan(d.net_income)}\n已售成本：${_fmtYuan(d.cost)}\n封号亏损：${_fmtYuan(d.ban_loss || 0)}（${d.ban_count || 0} 个）\n净利润：${_fmtYuan(d.profit, true)}`;
           return `
             <div class="wz-chart-col" title="${_esc(tip)}">
               <div class="wz-chart-val ${Number(d.profit) < 0 ? 'wz-text-err' : 'wz-text-good'}">${_fmtYuan(d.profit, true)}</div>
@@ -897,11 +1321,12 @@
           <td class="wz-num">${_fmtYuan(g.fee)}</td>
           <td class="wz-num">${_fmtYuan(g.net_income)}</td>
           <td class="wz-num">${_fmtYuan(g.cost)}</td>
+          <td class="wz-num ${Number(g.ban_loss || 0) > 0 ? 'wz-text-err' : ''}">${_esc(g.ban_stock_deleted || 0)} 件 / ${_fmtYuan(-(g.ban_loss || 0))}</td>
           <td class="wz-num ${Number(g.profit) < 0 ? 'wz-text-err' : 'wz-text-good'}">${_fmtYuan(g.profit, true)}</td>
           <td class="wz-num">${Number(g.margin_pct || 0).toFixed(1)}%</td>
           <td class="wz-num ${g.missing_cost_orders > 0 ? 'wz-text-warn' : ''}">${_esc(g.missing_cost_orders || 0)}</td>
         </tr>
-      `).join('') : '<tr><td colspan="10" style="text-align:center;color:var(--wz-muted);padding:20px;">暂无商品统计</td></tr>';
+      `).join('') : '<tr><td colspan="11" style="text-align:center;color:var(--wz-muted);padding:20px;">暂无商品统计</td></tr>';
     }
 
     // 订单明细表
@@ -1078,6 +1503,335 @@
     }).join('') : '<tr><td colspan="10" style="text-align:center;color:var(--wz-muted);padding:20px;">暂无同步日志</td></tr>';
   }
 
+  // ---------- 封号监控、删库亏损、补发提醒与 1/3/5 天封号率 ----------
+  function _fmtRateCell(ratePct, banned, mature, immatureBanned) {
+    if (!mature) {
+      return immatureBanned > 0
+        ? `<span style="color:var(--wz-muted);">未满期</span> <span class="wz-text-warn">(已封${immatureBanned})</span>`
+        : '<span style="color:var(--wz-muted);">未满期</span>';
+    }
+    const pct = Number(ratePct || 0).toFixed(1) + '%';
+    const cls = Number(ratePct || 0) >= 30 ? 'wz-text-err' : (Number(ratePct || 0) >= 15 ? 'wz-text-warn' : 'wz-text-good');
+    return `<span class="${cls}">${pct}</span> <span style="font-size:11px;color:var(--wz-muted);">(${banned}/${mature})</span>`;
+  }
+
+  async function _loadBanStatus() {
+    const st = await _api('/api/ban-monitor/status');
+    const setVal = (id, v) => { const n = byId(id); if (n) n.value = v; };
+    const setChk = (id, v) => { const n = byId(id); if (n) n.checked = !!v; };
+    const metaEl = byId('wzypBanStatusMeta');
+    if (metaEl) {
+      const modeText = st.cloudmail_meta_supported === true
+        ? '轻量元数据游标（afterEmailId + 无正文）'
+        : (st.cloudmail_meta_supported === false ? '兼容时间游标（建议部署新版 Cloud Mail 进一步省流量）' : '待首次探测');
+      metaEl.textContent = [
+        `上次同步：${st.last_sync_at || '从未同步'}（${st.last_sync_status || '-'}）`,
+        `水位线 emailId：${st.last_email_id || 0}`,
+        `接口模式：${modeText}`,
+        `累计封号邮件：${st.total_ban_events || 0}`,
+        `待清理小铺库存：${st.pending_stock_cleanup || 0}`,
+        `累计删库：${st.total_stock_deleted || 0} 件`,
+      ].join(' ｜ ');
+    }
+    setChk('wzypBanCfgEnabled', st.enabled !== false);
+    setChk('wzypBanCfgAutoDel', st.auto_delete_wzyp_stock !== false);
+    setVal('wzypBanCfgInterval', String(st.interval_minutes || 10));
+    setVal('wzypBanCfgReissueWin', String(st.reissue_window_minutes ?? 30));
+    setVal('wzypBanCfgDefPlusCost', st.default_plus_cost !== null && st.default_plus_cost !== undefined ? String(st.default_plus_cost) : '');
+
+    _lastReissueCnt = Number(st.pending_reissue_count || 0);
+    _syncGlobalDiscBadges(_lastDiscCnt, _lastReissueCnt);
+    return st;
+  }
+
+  async function _loadBanRates() {
+    const pf = byId('wzypRatePaidFrom')?.value || '';
+    const pt = byId('wzypRatePaidTo')?.value || '';
+    const res = await _api(`/api/ban-monitor/rates?paid_from=${encodeURIComponent(pf)}&paid_to=${encodeURIComponent(pt)}`);
+    const wins = res.windows || {};
+    const setTxt = (id, v) => { const n = byId(id); if (n) n.textContent = v; };
+
+    const fmtSummary = w => {
+      if (!w || !w.mature_total) return '-';
+      return `${Number(w.rate_pct || 0).toFixed(1)}% (${w.banned_count}/${w.mature_total})`;
+    };
+    setTxt('wzypStripRate1d', fmtSummary(wins['1d']));
+    setTxt('wzypStripRate3d', fmtSummary(wins['3d']));
+    setTxt('wzypStripRate5d', fmtSummary(wins['5d']));
+
+    [['1d', 'wzypRate1dVal', 'wzypRate1dSub'], ['3d', 'wzypRate3dVal', 'wzypRate3dSub'], ['5d', 'wzypRate5dVal', 'wzypRate5dSub']].forEach(([k, vId, sId]) => {
+      const w = wins[k] || {};
+      setTxt(vId, w.mature_total ? `${Number(w.rate_pct || 0).toFixed(1)}%` : '暂无满期样本');
+      const sub = [`被封 ${w.banned_count || 0} / 满期 ${w.mature_total || 0}`];
+      if (Number(w.immature_banned || 0) > 0) sub.push(`未满期已封 ${w.immature_banned}`);
+      setTxt(sId, sub.join(' · '));
+    });
+    setTxt('wzypRateTotalVal', `${res.total_banned_paid_accounts || 0} / ${res.total_paid_accounts || 0}`);
+    setTxt('wzypRateTotalSub', `累计封号率 ${Number(res.overall_ban_rate_pct || 0).toFixed(1)}%`);
+
+    const tbody = byId('wzypBanRateDailyBody');
+    if (tbody) {
+      const rows = res.by_paid_date || [];
+      tbody.innerHTML = rows.length ? rows.map(r => `
+        <tr>
+          <td class="wz-mono"><strong>${_esc(r.paid_date)}</strong></td>
+          <td class="wz-num">${_esc(r.total)}</td>
+          <td class="wz-num">${_esc(r.banned_total)} (${Number(r.overall_ban_rate_pct || 0).toFixed(1)}%)</td>
+          <td class="wz-num">${_fmtRateCell(r.rate_1d_pct, r.banned_1d, r.mature_1d, r.immature_banned_1d)}</td>
+          <td class="wz-num">${_fmtRateCell(r.rate_3d_pct, r.banned_3d, r.mature_3d, r.immature_banned_3d)}</td>
+          <td class="wz-num">${_fmtRateCell(r.rate_5d_pct, r.banned_5d, r.mature_5d, r.immature_banned_5d)}</td>
+        </tr>
+      `).join('') : '<tr><td colspan="6" style="text-align:center;color:var(--wz-muted);padding:20px;">暂无已开通 Plus 账号数据</td></tr>';
+    }
+    return res;
+  }
+
+  function _renderReissueTableInto(tbodyId, orders, { isModal = false } = {}) {
+    const tbody = byId(tbodyId);
+    if (!tbody) return;
+    if (!orders || !orders.length) {
+      tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--wz-muted);padding:22px;">当前分类暂无补发提醒订单</td></tr>';
+      return;
+    }
+    const stMap = {
+      pending: ['待补发', 'wz-pill--err'],
+      reissued: ['已补发', 'wz-pill--good'],
+      ignored: ['已忽略', 'wz-pill--muted'],
+    };
+    tbody.innerHTML = orders.map(o => {
+      const [sLbl, sCls] = stMap[o.status] || [o.status, 'wz-pill--muted'];
+      const emailsHtml = (o.emails || []).map(e => `<div>${_esc(e)}</div>`).join('');
+      const reasonsHtml = (o.reasons || []).map(r => `<div>${_esc(r)}</div>`).join('');
+      const opsHtml = o.status === 'pending'
+        ? `<div class="wz-actions" style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="wz-btn wz-btn--sm wz-btn--good wz-reissue-act" data-tn="${_esc(o.trade_no)}" data-act="reissued">标记已补发</button>
+            <button type="button" class="wz-btn wz-btn--sm wz-reissue-act" data-tn="${_esc(o.trade_no)}" data-act="ignored">忽略</button>
+          </div>`
+        : `<button type="button" class="wz-btn wz-btn--sm wz-reissue-act" data-tn="${_esc(o.trade_no)}" data-act="pending">恢复待补发</button>`;
+      return `
+        <tr>
+          <td class="wz-mono">
+            <strong>${_esc(o.trade_no)}</strong>
+            <button type="button" class="wz-btn wz-btn--sm wz-copy-tn-btn" data-tn="${_esc(o.trade_no)}" style="margin-left:6px;">复制</button>
+          </td>
+          <td>${_esc(o.goods_name || (o.goods_id ? '#' + o.goods_id : '-'))}</td>
+          <td class="wz-mono">${emailsHtml}</td>
+          <td class="wz-mono">${_esc(o.sold_at || '-')}</td>
+          <td class="wz-mono">${_esc(o.earliest_ban_at || '-')}</td>
+          <td class="${isModal ? '' : 'wz-wrap'}" style="font-size:12px;">${reasonsHtml}</td>
+          <td><span class="wz-pill ${sCls}">${_esc(sLbl)}</span></td>
+          <td>${opsHtml}</td>
+        </tr>
+      `;
+    }).join('');
+
+    tbody.querySelectorAll('.wz-copy-tn-btn').forEach(btn => {
+      btn.addEventListener('click', () => { void _copyText(btn.dataset.tn || ''); });
+    });
+    tbody.querySelectorAll('.wz-reissue-act').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const tn = btn.dataset.tn || '';
+        const act = btn.dataset.act || 'reissued';
+        btn.disabled = true;
+        try {
+          await _api('/api/ban-monitor/reissues/resolve-order', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ trade_no: tn, action: act }),
+          });
+          _toast(act === 'reissued' ? `订单 ${tn} 已标记为已补发，已移出待补发统计` : `订单 ${tn} 状态已更新`);
+          await Promise.all([_loadStatus(), _loadStats(), _loadReissues(), _loadReissueDialogIfOpen()]);
+        } catch (err) {
+          btn.disabled = false;
+          _toast('操作失败：' + (err?.message || String(err)));
+        }
+      });
+    });
+  }
+
+  async function _loadReissues(statusOverride) {
+    const st = statusOverride || byId('wzypReissueStatusFilter')?.value || 'pending';
+    const res = await _api(`/api/ban-monitor/reissues?status=${encodeURIComponent(st)}`);
+    _lastReissueCnt = Number(res.pending_order_count || 0);
+    _syncGlobalDiscBadges(_lastDiscCnt, _lastReissueCnt);
+    _renderReissueTableInto('wzypReissueBody', res.orders || [], { isModal: false });
+    return res;
+  }
+
+  async function _loadReissueDialog() {
+    const st = byId('wzypDlgReissueFilter')?.value || 'pending';
+    const res = await _api(`/api/ban-monitor/reissues?status=${encodeURIComponent(st)}`);
+    const sumEl = byId('wzypDlgReissueSummary');
+    if (sumEl) {
+      sumEl.textContent = `当前待补发：${res.pending_order_count || 0} 笔订单（${res.pending_item_count || 0} 个被封账号） ｜ 历史已补发：${res.reissued_order_count || 0} 笔`;
+    }
+    _renderReissueTableInto('wzypDlgReissueBody', res.orders || [], { isModal: true });
+    return res;
+  }
+
+  async function _loadReissueDialogIfOpen() {
+    const dlg = byId('wzypReissueDialog');
+    if (dlg && dlg.open) await _loadReissueDialog();
+  }
+
+  async function _openReissueDialog(initialStatus = 'pending') {
+    const sel = byId('wzypDlgReissueFilter');
+    if (sel) sel.value = initialStatus;
+    const dlg = byId('wzypReissueDialog');
+    if (dlg && typeof dlg.showModal === 'function') {
+      if (!dlg.open) dlg.showModal();
+    }
+    await _loadReissueDialog();
+  }
+
+  function _renderBanLossTable(items) {
+    const tbody = byId('wzypBanLossBody');
+    if (!tbody) return;
+    const srcMap = {
+      manual: '手工设置',
+      account: '账号成本',
+      goods_default: '商品默认',
+      default_plus: '默认Plus兜底',
+      missing: '缺失成本',
+    };
+    if (!items || !items.length) {
+      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--wz-muted);padding:20px;">所选统计区间内暂无未售封号亏损记录</td></tr>';
+      return;
+    }
+    tbody.innerHTML = items.map(it => {
+      const goodsTxt = it.stock_deleted_count > 0
+        ? `${it.goods_name || ('#' + it.goods_id)}（已删库 ${it.stock_deleted_count}）`
+        : (it.goods_name || '未上架小铺');
+      const srcPill = it.source === 'ban_email'
+        ? '<span class="wz-pill wz-pill--err">封号邮件</span>'
+        : '<span class="wz-pill wz-pill--muted">历史标废</span>';
+      const costCls = it.cost_source === 'missing' ? 'wz-text-warn' : 'wz-text-err';
+      return `
+        <tr>
+          <td class="wz-mono">${_esc(it.ban_at || it.ban_date || '-')}</td>
+          <td class="wz-mono">${_esc(it.email)}</td>
+          <td>${srcPill}</td>
+          <td>${_esc(goodsTxt)}</td>
+          <td class="wz-num ${costCls}">${it.cost_value !== null && it.cost_value !== undefined ? _fmtYuan(-it.loss_amount) : '缺失'}</td>
+          <td>${_esc(srcMap[it.cost_source] || it.cost_source)}</td>
+          <td><button type="button" class="wz-btn wz-btn--sm wz-btn-edit-ban-cost" data-eid="${_esc(it.event_id || '')}" data-aid="${_esc(it.account_id || '')}" data-email="${_esc(it.email)}" data-cost="${it.cost_value !== null && it.cost_value !== undefined ? _esc(it.cost_value) : ''}">改成本</button></td>
+        </tr>
+      `;
+    }).join('');
+
+    tbody.querySelectorAll('.wz-btn-edit-ban-cost').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const eid = btn.dataset.eid ? Number(btn.dataset.eid) : null;
+        const aid = btn.dataset.aid ? Number(btn.dataset.aid) : null;
+        const em = btn.dataset.email || '';
+        const input = window.prompt(`修改封号账号 ${em} 的亏损成本（元，留空清除手工成本）：`, btn.dataset.cost || '');
+        if (input === null) return;
+        const trimmed = input.trim();
+        const unitCost = trimmed === '' ? null : Number(trimmed);
+        if (unitCost !== null && (!Number.isFinite(unitCost) || unitCost < 0)) {
+          _toast('成本必须是非负数字');
+          return;
+        }
+        try {
+          await _api('/api/ban-monitor/loss-cost', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ event_id: eid, account_id: aid, unit_cost: unitCost }),
+          });
+          _toast(`已更新 ${em} 封号亏损成本并重算净利润`);
+          await _loadStats();
+        } catch (err) {
+          _toast('修改失败：' + (err?.message || String(err)));
+        }
+      });
+    });
+  }
+
+  async function _loadBanEventsAndLogs() {
+    const cs = byId('wzypBanEventsCleanupFilter')?.value || 'all';
+    const [evRes, logRes] = await Promise.all([
+      _api(`/api/ban-monitor/events?cleanup_status=${encodeURIComponent(cs)}&limit=200`),
+      _api('/api/ban-monitor/logs?limit=20'),
+    ]);
+    const stMap = {
+      deleted: ['已删库存', 'wz-pill--good'],
+      pending: ['待清理', 'wz-pill--warn'],
+      failed: ['清理失败', 'wz-pill--err'],
+      skipped_sold: ['已售跳过', 'wz-pill--muted'],
+      not_in_stock: ['未在售', 'wz-pill--muted'],
+    };
+    const evBody = byId('wzypBanEventsBody');
+    if (evBody) {
+      const items = evRes.items || [];
+      evBody.innerHTML = items.length ? items.map(e => {
+        const [lbl, cls] = stMap[e.stock_cleanup_status] || [e.stock_cleanup_status, 'wz-pill--muted'];
+        const delInfo = e.stock_cleanup_status === 'deleted'
+          ? `${lbl} (${e.deleted_goods_name || ('#' + e.deleted_goods_id)} ×${e.stock_deleted_count || 1})`
+          : (e.stock_cleanup_error ? `${lbl}：${e.stock_cleanup_error}` : lbl);
+        return `
+          <tr>
+            <td class="wz-mono">${_esc(e.ban_at_local || e.ban_at_utc || '-')}</td>
+            <td class="wz-mono">${_esc(e.target_email)}</td>
+            <td class="wz-wrap" style="font-size:12px;">${_esc(e.subject)}</td>
+            <td>${_esc(e.account_plan || '-')}</td>
+            <td><span class="wz-pill ${cls}">${_esc(delInfo)}</span></td>
+            <td class="wz-mono">${_esc(e.related_trade_nos || '-')}</td>
+          </tr>
+        `;
+      }).join('') : '<tr><td colspan="6" style="text-align:center;color:var(--wz-muted);padding:20px;">暂无封号邮件记录，可点击「立即同步封号邮件」拉取</td></tr>';
+    }
+
+    const logBody = byId('wzypBanLogsBody');
+    if (logBody) {
+      const logs = logRes.logs || [];
+      logBody.innerHTML = logs.length ? logs.map(l => {
+        const cls = l.status === 'success' ? 'wz-pill--good' : (l.status === 'partial' ? 'wz-pill--warn' : 'wz-pill--err');
+        return `
+          <tr>
+            <td class="wz-mono">${_esc(l.started_at)}</td>
+            <td>${_esc(l.trigger)}</td>
+            <td><span class="wz-pill ${cls}">${_esc(l.status)}</span></td>
+            <td class="wz-num">${_esc(l.emails_scanned)}</td>
+            <td class="wz-num">${_esc(l.ban_emails_found)}</td>
+            <td class="wz-num">${_esc(l.accounts_deactivated)}</td>
+            <td class="wz-num">${_esc(l.stock_deleted)}</td>
+            <td class="wz-num">${_esc(l.reissue_alerts_added)}</td>
+            <td class="wz-wrap" style="font-size:12px;color:${l.error ? '#be123c' : 'var(--wz-muted)'};">${_esc(l.error || '-')}</td>
+          </tr>
+        `;
+      }).join('') : '<tr><td colspan="9" style="text-align:center;color:var(--wz-muted);padding:20px;">暂无封号同步日志</td></tr>';
+    }
+  }
+
+  async function _loadBanPanelAll() {
+    await Promise.all([
+      _loadBanStatus(),
+      _loadBanRates(),
+      _loadReissues(),
+      _loadStats(),
+      _loadBanEventsAndLogs(),
+    ]);
+  }
+
+  async function _triggerBanSync() {
+    const btns = [byId('wzypBtnTopBanSync'), byId('wzypBtnBanSyncNow'), byId('wzypBtnBanCleanupStock')];
+    btns.forEach(b => { if (b) b.disabled = true; });
+    try {
+      const res = await _api('/api/ban-monitor/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const warnPart = res.cleanup && res.cleanup.error ? `（删库异常：${res.cleanup.error}）` : '';
+      _toast(`封号同步完成：扫描 ${res.emails_scanned || 0} 封，新封号 ${res.ban_emails_found || 0}，自动标废 ${res.accounts_deactivated || 0}，删库 ${res.stock_deleted || 0}，新增补发提醒 ${res.reissue_alerts_added || 0}${warnPart}`);
+      await Promise.all([_loadStatus(), _loadStats(), _loadBanStatus(), _loadBanRates(), _loadReissues(), _loadBanEventsAndLogs()]);
+    } catch (err) {
+      _toast('封号同步失败：' + (err?.message || String(err)));
+    } finally {
+      btns.forEach(b => { if (b) b.disabled = false; });
+    }
+  }
+
   async function _triggerSync(opts = {}) {
     const btns = [
       byId('wzypBtnTopSyncNow'),
@@ -1094,7 +1848,7 @@
         body: JSON.stringify({ sync_stock: true, ...opts }),
       });
       _toast(`同步成功：扫描 ${res.orders_scanned || 0} 单，新订单 ${res.new_orders || 0}，退款单 ${res.refund_orders || 0}，标记已售 ${res.accounts_marked_sold || 0}，核对库存 ${res.stock_checked || 0}，新增差异 ${res.discrepancies_added || 0}`);
-      await Promise.all([_loadStatus(), _loadGoods(false), _loadStats(), _loadDiscrepancies(), _loadSyncLogs()]);
+      await Promise.all([_loadStatus(), _loadGoods(false), _loadStats(), _loadDiscrepancies(), _loadSyncLogs(), _loadReissues()]);
     } catch (err) {
       _toast('同步中断（已同步订单已落库缓存，稍后可续传）：' + (err?.message || String(err)));
       await Promise.all([_loadStatus(), _loadStats(), _loadSyncLogs()]);
@@ -1126,6 +1880,81 @@
     b.addEventListener('click', () => _switchSubTab(b.dataset.wzypSubtab));
   });
   byId('wzypBtnJumpDisc')?.addEventListener('click', () => _switchSubTab('sync'));
+  byId('wzypBtnTopBanSync')?.addEventListener('click', () => { void _triggerBanSync(); });
+  byId('wzypBtnBanSyncNow')?.addEventListener('click', () => { void _triggerBanSync(); });
+  byId('wzypBtnBanCleanupStock')?.addEventListener('click', async () => {
+    const b = byId('wzypBtnBanCleanupStock');
+    if (b) b.disabled = true;
+    try {
+      const res = await _api('/api/ban-monitor/cleanup-stock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      _toast(res.skipped_reason || `清理完成：扫描 ${res.goods_scanned || 0} 个商品，删除 ${res.cards_deleted || 0} 件未售库存`);
+      await Promise.all([_loadStatus(), _loadStats(), _loadBanStatus(), _loadBanEventsAndLogs()]);
+    } catch (err) {
+      _toast('清理库存失败：' + (err?.message || String(err)));
+    } finally {
+      if (b) b.disabled = false;
+    }
+  });
+  byId('wzypKpiBanCard')?.addEventListener('click', () => _switchSubTab('bans'));
+  byId('wzypBtnJumpBansFromStrip')?.addEventListener('click', () => _switchSubTab('bans'));
+  byId('wzypKpiReissueCard')?.addEventListener('click', () => { void _openReissueDialog('pending'); });
+  byId('wzypBtnOpenReissueFromBanner')?.addEventListener('click', () => { void _openReissueDialog('pending'); });
+  byId('wzypBtnOpenReissueModal')?.addEventListener('click', () => { void _openReissueDialog('pending'); });
+  byId('wzypDlgCloseBtn')?.addEventListener('click', () => { byId('wzypReissueDialog')?.close(); });
+  byId('wzypDlgCloseFootBtn')?.addEventListener('click', () => { byId('wzypReissueDialog')?.close(); });
+  byId('wzypDlgReissueFilter')?.addEventListener('change', () => { void _loadReissueDialog(); });
+  byId('wzypDlgCopyAllBtn')?.addEventListener('click', async () => {
+    const res = await _api('/api/ban-monitor/reissues?status=pending');
+    const list = (res.orders || []).map(o => o.trade_no);
+    if (!list.length) { _toast('当前没有待补发订单号'); return; }
+    await _copyText(list.join('\n'));
+  });
+  byId('wzypBtnCopyPendingOrders')?.addEventListener('click', async () => {
+    const res = await _api('/api/ban-monitor/reissues?status=pending');
+    const list = (res.orders || []).map(o => o.trade_no);
+    if (!list.length) { _toast('当前没有待补发订单号'); return; }
+    await _copyText(list.join('\n'));
+  });
+  byId('wzypBtnReloadReissues')?.addEventListener('click', () => { void _loadReissues(); });
+  byId('wzypReissueStatusFilter')?.addEventListener('change', () => { void _loadReissues(); });
+  byId('wzypBtnReloadRates')?.addEventListener('click', () => { void _loadBanRates(); });
+  byId('wzypBtnReloadBanEvents')?.addEventListener('click', () => { void _loadBanEventsAndLogs(); });
+  byId('wzypBanEventsCleanupFilter')?.addEventListener('change', () => { void _loadBanEventsAndLogs(); });
+  byId('wzypBtnBanLossShowAll')?.addEventListener('click', () => {
+    const df = byId('wzypStatDateFrom');
+    const dt = byId('wzypStatDateTo');
+    if (df) df.value = '';
+    if (dt) dt.value = '';
+    document.querySelectorAll('#tab-wzyp .wz-preset-btn').forEach(x => {
+      x.classList.toggle('is-active', x.dataset.wzypPreset === 'all');
+    });
+    void _loadStats();
+  });
+  byId('wzypBtnSaveBanCfg')?.addEventListener('click', async () => {
+    try {
+      const rawDef = byId('wzypBanCfgDefPlusCost')?.value.trim() || '';
+      const defCost = rawDef === '' ? null : Number(rawDef);
+      if (defCost !== null && (!Number.isFinite(defCost) || defCost < 0)) {
+        _toast('默认 Plus 成本必须是非负数字');
+        return;
+      }
+      await _api('/api/ban-monitor/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: !!byId('wzypBanCfgEnabled')?.checked,
+          auto_delete_wzyp_stock: !!byId('wzypBanCfgAutoDel')?.checked,
+          interval_minutes: Number(byId('wzypBanCfgInterval')?.value || 10),
+          reissue_window_minutes: Number(byId('wzypBanCfgReissueWin')?.value ?? 30),
+          default_plus_cost: defCost,
+        }),
+      });
+      _toast('封号监控与默认 Plus 成本配置已保存并立即生效');
+      await Promise.all([_loadStatus(), _loadBanStatus(), _loadStats(), _loadReissues()]);
+    } catch (err) {
+      _toast('保存失败：' + (err?.message || String(err)));
+    }
+  });
   byId('wzypBtnTopSyncNow')?.addEventListener('click', () => { void _triggerSync(); });
   byId('wzypBtnTopBackfill10d')?.addEventListener('click', () => _runQuickBackfillDays(10));
   byId('wzypBtnSyncIncremental')?.addEventListener('click', () => { void _triggerSync(); });
@@ -1286,12 +2115,17 @@
     if (subTab) _switchSubTab(subTab, { reload: false });
     try {
       await _loadStatus();
-      if (activeSubTab === 'stats') await Promise.all([_loadGoods(false), _loadStats()]);
+      if (activeSubTab === 'stats') await Promise.all([_loadGoods(false), _loadStats(), _loadBanRates()]);
+      else if (activeSubTab === 'bans') await _loadBanPanelAll();
       else if (activeSubTab === 'sync') await Promise.all([_loadDiscrepancies(), _loadSyncLogs()]);
       else if (activeSubTab === 'goods') await _loadGoods(false);
     } catch (err) {
       _toast('加载卡网数据失败：' + (err?.message || String(err)));
     }
+  };
+
+  window.openWzypReissueDialog = function openWzypReissueDialog(status = 'pending') {
+    void _openReissueDialog(status);
   };
 
   // 从账号工具栏、自动上架弹窗等处一键切到「卡网统计」标签页（支持指定子页）

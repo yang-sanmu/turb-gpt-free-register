@@ -1,0 +1,686 @@
+# -*- coding: utf-8 -*-
+"""Cloud Mail 封号邮件监控、自动标废、小铺删库亏损、补发预警与 1/3/5 天封号率测试。"""
+from __future__ import annotations
+
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from config import ban_monitor as ban_cfg
+from config import wzyp_shop as wzyp_cfg
+from core import account_sale_status_ext as sale_ext
+from core import ban_monitor_ext as ban_ext
+from core import db
+from core import wzyp_shop_ext as shop_ext
+from core.wzyp_client import WzypClient, WzypError
+from webui.app import create_app
+
+
+class _FakeWzypShopClient(WzypClient):
+    """纯内存模拟链动小铺，用于测试全商品未售卡密匹配、删库及订单拉取。"""
+
+    def __init__(self):
+        super().__init__(base_url="https://wzyp.cn", merchant_token="FAKE_TOKEN", request_delay_ms=0)
+        self.goods = [
+            {
+                "id": 1001,
+                "goods_key": "g_plus_a",
+                "name": "Plus 商品 A",
+                "category_id": 1,
+                "price": 20.0,
+                "cost_price": 0,
+                "status": 1,
+                "sell_count": 5,
+                "extend": {"stock_count": 3},
+            },
+            {
+                "id": 1002,
+                "goods_key": "g_plus_b",
+                "name": "Plus 商品 B（未勾选同步）",
+                "category_id": 1,
+                "price": 12.0,
+                "cost_price": 0,
+                "status": 1,
+                "sell_count": 2,
+                "extend": {"stock_count": 1},
+            },
+            {
+                "id": 1003,
+                "goods_key": "g_empty",
+                "name": "空库存商品 C",
+                "category_id": 1,
+                "price": 10.0,
+                "cost_price": 0,
+                "status": 1,
+                "sell_count": 0,
+                "extend": {"stock_count": 0},
+            },
+        ]
+        self.unsold_cards: dict[int, list[dict]] = {1001: [], 1002: [], 1003: []}
+        self.orders_list: list[dict] = []
+        self.order_details: dict[str, dict] = {}
+        self.calls: list[tuple[str, dict]] = []
+        self.fail_batch_delete = False
+
+    def check_token(self) -> bool:
+        self.calls.append(("check_token", {}))
+        return True
+
+    def list_all_goods(self, *, max_pages: int = 20) -> list[dict]:
+        self.calls.append(("list_all_goods", {}))
+        out = []
+        for g in self.goods:
+            item = dict(g)
+            item["extend"] = {"stock_count": len(self.unsold_cards.get(int(g["id"]), []))}
+            out.append(item)
+        return out
+
+    def list_all_cards_with_meta(self, goods_id: int, *, status: str = "0", page_size: int = 200, max_pages: int = 50):
+        self.calls.append(("list_all_cards", {"goods_id": goods_id, "status": status}))
+        return list(self.unsold_cards.get(int(goods_id), [])), True
+
+    def batch_delete_cards(self, goods_id: int, card_ids: list[int]) -> dict:
+        self.calls.append(("batch_delete_cards", {"goods_id": goods_id, "ids": list(card_ids)}))
+        if self.fail_batch_delete:
+            raise WzypError("模拟批量删除接口不支持")
+        id_set = set(int(x) for x in card_ids)
+        self.unsold_cards[int(goods_id)] = [
+            c for c in self.unsold_cards.get(int(goods_id), []) if int(c["id"]) not in id_set
+        ]
+        return {"code": 1, "msg": "ok"}
+
+    def delete_card(self, goods_id: int, card_id: int) -> dict:
+        self.calls.append(("delete_card", {"goods_id": goods_id, "id": int(card_id)}))
+        self.unsold_cards[int(goods_id)] = [
+            c for c in self.unsold_cards.get(int(goods_id), []) if int(c["id"]) != int(card_id)
+        ]
+        return {"code": 1, "msg": "ok"}
+
+    def list_orders(self, *, current: int = 1, page_size: int = 50, status: int = 999, start_time: int = 0, end_time: int = 0, **kwargs):
+        self.calls.append(("list_orders", {"status": status, "start_time": start_time, "end_time": end_time}))
+        matched = [
+            o for o in self.orders_list
+            if (status == 999 or int(o.get("status", 1)) == status)
+            and (start_time <= 0 or int(o.get("create_time", 0)) >= start_time)
+            and (end_time <= 0 or int(o.get("create_time", 0)) <= end_time)
+        ]
+        return {"total": len(matched), "list": matched}
+
+    def get_order_info(self, trade_no: str, *, throttle: bool = True) -> dict:
+        self.calls.append(("get_order_info", {"trade_no": trade_no}))
+        return dict(self.order_details[trade_no])
+
+
+class BanMonitorExtTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_dir = Path(self._tmp.name)
+        self._orig_accounts_json = db._ACCOUNTS_JSON
+        self._orig_outlook_json = db._OUTLOOK_JSON
+        self._orig_jobs_json = db._JOBS_JSON
+        db._ACCOUNTS_JSON = self.tmp_dir / "accounts.json"
+        db._OUTLOOK_JSON = self.tmp_dir / "outlook.json"
+        db._JOBS_JSON = self.tmp_dir / "jobs.json"
+        db._SQLITE_READY = False
+        db._SQLITE_READY_PATH = None
+        shop_ext._reset_state_for_tests()
+        ban_ext._reset_state_for_tests()
+        db._ensure_sqlite()
+        ban_ext.ensure_ban_schema(db)
+
+        self._orig_ban_cfg = {
+            "BAN_MONITOR_ENABLED": ban_cfg.BAN_MONITOR_ENABLED,
+            "BAN_MONITOR_INTERVAL_MINUTES": ban_cfg.BAN_MONITOR_INTERVAL_MINUTES,
+            "BAN_MONITOR_AUTO_DELETE_WZYP_STOCK": ban_cfg.BAN_MONITOR_AUTO_DELETE_WZYP_STOCK,
+            "BAN_MONITOR_REISSUE_WINDOW_MINUTES": ban_cfg.BAN_MONITOR_REISSUE_WINDOW_MINUTES,
+            "BAN_MONITOR_DEFAULT_PLUS_COST": ban_cfg.BAN_MONITOR_DEFAULT_PLUS_COST,
+        }
+        self._orig_wzyp_token = wzyp_cfg.WZYP_MERCHANT_TOKEN
+        ban_cfg.BAN_MONITOR_AUTO_DELETE_WZYP_STOCK = True
+        ban_cfg.BAN_MONITOR_REISSUE_WINDOW_MINUTES = 30
+        ban_cfg.BAN_MONITOR_DEFAULT_PLUS_COST = ""
+        wzyp_cfg.WZYP_MERCHANT_TOKEN = "FAKE_TOKEN"
+
+    def tearDown(self):
+        for k, v in self._orig_ban_cfg.items():
+            setattr(ban_cfg, k, v)
+        wzyp_cfg.WZYP_MERCHANT_TOKEN = self._orig_wzyp_token
+        db._ACCOUNTS_JSON = self._orig_accounts_json
+        db._OUTLOOK_JSON = self._orig_outlook_json
+        db._JOBS_JSON = self._orig_jobs_json
+        db._SQLITE_READY = False
+        db._SQLITE_READY_PATH = None
+        shop_ext._reset_state_for_tests()
+        ban_ext._reset_state_for_tests()
+        self._tmp.cleanup()
+
+    def _insert_account(
+        self,
+        acc_id: int,
+        email: str,
+        *,
+        plan: str = "plus",
+        paid_at: str | None = None,
+        sale_status: str = "unlisted",
+        sale_cost: float | None = None,
+        sale_goods_id: int | None = None,
+        live_status: str = "live",
+        live_checked_at: str | None = None,
+        archived: int = 0,
+    ) -> None:
+        now = db._now()
+        payload = {
+            "id": acc_id,
+            "email": email,
+            "status": "success",
+            "current_plan_type": plan,
+            "plan_type": plan,
+            "live_check_status": live_status,
+            "live_check_ok": live_status == "live",
+            "sale_status": sale_status,
+            "sold": sale_status == "sold",
+            "listed": sale_status == "listed",
+            "created_at": now,
+            "updated_at": now,
+        }
+        if paid_at:
+            payload["one_stop_paid_at"] = paid_at
+        if sale_cost is not None:
+            payload["sale_cost"] = sale_cost
+        if sale_goods_id is not None:
+            payload["sale_goods_id"] = sale_goods_id
+        if live_checked_at:
+            payload["live_checked_at"] = live_checked_at
+        with db._LOCK, closing(db._sqlite_conn()) as conn, conn:
+            conn.execute(
+                """
+                INSERT INTO accounts(id, email, status, archived, created_at, updated_at, payload)
+                VALUES(?, ?, 'success', ?, ?, ?, ?)
+                """,
+                (acc_id, email, archived, now, now, json.dumps(payload, ensure_ascii=False)),
+            )
+
+    def _insert_goods(self, goods_id: int, name: str, *, default_cost: float | None = None, sync_enabled: int = 1, stock_count: int = 0):
+        now = db._now()
+        with db._LOCK, closing(db._sqlite_conn()) as conn, conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO wzyp_goods(
+                    goods_id, goods_key, name, category_id, price, cost_price,
+                    remote_status, stock_count, sell_count, sync_enabled, default_cost, synced_at, updated_at
+                )
+                VALUES(?, ?, ?, 1, 20.0, 0, 1, ?, 0, ?, ?, ?, ?)
+                """,
+                (goods_id, f"k_{goods_id}", name, stock_count, sync_enabled, default_cost, now, now),
+            )
+
+    def _insert_completed_order(
+        self,
+        trade_no: str,
+        goods_id: int,
+        emails: list[str],
+        *,
+        sold_ts: int,
+        total_amount: float = 20.0,
+        fee: float = 0.6,
+        remote_status: int = 1,
+    ) -> None:
+        now = db._now()
+        detail = {
+            "trade_no": trade_no,
+            "goods": {"id": goods_id, "goods_key": f"k_{goods_id}", "name": f"商品#{goods_id}"},
+            "goods_name": f"商品#{goods_id}",
+            "quantity": len(emails),
+            "sendout": len(emails),
+            "reissue_sendout": 0,
+            "total_amount": total_amount,
+            "fee": fee,
+            "fee_payer": 1,
+            "coupon_price": 0,
+            "parent_id": 0,
+            "parent_amount": 0,
+            "status": remote_status,
+            "create_time": sold_ts - 5,
+            "success_time": sold_ts,
+            "response": {"cards": [f"{em}---pw---totp---https://otp.test" for em in emails]},
+        }
+        with db._LOCK, closing(db._sqlite_conn()) as conn, conn:
+            shop_ext._ingest_order_detail_in_conn(conn, list_row=None, detail=detail, now=now)
+
+    def test_classify_multilingual_ban_emails_and_extract_target(self):
+        samples = [
+            ("trustandsafety@tm.openai.com", "OpenAI - Access Deactivated [C-0dc8RPpJa9rP]", True),
+            ("trustandsafety@tm1.openai.com", "OpenAI - Accès désactivé[C-bWFiUJwLIiMw]", True),
+            ("trustandsafety@tm.openai.com", "OpenAI - Accesso disattivato [C-8oC2oF4JLyIl]", True),
+            ("trustandsafety@tm.openai.com", "OpenAI – Acesso desativado [C-1a2b3c4d5e]", True),
+            ("trustandsafety@tm.openai.com", "OpenAI – Zugriff deaktiviert [C-9z8y7x6w]", True),
+            ("trustandsafety@tm.openai.com", "OpenAI - Akses Dinyahaktifkan [C-abcd1234]", True),
+            ("trustandsafety@tm.openai.com", "Your ChatGPT account has been closed  [C-tHDkyVyGfyfu]", True),
+            ("trustandsafety_at_tm_openai_com_z5b97a34_21vz@icloud.com", "OpenAI - Accès désactivé [C-QblUZzskGvn2]", True),
+            ("noreply@tm.openai.com", "Your ChatGPT code is 654321", False),
+            ("support@other-vendor.com", "Ticket received [C-12345678]", False),
+        ]
+        for sender, subject, expected in samples:
+            res = ban_ext.classify_ban_email({"sendEmail": sender, "subject": subject, "recipientHeaders": ""})
+            self.assertEqual(bool(res), expected, f"sender={sender!r} subject={subject!r}")
+
+        # 1) Direct domain email
+        em, src = ban_ext.extract_target_email({
+            "toEmail": "UserA@zhiaojiyun.com",
+            "recipient": '[{"address":"UserA@zhiaojiyun.com","name":""}]',
+            "recipientHeaders": "",
+        })
+        self.assertEqual(em, "usera@zhiaojiyun.com")
+        self.assertEqual(src, "direct_to_email")
+
+        # 2) iCloud SendGrid VERP +suffix
+        em, src = ban_ext.extract_target_email({
+            "toEmail": "icloud-515137599@zhiaojiyun.com",
+            "recipient": '[{"address":"stilt.sappy.8t@icloud.com","name":"Hide My Email"}]',
+            "recipientHeaders": (
+                "Received-SPF: pass (spf.icloud.com: domain of "
+                "bounces+20216706-4619-stilt.sappy.8t+xxxc11wcv=icloud.com@em7877.tm.openai.com)\n"
+                "To: Hide My Email <stilt.sappy.8t@icloud.com>\n"
+                "X-ICLOUD-HME: p=stilt.sappy.8t@icloud.com; f=icloud-515137599@zhiaojiyun.com; s=trustandsafety@tm.openai.com"
+            ),
+        })
+        self.assertEqual(em, "stilt.sappy.8t+xxxc11wcv@icloud.com")
+        self.assertEqual(src, "icloud_verp")
+
+        # 3) iCloud Mailgun VERP +suffix
+        em, src = ban_ext.extract_target_email({
+            "toEmail": "icloud-999@zhiaojiyun.com",
+            "recipient": '[{"address":"alice.demo@icloud.com"}]',
+            "recipientHeaders": "spf=pass domain of bounce+6e40ad.b462b7-alice.demo+tag99=icloud.com@v5101.send.mailgun.net",
+        })
+        self.assertEqual(em, "alice.demo+tag99@icloud.com")
+        self.assertEqual(src, "icloud_verp")
+
+        # 4) iCloud bare address without VERP
+        em, src = ban_ext.extract_target_email({
+            "toEmail": "icloud-1559851905@zhiaojiyun.com",
+            "recipient": '[{"address":"roe_client.6z@icloud.com","name":"Hide My Email"}]',
+            "recipientHeaders": "X-ICLOUD-HME: p=roe_client.6z@icloud.com; s=trustandsafety@tm.openai.com",
+        })
+        self.assertEqual(em, "roe_client.6z@icloud.com")
+        self.assertEqual(src, "icloud_recipient")
+
+    def test_incremental_sync_auto_deactivate_delete_all_goods_and_reissue_alerts(self):
+        # 准备账号与商品
+        self._insert_goods(1001, "Plus 商品 A", default_cost=3.5, sync_enabled=1, stock_count=2)
+        self._insert_goods(1002, "Plus 商品 B（未勾选同步）", default_cost=4.0, sync_enabled=0, stock_count=1)
+        self._insert_goods(1003, "空库存商品 C", default_cost=3.0, sync_enabled=1, stock_count=0)
+
+        now_utc = datetime(2026, 12, 21, 4, 0, 0, tzinfo=timezone.utc)
+        ban_ts_base = int(now_utc.timestamp())
+        ban_utc_str = now_utc.strftime("%Y-%m-%d %H:%M:%S")
+        local_paid = (now_utc.astimezone().replace(tzinfo=None) - timedelta(days=2)).isoformat(timespec="seconds")
+
+        # acc 1: 在售于商品 1001，有明确账号成本 3.2
+        self._insert_account(1, "listed1@zhiaojiyun.com", plan="plus", paid_at=local_paid, sale_status="listed", sale_cost=3.2, sale_goods_id=1001)
+        # acc 2: 在售于未勾选同步的商品 1002，无账号成本（应自动删库并回退商品默认成本 4.0）
+        self._insert_account(2, "stilt.sappy.8t+tag2@icloud.com", plan="plus", paid_at=local_paid, sale_status="listed", sale_cost=None)
+        # acc 3: 未上架小铺的 Plus 号（应计入封号亏损，使用全局默认 Plus 成本 2.5）
+        self._insert_account(3, "unlisted_plus@zhiaojiyun.com", plan="plus", paid_at=local_paid, sale_status="unlisted", sale_cost=None)
+        # acc 4: 封号后 10 分钟才售出的订单（必须触发补发提醒，且不重复计未售封号亏损）
+        self._insert_account(4, "sold_after_ban@zhiaojiyun.com", plan="plus", paid_at=local_paid, sale_status="sold", sale_cost=3.0, sale_goods_id=1001)
+        # acc 5: 售出后 20 分钟内封号的订单（必须触发补发提醒）
+        self._insert_account(5, "ban_in_20m@zhiaojiyun.com", plan="plus", paid_at=local_paid, sale_status="sold", sale_cost=3.0, sale_goods_id=1001)
+        # acc 6: 售出后 60 分钟才封号的订单（超出 30 分钟窗口，不应触发补发提醒）
+        self._insert_account(6, "ban_after_60m@zhiaojiyun.com", plan="plus", paid_at=local_paid, sale_status="sold", sale_cost=3.0, sale_goods_id=1001)
+
+        self._insert_completed_order("ORD_AFTER_BAN", 1001, ["sold_after_ban@zhiaojiyun.com"], sold_ts=ban_ts_base + 600, total_amount=20.0, fee=0.6)
+        self._insert_completed_order("ORD_IN_20M", 1001, ["ban_in_20m@zhiaojiyun.com"], sold_ts=ban_ts_base - 1200, total_amount=20.0, fee=0.6)
+        self._insert_completed_order("ORD_AFTER_60M", 1001, ["ban_after_60m@zhiaojiyun.com"], sold_ts=ban_ts_base - 3600, total_amount=20.0, fee=0.6)
+
+        ban_cfg.BAN_MONITOR_DEFAULT_PLUS_COST = "2.5"
+
+        fake_shop = _FakeWzypShopClient()
+        fake_shop.unsold_cards[1001] = [
+            {"id": 9001, "secret": "listed1@zhiaojiyun.com---pw---totp---url"},
+            {"id": 9002, "secret": "keep_alive@zhiaojiyun.com---pw---totp---url"},
+        ]
+        fake_shop.unsold_cards[1002] = [
+            {"id": 9101, "secret": "stilt.sappy.8t+tag2@icloud.com---pw---totp---url"},
+        ]
+
+        # 模拟新版 Cloud Mail 元数据响应（不含 content/text）
+        mailbox = [
+            {"emailId": 100, "createTime": ban_utc_str, "sendEmail": "noreply@tm.openai.com", "subject": "Your ChatGPT code is 123456", "toEmail": "keep_alive@zhiaojiyun.com", "recipient": "[]", "recipientHeaders": ""},
+            {"emailId": 101, "createTime": ban_utc_str, "sendEmail": "trustandsafety@tm.openai.com", "subject": "OpenAI - Access Deactivated [C-AAA111]", "toEmail": "listed1@zhiaojiyun.com", "recipient": "[]", "recipientHeaders": ""},
+            {"emailId": 102, "createTime": ban_utc_str, "sendEmail": "trustandsafety_at_tm_openai_com_x@icloud.com", "subject": "OpenAI - Accès désactivé[C-BBB222]", "toEmail": "icloud-1@zhiaojiyun.com", "recipient": '[{"address":"stilt.sappy.8t@icloud.com"}]', "recipientHeaders": "spf=pass bounces+1-aa-stilt.sappy.8t+tag2=icloud.com@em7877.tm.openai.com"},
+            {"emailId": 103, "createTime": ban_utc_str, "sendEmail": "trustandsafety@tm.openai.com", "subject": "Your ChatGPT account has been closed  [C-CCC333]", "toEmail": "unlisted_plus@zhiaojiyun.com", "recipient": "[]", "recipientHeaders": ""},
+            {"emailId": 104, "createTime": ban_utc_str, "sendEmail": "trustandsafety@tm.openai.com", "subject": "OpenAI - Accesso disattivato [C-DDD444]", "toEmail": "sold_after_ban@zhiaojiyun.com", "recipient": "[]", "recipientHeaders": ""},
+            {"emailId": 105, "createTime": ban_utc_str, "sendEmail": "trustandsafety@tm1.openai.com", "subject": "OpenAI – Zugriff deaktiviert [C-EEE555]", "toEmail": "ban_in_20m@zhiaojiyun.com", "recipient": "[]", "recipientHeaders": ""},
+            {"emailId": 106, "createTime": ban_utc_str, "sendEmail": "trustandsafety@tm.openai.com", "subject": "OpenAI - Access Deactivated [C-FFF666]", "toEmail": "ban_after_60m@zhiaojiyun.com", "recipient": "[]", "recipientHeaders": ""},
+        ]
+        cm_calls: list[dict] = []
+
+        def fake_fetch(body: dict):
+            cm_calls.append(dict(body))
+            after_id = int(body.get("afterEmailId") or 0)
+            size = int(body.get("size") or 200)
+            return [m for m in mailbox if m["emailId"] > after_id][:size]
+
+        res = ban_ext.run_ban_sync(
+            trigger="manual",
+            db_module=db,
+            fetch_emails_fn=fake_fetch,
+            wzyp_client=fake_shop,
+            now_ts=ban_ts_base + 700,
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["emails_scanned"], 7)
+        self.assertEqual(res["ban_emails_found"], 6)
+        self.assertEqual(res["accounts_deactivated"], 6)
+        self.assertEqual(res["stock_deleted"], 2)
+        self.assertEqual(res["reissue_alerts_added"], 2)
+        self.assertEqual(res["meta_mode"], "1")
+
+        # 确认全商品（含 sync_enabled=0 的商品 1002）均已删除对应未售卡密，且未误删 keep_alive，且跳过空库存 1003
+        self.assertEqual([c["id"] for c in fake_shop.unsold_cards[1001]], [9002])
+        self.assertEqual(fake_shop.unsold_cards[1002], [])
+        scanned_gids = [c[1]["goods_id"] for c in fake_shop.calls if c[0] == "list_all_cards"]
+        self.assertEqual(scanned_gids, [1001, 1002])
+
+        # 确认本地账号已全部变 deactivated，且删库账号从 listed 转为 unlisted
+        with closing(db._sqlite_conn()) as conn:
+            for aid in (1, 2, 3, 4, 5, 6):
+                pl = json.loads(conn.execute("SELECT payload FROM accounts WHERE id = ?", (aid,)).fetchone()["payload"])
+                self.assertEqual(pl["live_check_status"], "deactivated")
+                self.assertFalse(pl["live_check_ok"])
+            pl1 = json.loads(conn.execute("SELECT payload FROM accounts WHERE id = 1").fetchone()["payload"])
+            self.assertEqual(pl1["sale_status"], "unlisted")
+            self.assertTrue(pl1["ban_stock_deleted"])
+
+        # 确认补发预警只包含 ORD_AFTER_BAN 与 ORD_IN_20M，不含 ORD_AFTER_60M
+        reissues = ban_ext.list_reissue_alerts(status="pending", db_module=db)
+        self.assertEqual(reissues["pending_order_count"], 2)
+        pending_tns = {o["trade_no"] for o in reissues["orders"]}
+        self.assertEqual(pending_tns, {"ORD_AFTER_BAN", "ORD_IN_20M"})
+
+        # 标记 ORD_AFTER_BAN 为已补发后，待补发数立刻降为 1，且再次同步不会复活
+        r_res = ban_ext.resolve_reissue_alert(trade_no="ORD_AFTER_BAN", action="reissued", db_module=db)
+        self.assertEqual(r_res["pending_order_count"], 1)
+
+        # 验证利润统计：3 笔订单净利 = 3 * (19.4 - 3.0) = 49.2；未售封号亏损 = 3.2(acc1) + 4.0(acc2商品默认) + 2.5(acc3默认Plus) = 9.7
+        # 扣减后净利润 = 49.2 - 9.7 = 39.5；已售封号(acc4/5/6)不重复计亏
+        stats = shop_ext.get_profit_stats(db_module=db)
+        kpi = stats["kpi"]
+        self.assertAlmostEqual(kpi["order_profit"], 49.2, places=2)
+        self.assertAlmostEqual(kpi["ban_loss"], 9.7, places=2)
+        self.assertEqual(kpi["ban_count"], 3)
+        self.assertEqual(kpi["ban_stock_deleted_count"], 2)
+        self.assertAlmostEqual(kpi["net_profit"], 39.5, places=2)
+        self.assertEqual(kpi["pending_reissue_count"], 1)
+
+        # 第二次增量同步：只发 afterEmailId=106 且不带 startTime，0 新邮件 -> 0 次链动小铺请求！
+        fake_shop.calls.clear()
+        cm_calls.clear()
+        res2 = ban_ext.run_ban_sync(
+            trigger="scheduled",
+            db_module=db,
+            fetch_emails_fn=fake_fetch,
+            wzyp_client=fake_shop,
+        )
+        self.assertTrue(res2["ok"])
+        self.assertEqual(res2["emails_scanned"], 0)
+        self.assertEqual(len(cm_calls), 1)
+        self.assertEqual(cm_calls[0].get("afterEmailId"), 106)
+        self.assertNotIn("startTime", cm_calls[0])
+        self.assertEqual(fake_shop.calls, [])
+        # 已补发的订单依然保持不在待补发列表中
+        self.assertEqual(ban_ext.list_reissue_alerts(status="pending", db_module=db)["pending_order_count"], 1)
+
+    def test_reverse_hook_order_ingested_after_ban_triggers_reissue_and_refund_clears_it(self):
+        now_utc = datetime(2026, 12, 21, 5, 0, 0, tzinfo=timezone.utc)
+        ban_ts = int(now_utc.timestamp())
+        self._insert_goods(1001, "Plus 商品 A", default_cost=3.0)
+        self._insert_account(10, "late_sold@zhiaojiyun.com", plan="plus", sale_status="listed", sale_cost=3.0)
+
+        # 先收到封号邮件
+        res = ban_ext.run_ban_sync(
+            trigger="manual",
+            cleanup_stock=False,
+            db_module=db,
+            fetch_emails_fn=lambda body: [
+                {
+                    "emailId": 500,
+                    "createTime": now_utc.strftime("%Y-%m-%d %H:%M:%S"),
+                    "sendEmail": "trustandsafety@tm.openai.com",
+                    "subject": "OpenAI - Access Deactivated [C-LATE001]",
+                    "toEmail": "late_sold@zhiaojiyun.com",
+                    "recipient": "[]",
+                    "recipientHeaders": "",
+                }
+            ] if int(body.get("afterEmailId") or 0) < 500 else [],
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(ban_ext.list_reissue_alerts(status="pending", db_module=db)["pending_order_count"], 0)
+
+        # 5 分钟后客户买走了这张卡，链动小铺订单入库 -> 反向钩子自动生成补发提醒！
+        self._insert_completed_order("ORD_LATE", 1001, ["late_sold@zhiaojiyun.com"], sold_ts=ban_ts + 300)
+        pending = ban_ext.list_reissue_alerts(status="pending", db_module=db)
+        self.assertEqual(pending["pending_order_count"], 1)
+        self.assertEqual(pending["items"][0]["trigger_reason"], "banned_before_sale")
+
+        # 若该订单后续退款（remote_status=3），自动消解待补发提醒
+        self._insert_completed_order("ORD_LATE", 1001, ["late_sold@zhiaojiyun.com"], sold_ts=ban_ts + 300, remote_status=3)
+        self.assertEqual(ban_ext.list_reissue_alerts(status="pending", db_module=db)["pending_order_count"], 0)
+
+    def test_legacy_cloudmail_fallback_without_after_email_id(self):
+        # 模拟旧版 Cloud Mail Worker（忽略 afterEmailId、返回带 content/text、按 startTime 过滤）
+        raw_emails = [
+            {"emailId": 201, "createTime": "2026-12-20 10:00:00", "sendEmail": "trustandsafety@tm.openai.com", "subject": "OpenAI - Access Deactivated [C-OLD1]", "toEmail": "a@zhiaojiyun.com", "recipient": "[]", "recipientHeaders": "", "content": "<p>x</p>", "text": "x"},
+            {"emailId": 202, "createTime": "2026-12-20 10:05:00", "sendEmail": "noreply@tm.openai.com", "subject": "Your ChatGPT code is 111222", "toEmail": "b@zhiaojiyun.com", "recipient": "[]", "recipientHeaders": "", "content": "<p>x</p>", "text": "x"},
+        ]
+        legacy_calls: list[dict] = []
+
+        def legacy_fetch(body: dict):
+            legacy_calls.append(dict(body))
+            st = str(body.get("startTime") or "")
+            return [m for m in raw_emails if not st or m["createTime"] >= st]
+
+        r1 = ban_ext.run_ban_sync(trigger="manual", cleanup_stock=False, db_module=db, fetch_emails_fn=legacy_fetch)
+        self.assertTrue(r1["ok"])
+        self.assertEqual(r1["meta_mode"], "0")
+        self.assertEqual(r1["ban_emails_found"], 1)
+
+        # 追加一封新邮件，第二次同步必带 startTime 且不会重复入库 201
+        raw_emails.append(
+            {"emailId": 203, "createTime": "2026-12-20 10:10:00", "sendEmail": "trustandsafety@tm.openai.com", "subject": "OpenAI - Access Deactivated [C-OLD2]", "toEmail": "c@zhiaojiyun.com", "recipient": "[]", "recipientHeaders": "", "content": "<p>x</p>", "text": "x"}
+        )
+        legacy_calls.clear()
+        r2 = ban_ext.run_ban_sync(trigger="manual", cleanup_stock=False, db_module=db, fetch_emails_fn=legacy_fetch)
+        self.assertTrue(r2["ok"])
+        self.assertEqual(legacy_calls[0].get("startTime"), "2026-12-20 10:05:00")
+        self.assertEqual(r2["ban_emails_found"], 1)
+        self.assertEqual(len(ban_ext.list_ban_events(db_module=db)), 2)
+
+    def test_cohort_ban_rates_1d_3d_5d_strict_maturity(self):
+        ref_now = datetime(2026, 12, 21, 12, 0, 0)
+        d6 = ref_now - timedelta(days=6)   # 2026-12-15：满足 1d / 3d / 5d
+        d2 = ref_now - timedelta(days=2)   # 2026-12-19：仅满足 1d，不计入 3d / 5d 分母
+        d0 = ref_now - timedelta(hours=6)  # 2026-12-21：未满 1d
+
+        # 6天前开通的 4 个 Plus（含 1 个已归档）
+        # - acc 101: 开通 12h 后封号 -> 计入 1d, 3d, 5d
+        self._insert_account(101, "p1@t.com", plan="plus", paid_at=d6.isoformat(timespec="seconds"), live_status="deactivated", live_checked_at=(d6 + timedelta(hours=12)).isoformat(timespec="seconds"), archived=1)
+        # - acc 102: 开通 2d 后封号 -> 计入 3d, 5d（不计入 1d）
+        self._insert_account(102, "p2@t.com", plan="plus", paid_at=d6.isoformat(timespec="seconds"), live_status="deactivated", live_checked_at=(d6 + timedelta(days=2)).isoformat(timespec="seconds"))
+        # - acc 103: 开通 4d 后封号 -> 仅计入 5d
+        self._insert_account(103, "p3@t.com", plan="plus", paid_at=d6.isoformat(timespec="seconds"), live_status="deactivated", live_checked_at=(d6 + timedelta(days=4)).isoformat(timespec="seconds"))
+        # - acc 104: 至今存活
+        self._insert_account(104, "p4@t.com", plan="plus", paid_at=d6.isoformat(timespec="seconds"), live_status="live")
+
+        # 2天前开通的 2 个 Plus（仅进 1d 分母；1 个 10h 封，1 个存活）
+        self._insert_account(201, "p5@t.com", plan="plus", paid_at=d2.isoformat(timespec="seconds"), live_status="deactivated", live_checked_at=(d2 + timedelta(hours=10)).isoformat(timespec="seconds"))
+        self._insert_account(202, "p6@t.com", plan="plus", paid_at=d2.isoformat(timespec="seconds"), live_status="live")
+
+        # 6小时前开通的 1 个 Plus（2h 已封 -> 计入未满期已封，不稀释满期分母）
+        self._insert_account(301, "p7@t.com", plan="plus", paid_at=d0.isoformat(timespec="seconds"), live_status="deactivated", live_checked_at=(d0 + timedelta(hours=2)).isoformat(timespec="seconds"))
+
+        # Free 账号（无论是否封号，一律排除！）
+        self._insert_account(401, "free1@t.com", plan="free", paid_at=None, live_status="deactivated", live_checked_at=d6.isoformat(timespec="seconds"))
+
+        rates = ban_ext.get_ban_rate_stats(now_dt=ref_now, db_module=db)
+        self.assertEqual(rates["total_paid_accounts"], 7)
+        self.assertEqual(rates["total_banned_paid_accounts"], 5)
+
+        # 1d: 满期样本 = 4(d6) + 2(d2) = 6; 1天内封 = acc101 + acc201 = 2 -> 33.33%
+        w1 = rates["windows"]["1d"]
+        self.assertEqual(w1["mature_total"], 6)
+        self.assertEqual(w1["banned_count"], 2)
+        self.assertAlmostEqual(w1["rate_pct"], 33.33, places=2)
+        self.assertEqual(w1["immature_banned"], 1)
+
+        # 3d: 满期样本 = 4(d6); 3天内封 = acc101 + acc102 = 2 -> 50.0%
+        w3 = rates["windows"]["3d"]
+        self.assertEqual(w3["mature_total"], 4)
+        self.assertEqual(w3["banned_count"], 2)
+        self.assertAlmostEqual(w3["rate_pct"], 50.0, places=2)
+
+        # 5d: 满期样本 = 4(d6); 5天内封 = acc101 + acc102 + acc103 = 3 -> 75.0%
+        w5 = rates["windows"]["5d"]
+        self.assertEqual(w5["mature_total"], 4)
+        self.assertEqual(w5["banned_count"], 3)
+        self.assertAlmostEqual(w5["rate_pct"], 75.0, places=2)
+
+        # 按开通日期明细表应有 3 天，按日期倒序
+        self.assertEqual([r["paid_date"] for r in rates["by_paid_date"]], ["2026-12-21", "2026-12-19", "2026-12-15"])
+        self.assertIsNone(rates["by_paid_date"][1]["rate_3d_pct"])
+        self.assertAlmostEqual(rates["by_paid_date"][2]["rate_5d_pct"], 75.0, places=2)
+
+    def test_batch_delete_fallback_to_single_delete_and_routes(self):
+        self._insert_goods(1001, "Plus 商品 A", default_cost=3.0, stock_count=2)
+        now_utc = datetime(2026, 12, 21, 6, 0, 0, tzinfo=timezone.utc)
+        self._insert_account(11, "b1@zhiaojiyun.com", plan="plus", sale_status="listed", sale_cost=3.0)
+        self._insert_account(12, "b2@zhiaojiyun.com", plan="plus", sale_status="listed", sale_cost=3.0)
+
+        fake_shop = _FakeWzypShopClient()
+        fake_shop.fail_batch_delete = True
+        fake_shop.unsold_cards[1001] = [
+            {"id": 8001, "secret": "b1@zhiaojiyun.com---pw---totp---url"},
+            {"id": 8002, "secret": "b2@zhiaojiyun.com---pw---totp---url"},
+        ]
+
+        res = ban_ext.run_ban_sync(
+            trigger="manual",
+            db_module=db,
+            wzyp_client=fake_shop,
+            fetch_emails_fn=lambda body: [
+                {"emailId": 601, "createTime": now_utc.strftime("%Y-%m-%d %H:%M:%S"), "sendEmail": "trustandsafety@tm.openai.com", "subject": "OpenAI - Access Deactivated [C-FB1]", "toEmail": "b1@zhiaojiyun.com", "recipient": "[]", "recipientHeaders": ""},
+                {"emailId": 602, "createTime": now_utc.strftime("%Y-%m-%d %H:%M:%S"), "sendEmail": "trustandsafety@tm.openai.com", "subject": "OpenAI - Access Deactivated [C-FB2]", "toEmail": "b2@zhiaojiyun.com", "recipient": "[]", "recipientHeaders": ""},
+            ] if int(body.get("afterEmailId") or 0) < 601 else [],
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["stock_deleted"], 2)
+        self.assertEqual(fake_shop.unsold_cards[1001], [])
+        self.assertEqual(sum(1 for c in fake_shop.calls if c[0] == "delete_card"), 2)
+
+        # 验证 WebUI 独立路由鉴权与接口行为
+        app = create_app(auth_code="test-ban-code")
+        app.config["TESTING"] = True
+        client = app.test_client()
+        headers = {"X-Auth-Code": "test-ban-code", "Accept-Encoding": "identity"}
+
+        # 未鉴权必须拦截 401
+        self.assertEqual(client.get("/api/ban-monitor/status").status_code, 401)
+        self.assertEqual(client.post("/api/ban-monitor/sync", json={}).status_code, 401)
+        self.assertEqual(client.get("/api/ban-monitor/rates").status_code, 401)
+
+        # 鉴权后正常返回且带 no-store
+        for path in (
+            "/api/ban-monitor/status",
+            "/api/ban-monitor/rates",
+            "/api/ban-monitor/reissues",
+            "/api/ban-monitor/events",
+            "/api/ban-monitor/logs",
+        ):
+            r = client.get(path, headers=headers)
+            self.assertEqual(r.status_code, 200, path)
+            self.assertIn("no-store", r.headers.get("Cache-Control", ""))
+
+        # 单条修改封号亏损成本并校验统计立即重算
+        edit_resp = client.post("/api/ban-monitor/loss-cost", json={"account_id": 11, "unit_cost": 5.5}, headers=headers)
+        self.assertEqual(edit_resp.status_code, 200)
+        stats_resp = client.get("/api/wzyp/stats", headers=headers).get_json()
+        self.assertAlmostEqual(stats_resp["kpi"]["ban_loss"], 8.5, places=2)
+
+        # 非法参数校验（布尔 ID 与非法日期必须返回 400）
+        self.assertEqual(
+            client.post("/api/ban-monitor/loss-cost", json={"account_id": True, "unit_cost": 1.0}, headers=headers).status_code,
+            400,
+        )
+        self.assertEqual(client.get("/api/ban-monitor/rates?paid_from=2026-99-99", headers=headers).status_code, 400)
+        self.assertEqual(client.get("/api/ban-monitor/events?date_from=not-a-date", headers=headers).status_code, 400)
+
+    def test_review_regressions_partial_403_preserves_deleted_cards_and_dedups_duplicate_emails(self):
+        from core.wzyp_client import WzypRateLimitError
+
+        self._insert_goods(1001, "Plus 商品 A", default_cost=3.5, stock_count=2)
+        self._insert_goods(1002, "Plus 商品 B", default_cost=4.0, stock_count=1)
+        now_utc = datetime(2026, 12, 21, 7, 0, 0, tzinfo=timezone.utc)
+        paid_local = (now_utc.astimezone().replace(tzinfo=None) - timedelta(days=2)).isoformat(timespec="seconds")
+
+        self._insert_account(21, "g1_ban@zhiaojiyun.com", plan="plus", paid_at=paid_local, sale_status="listed", sale_cost=None)
+        self._insert_account(22, "g2_ban@zhiaojiyun.com", plan="plus", paid_at=paid_local, sale_status="listed", sale_cost=None)
+        # 构造同邮箱的历史归档 + 活跃双条 deactivated 记录，验证不重复计亏、不重复计封号率
+        self._insert_account(23, "dup_legacy@zhiaojiyun.com", plan="plus", paid_at=paid_local, live_status="deactivated", live_checked_at=now_utc.astimezone().replace(tzinfo=None).isoformat(timespec="seconds"), sale_cost=3.0, archived=0)
+        self._insert_account(24, "dup_legacy@zhiaojiyun.com", plan="plus", paid_at=paid_local, live_status="deactivated", live_checked_at=now_utc.astimezone().replace(tzinfo=None).isoformat(timespec="seconds"), sale_cost=3.0, archived=1)
+
+        class _PartialFailClient(_FakeWzypShopClient):
+            def list_all_cards_with_meta(self, goods_id: int, **kwargs):
+                if goods_id == 1002:
+                    raise WzypRateLimitError("模拟商品 1002 触发 403 限频")
+                return super().list_all_cards_with_meta(goods_id, **kwargs)
+
+        fake_shop = _PartialFailClient()
+        fake_shop.unsold_cards[1001] = [
+            {"id": 7001, "secret": "g1_ban@zhiaojiyun.com---pw---totp---url"},
+            {"id": 7002, "secret": "keep@zhiaojiyun.com---pw---totp---url"},
+        ]
+        fake_shop.unsold_cards[1002] = [
+            {"id": 7101, "secret": "g2_ban@zhiaojiyun.com---pw---totp---url"},
+        ]
+
+        res = ban_ext.run_ban_sync(
+            trigger="manual",
+            db_module=db,
+            wzyp_client=fake_shop,
+            fetch_emails_fn=lambda body: [
+                {"emailId": 701, "createTime": now_utc.strftime("%Y-%m-%d %H:%M:%S"), "sendEmail": "trustandsafety@tm.openai.com", "subject": "OpenAI - Access Deactivated [C-P1]", "toEmail": "g1_ban@zhiaojiyun.com", "recipient": "[]", "recipientHeaders": ""},
+                {"emailId": 702, "createTime": now_utc.strftime("%Y-%m-%d %H:%M:%S"), "sendEmail": "trustandsafety@tm.openai.com", "subject": "OpenAI - Access Deactivated [C-P2]", "toEmail": "g2_ban@zhiaojiyun.com", "recipient": "[]", "recipientHeaders": ""},
+            ] if int(body.get("afterEmailId") or 0) < 701 else [],
+        )
+        # 商品 1001 已删卡必须原子落库，不能因商品 1002 的 403 而丢失！
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["stock_deleted"], 1)
+        self.assertIn("403", res["cleanup"]["error"])
+
+        events = {e["target_email"]: e for e in ban_ext.list_ban_events(db_module=db)}
+        self.assertEqual(events["g1_ban@zhiaojiyun.com"]["stock_cleanup_status"], "deleted")
+        self.assertEqual(events["g1_ban@zhiaojiyun.com"]["deleted_goods_id"], 1001)
+        self.assertEqual(events["g2_ban@zhiaojiyun.com"]["stock_cleanup_status"], "failed")
+
+        # 验证商品 1001 即使 0 订单也正确保留剩余库存数(1)并统计封号亏损 3.5；同邮箱 dup_legacy 只计 1 次(3.0)
+        stats = shop_ext.get_profit_stats(db_module=db)
+        g1001 = next(g for g in stats["by_goods"] if g["goods_id"] == 1001)
+        self.assertEqual(g1001["stock_count"], 1)
+        self.assertAlmostEqual(g1001["ban_loss"], 3.5, places=2)
+        # g1_ban(3.5) + dup_legacy(3.0) = 6.5 (g2_ban 尚未删库且无默认 Plus 成本 -> 缺成本 1)
+        self.assertAlmostEqual(stats["kpi"]["ban_loss"], 6.5, places=2)
+        self.assertEqual(stats["kpi"]["ban_missing_cost_count"], 1)
+
+        # 封号率按邮箱去重：共 3 个不重复 Plus 邮箱（g1_ban, g2_ban, dup_legacy）
+        rates = ban_ext.get_ban_rate_stats(now_dt=now_utc.astimezone().replace(tzinfo=None) + timedelta(hours=1), db_module=db)
+        self.assertEqual(rates["total_paid_accounts"], 3)
+        self.assertEqual(rates["total_banned_paid_accounts"], 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

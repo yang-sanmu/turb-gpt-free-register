@@ -1057,6 +1057,8 @@ def install_db(db_module) -> None:
         account_sale_status_ext.install_db(db)
         from core import wzyp_shop_ext
         wzyp_shop_ext.install_db(db)
+        from core import ban_monitor_ext
+        ban_monitor_ext.install_db(db)
 
         _INSTALLED_DB = True
 
@@ -1156,3 +1158,5 @@ def install_webui(app) -> None:
     account_sale_status_ext.install_webui(app)
     from core import wzyp_shop_ext
     wzyp_shop_ext.install_webui(app)
+    from core import ban_monitor_ext
+    ban_monitor_ext.install_webui(app)
