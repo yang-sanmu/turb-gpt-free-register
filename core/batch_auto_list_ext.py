@@ -2587,26 +2587,22 @@ def _process_shop_batch_group(
                 if code == "otp_generate_failed":
                     retry_otp_items.append((it, reason))
                 elif code == "remote_duplicate_unverified":
-                    if circuit_err and not is_stopped:
-                        conn.execute(
-                            """
-                            UPDATE wzyp_batch_list_items
-                            SET status = ?, next_action = ?, last_error = ?, skip_code = '',
-                                next_attempt_at = 0, updated_at = ?
-                            WHERE id = ?
-                            """,
-                            (ITEM_STATUS_QUEUED_LIST, ACTION_LIST_SHOP, f"小铺反查熔断暂停：{circuit_err}"[:500], now, iid),
-                        )
-                    else:
-                        conn.execute(
-                            """
-                            UPDATE wzyp_batch_list_items
-                            SET status = ?, next_action = ?, skip_code = '', last_error = ?,
-                                next_attempt_at = 0, updated_at = ?, completed_at = ?
-                            WHERE id = ?
-                            """,
-                            (ITEM_STATUS_FAILED, ACTION_LIST_SHOP, reason[:500], now, now, iid),
-                        )
+                    # 存在远端去重且库存反查未完成：安全收口为 failed 待人工核对库存后再决定是否重试，
+                    # 避免恢复暂停后对未核实项无条件重复提交（保留 next_action=list_shop 与 at_refreshed=1）。
+                    err_msg = (
+                        f"小铺反查熔断暂停，请核对库存后再决定是否手动重试（{circuit_err}）"
+                        if (circuit_err and not is_stopped)
+                        else reason
+                    )
+                    conn.execute(
+                        """
+                        UPDATE wzyp_batch_list_items
+                        SET status = ?, next_action = ?, skip_code = '', last_error = ?,
+                            next_attempt_at = 0, updated_at = ?, completed_at = ?
+                        WHERE id = ?
+                        """,
+                        (ITEM_STATUS_FAILED, ACTION_LIST_SHOP, err_msg[:500], now, now, iid),
+                    )
                 else:
                     conn.execute(
                         """

@@ -2,11 +2,12 @@
 
 ## 阶段：一键提链 & 一条龙 联动链动小铺验活自动上架（`batch-auto-list`）
 
-- **状态**：`R2 待封口复审`
+- **状态**：`R3 定向封口待确认`
 - **基准提交**：`15e347f`（`feat(ban-monitor): add incremental ban email sync, wzyp stock cleanup, reissue alerts, and 1/3/5d ban rates`）
 - **提交链（本地，不 push）**：
   - R1 初版提交：`b01239f`（`feat(wzyp,batch-list): add refresh-AT verified auto-listing for extract-link and one-stop`）
-  - R1 阻断项修复提交：见本提交（R2 封口通过后回填完整哈希并标为 `已完成`）
+  - R1 阻断项修复提交：`96bcb42`（`fix(wzyp,batch-list): close all R1 review blockers (P0-01 and P1-01..P1-10)`）
+  - R2 唯一 P0 修复提交：见本提交（R3 定向封口确认后回填完整哈希并标为 `已完成`）
 - **技术栈 / 数据库**：Python 3.11 + Flask WebUI + SQLite WAL（`turb.sqlite3`，非 Oracle 19c）+ 原生 JS 模板弹窗
 - **上游原则（`AGENTS.md`）**：新增独立扩展模块与数据表，仅通过 `core/db_perf_ext.py` 与极薄回调钩子接入，未修改上游 `core/db.py`、`core/live_check_service.py`、`core/plan_check_service.py`、`webui/app.py`。
 
@@ -72,9 +73,11 @@
 
 ### 5. 跨模型复审记录与后续工单
 
-- **R1 复审**：已完成（针对 `b01239f`，发现 1 P0 + 10 强 P1 + 10 `[F*]`；全部 11 项阻断项已修复并补齐回归测试）
-- **R2 封口**：待执行
-- **后续工单 `[F*]`（非阻断，全部延期登记）**：
+- **R1 复审**：已完成（针对 `b01239f`，发现 1 P0 + 10 强 P1 + 10 `[F*]`；全部 11 项阻断项已在 `96bcb42` 修复关闭）
+- **R2 复审**：已完成（针对 `96bcb42`，确认 R1 全部 11 项关闭；发现唯一 P0 回归 `[P0-R2-01]`：部分重复且反查中断时误清未上架账号显式 `sale_cost` 并标 `listed`；另新增 2 项非阻断工单 `[F11]`、`[F12]`）
+  - **`[P0-R2-01]` 已关闭**：`wzyp_shop_ext.execute_auto_list` 在 `has_remote_dups and remote_cid is None` 且 `!email_verified_complete` 时（无论全部重复或部分重复）一律归类为 `remote_duplicate_unverified`，保留原 `sale_status`/`sale_cost` 且不写虚假 `wzyp_listings`；`batch_auto_list_ext._process_shop_batch_group` 对 `remote_duplicate_unverified` 收口为 `failed`（保留 `next_action=list_shop, at_refreshed=1`），触发熔断暂停且恢复时不重推已成功项、不无条件重推未核实项；已补充部分重复组合回归用例。
+- **R3 定向封口验收**：待执行（仅核验 `[P0-R2-01]` 关闭情况）
+- **后续工单 `[F*]`（非阻断，全部延期登记，共 12 项）**：
   - `[F1]` 共享弹窗调整配置时保留/支持配置 `initial_delay_sec`
   - `[F2]` 弹窗切换批次异步加载时清除旧商品与提交按钮短暂残留；一条龙启动弹窗高级选项统一复位
   - `[F3]` 已有任务回填配置后同步重算预览，并区分已在流水线中的明细
@@ -85,3 +88,5 @@
   - `[F8]` 既有小铺写回事务内复核账号最新 `sold` 状态（防与订单同步交错覆盖，基准版本既有行为）
   - `[F9]` 同邮箱多张在售历史卡密时的 `remote_card_id` 精确内容匹配
   - `[F10]` 既有提链/一条龙详情接口与全局 401 响应统一 `Cache-Control: no-store`
+  - `[F11]` 已有任务的子集提交除商品/成本外的其他执行选项（如 `skip_confirmed_plus`/`auto_generate_otp`）作用范围统一
+  - `[F12]` 已在途小铺请求遇熔断写回时同步尊重逐项 `stop_requested` 停止标记

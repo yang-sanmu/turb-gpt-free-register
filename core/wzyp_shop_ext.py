@@ -1154,8 +1154,9 @@ def execute_auto_list(
             em_low = it["email"].lower()
             remote_cid = email_to_card_id.get(em_low)
             email_verified_complete = em_low in verified_complete_emails
-            # 若远程提示存在去重且该邮箱库存核验完整、未出现在在售库存中，绝不误标为「已上架」；
-            # 若远程明确全部重复（added=0）且反查未完成/失败，同样不得将未核实的重复项直接记为「已上架」。
+            # 若远程提示存在去重（无论全部重复或部分重复）且未在在售库存中找到该邮箱：
+            # - 核验完整 -> 确认不在在售库存，标 remote_duplicate_not_in_stock；
+            # - 核验未完成/反查中断 -> 无法确定是否成功上架，绝不误标为「已上架」或清除原 sale_cost，标 remote_duplicate_unverified。
             if has_remote_dups and remote_cid is None:
                 if email_verified_complete:
                     skipped.append({
@@ -1164,15 +1165,14 @@ def execute_auto_list(
                         "reason": "卡网去重跳过且未在在售库存中找到（可能历史已售出或已存在其他记录）",
                         "code": "remote_duplicate_not_in_stock",
                     })
-                    continue
-                if bool(add_res.get("all_duplicate")):
+                else:
                     skipped.append({
                         "id": aid,
                         "email": it["email"],
-                        "reason": "卡网提示全部重复，但库存反查未完成，暂未标记为已上架",
+                        "reason": "卡网提示存在去重且库存反查未完成，暂未标记为已上架（已保留原状态与成本，请核对库存）",
                         "code": "remote_duplicate_unverified",
                     })
-                    continue
+                continue
             secret_hash = _hash_card_secret(it["card_line"])
             extra: dict[str, Any] = {
                 "sale_goods_id": gid,

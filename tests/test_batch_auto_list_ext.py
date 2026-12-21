@@ -1133,11 +1133,14 @@ class BatchAutoListTests(unittest.TestCase):
 
         self.assertEqual(bal.get_job(jid, include_items=False, db_module=db)["status"], bal.JOB_STATUS_PAUSED)
         self.assertIn("频率校验", bal.get_job(jid, include_items=False, db_module=db)["pause_reason"])
-        self.assertEqual(self._get_item(jid, a1)["status"], bal.ITEM_STATUS_QUEUED_LIST)
+        # 未核实项安全标 failed 待人工核对，避免恢复暂停后无条件重复推送
+        self.assertEqual(self._get_item(jid, a1)["status"], bal.ITEM_STATUS_FAILED)
+        self.assertEqual(self._get_item(jid, a1)["next_action"], bal.ACTION_LIST_SHOP)
         self.assertEqual(db.get_account(a1)["sale_status"], "unlisted")
 
         # 场景 B：同一批 [a1, a2] 全重复，a1 核验完整为空，a2 分页不完整 -> a1 标 skipped，a2 标 failed，均不得误标 listed
         bal.resume_job(jid, db_module=db, start_workers=False)
+        bal._mark_item_queued_list_in_db(db, item_id=self._get_item(jid, a1)["id"], plan_detected="plus", at_refreshed=1)
         bal._mark_item_queued_list_in_db(db, item_id=self._get_item(jid, a2)["id"], plan_detected="plus", at_refreshed=1)
 
         def _partial_list(goods_id, *, keywords="", **kwargs):
@@ -1155,6 +1158,66 @@ class BatchAutoListTests(unittest.TestCase):
         self.assertEqual(self._get_item(jid, a2)["status"], bal.ITEM_STATUS_FAILED)
         self.assertEqual(db.get_account(a1)["sale_status"], "unlisted")
         self.assertEqual(db.get_account(a2)["sale_status"], "unlisted")
+
+        # 场景 C（P0-R2-01）：部分重复（added=1, duplicate=1, all_duplicate=False）+ 成本留空 + B 反查限流中断
+        # -> A 正常上架且清成本动态继承；B 绝不误标 listed、绝不清除原有显式 sale_cost=9.5、不写虚假库存；恢复不重推 A
+        from core.wzyp_client import parse_add_cards_message
+
+        a3 = self._insert_account("pdup_ok@example.test", plan="plus", otp_url="https://otp.example.test/view?e=pd3")
+        a4 = self._insert_account("pdup_keep@example.test", plan="plus", otp_url="https://otp.example.test/view?e=pd4")
+        sale_ext.update_accounts_sale_cost_by_ids(db, account_ids=[a4], sale_cost=9.5)
+        sale_ext.update_accounts_sale_status_by_ids(db, status="unlisted", account_ids=[a4])
+        rid_c = self._seed_extract_run([(a3, "pdup_ok@example.test"), (a4, "pdup_keep@example.test")])
+        res_c = bal.start_batch_auto_list(
+            source_type=bal.SOURCE_EXTRACT_LINK,
+            source_run_id=rid_c,
+            options={"goods_id": 1001, "unit_cost": None},
+            start_workers=False,
+            db_module=db,
+        )
+        jid_c = res_c["job"]["id"]
+        bal._mark_item_queued_list_in_db(db, item_id=self._get_item(jid_c, a3)["id"], plan_detected="plus", at_refreshed=1)
+        bal._mark_item_queued_list_in_db(db, item_id=self._get_item(jid_c, a4)["id"], plan_detected="plus", at_refreshed=1)
+
+        def _partial_dup_add(goods_id, content, first=0, remove_repeat=1):
+            # 仅将 a3 写入在售库存，a4 为去重且不在在售库存
+            for ln in content.splitlines():
+                if "pdup_ok@example.test" in ln:
+                    self.fake_cli.unsold_cards[goods_id].append({"id": 777001, "secret": ln, "status": 0})
+            msg = "共2张卡密，去除重复1张，成功添加1张"
+            return {"code": 1, "msg": msg, **parse_add_cards_message(msg)}
+
+        def _lookup_a3_ok_a4_ratelimit(goods_id, *, keywords="", **kwargs):
+            if "pdup_ok@example.test" in keywords:
+                rows = [c for c in self.fake_cli.unsold_cards[goods_id] if "pdup_ok@example.test" in c["secret"]]
+                return {"total": len(rows), "list": rows}
+            raise WzypRateLimitError("部分重复反查触发频率校验")
+
+        job_row_c, batch_c = bal._claim_next_shop_batch(db)
+        # 固定批次顺序为 [a3, a4]，精确复现“A 反查成功、随后 B 反查触发限流”的部分重复场景
+        batch_c = sorted(batch_c, key=lambda it: 0 if int(it["account_id"]) == a3 else 1)
+        with patch.object(self.fake_cli, "add_cards", side_effect=_partial_dup_add), \
+             patch.object(self.fake_cli, "list_cards", side_effect=_lookup_a3_ok_a4_ratelimit):
+            out_c = bal._process_shop_batch(job_row_c, batch_c, db_module=db, client=self.fake_cli)
+
+        self.assertEqual(out_c["listed_ids"], [a3])
+        self.assertEqual(self._get_item(jid_c, a3)["status"], bal.ITEM_STATUS_LISTED)
+        self.assertEqual(db.get_account(a3)["sale_status"], "listed")
+        self.assertIsNone(db.get_account(a3).get("sale_cost"))
+
+        # B(a4) 原有显式成本 9.5 完整保留，状态仍为 unlisted，且绝无虚假 listed 库存记录
+        self.assertEqual(self._get_item(jid_c, a4)["status"], bal.ITEM_STATUS_FAILED)
+        self.assertEqual(self._get_item(jid_c, a4)["next_action"], bal.ACTION_LIST_SHOP)
+        self.assertEqual(db.get_account(a4)["sale_status"], "unlisted")
+        self.assertEqual(db.get_account(a4)["sale_cost"], 9.5)
+        with closing(db._sqlite_conn()) as conn:
+            a4_listings = conn.execute("SELECT COUNT(*) FROM wzyp_listings WHERE account_id = ?", (a4,)).fetchone()[0]
+        self.assertEqual(a4_listings, 0)
+
+        # 父任务正确触发熔断暂停；恢复后不得重复推送已明确成功的 a3，也不无条件重推未核实的 a4
+        self.assertEqual(bal.get_job(jid_c, include_items=False, db_module=db)["status"], bal.JOB_STATUS_PAUSED)
+        bal.resume_job(jid_c, db_module=db, start_workers=False)
+        self.assertIsNone(bal._claim_next_shop_batch(db))
 
     def test_p1_10_one_stop_start_wzyp_config_error_returns_http_400(self):
         """强P1-10：一条龙启动时小铺未配置或商品不存在，接口必须返回 HTTP 400 而非 500。"""
