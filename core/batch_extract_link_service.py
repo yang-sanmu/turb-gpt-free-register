@@ -422,6 +422,8 @@ def _validate_request(
     source_run_id: int | None = None,
     failure_categories: list[str] | None = None,
     lumen_options: dict[str, Any] | None = None,
+    auto_list: dict[str, Any] | None = None,
+    require_auto_list_ready: bool = False,
 ) -> dict[str, Any]:
     if type(archived) is bool:
         archived = "only" if archived else "0"
@@ -515,6 +517,34 @@ def _validate_request(
     else:
         link_type = provider.link_type
 
+    resolved_auto_list: dict[str, Any] | None = None
+    if auto_list is not None:
+        if not isinstance(auto_list, dict):
+            raise ValueError("auto_list 配置必须是 JSON 对象")
+        if bool(auto_list.get("enabled")):
+            if str(link_type or "").strip().lower() != "pix":
+                raise ValueError("一键提链自动上架预设仅支持 PIX 支付方式")
+            from core import batch_auto_list_ext
+            from core.wzyp_client import WzypConfigError
+            if require_auto_list_ready:
+                try:
+                    resolved_auto_list = batch_auto_list_ext.validate_auto_list_options(
+                        auto_list,
+                        source_type=batch_auto_list_ext.SOURCE_EXTRACT_LINK,
+                        require_configured=True,
+                    )
+                except WzypConfigError as exc:
+                    raise ValueError(str(exc)) from exc
+            else:
+                try:
+                    resolved_auto_list = batch_auto_list_ext.validate_auto_list_options(
+                        auto_list,
+                        source_type=batch_auto_list_ext.SOURCE_EXTRACT_LINK,
+                        require_configured=False,
+                    )
+                except Exception:
+                    resolved_auto_list = dict(auto_list)
+
     return {
         "archived": archived,
         "eligibility": eligibility,
@@ -530,6 +560,7 @@ def _validate_request(
         "_pix_options": pix_client.settings() if provider_name == "pix" else None,
         "link_type": link_type,
         "lumen_options": resolved_lumen,
+        "auto_list": resolved_auto_list,
     }
 
 
@@ -1788,7 +1819,7 @@ def _execute_run(run_id: int, items: list[tuple[int, str]], spec: dict[str, Any]
 
 def start_batch_extract(**options) -> tuple[dict[str, Any], bool]:
     """创建并后台启动一键提链任务。若已有进行中的一键提链任务，返回 (active_run, False)。"""
-    spec = _validate_request(**options)
+    spec = _validate_request(require_auto_list_ready=True, **options)
     now = _now_sec()
     now_ms = _now_iso()
 
@@ -1817,6 +1848,7 @@ def start_batch_extract(**options) -> tuple[dict[str, Any], bool]:
             "source_run_id": spec["source_run_id"],
             "failure_categories": spec.get("failure_categories") or [],
             "lumen_options": spec["lumen_options"],
+            "auto_list": spec.get("auto_list"),
             "created_at": now,
             "finished_at": None,
             "total_count": len(selected),
@@ -1854,6 +1886,14 @@ def start_batch_extract(**options) -> tuple[dict[str, Any], bool]:
                VALUES (?, ?, ?, 'pending', ?, ?)""",
             [(run_id, acc_id, email, spec["link_type"], now_ms) for acc_id, email in selected],
         )
+
+    if spec.get("auto_list"):
+        try:
+            from core import batch_auto_list_ext
+            batch_auto_list_ext.ensure_extract_link_stream_job(run_id, spec["auto_list"])
+        except Exception as exc:
+            _update_run_payload(run_id, status="failed", finished_at=_now_sec(), error=f"初始化自动上架失败：{exc}")
+            raise
 
     control = _RunControl()
     with _CONTROL_LOCK:

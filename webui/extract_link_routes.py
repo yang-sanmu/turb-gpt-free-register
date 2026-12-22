@@ -50,6 +50,7 @@ def _batch_request_options(data: dict) -> dict:
         "source_run_id",
         "failure_categories",
         "lumen_options",
+        "auto_list",
     }
     unknown = set(data) - allowed
     if unknown:

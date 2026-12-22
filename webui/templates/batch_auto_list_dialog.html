@@ -39,12 +39,17 @@
   .bal-btn--danger { background: #fff1f2; border-color: #fecdd3; color: #be123c; }
   .bal-close { width: 32px; padding: 0; font-size: 19px; font-weight: 400; color: var(--muted, #667085); }
   .bal-grid2 { display: grid; grid-template-columns: 1.4fr 1fr; gap: 12px; margin-bottom: 12px; }
+  .bal-grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
   .bal-grid4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
   .bal-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 600; }
   .bal-field-row { display: flex; align-items: center; gap: 8px; }
   .bal-field select, .bal-field input[type="number"] {
     width: 100%; min-height: 34px; padding: 5px 10px; border: 1px solid var(--line, #d9e2ec);
     border-radius: 8px; background: #fff; color: var(--text, #172033); font: inherit; font-size: 13px; box-sizing: border-box;
+  }
+  .bal-bar-select {
+    min-height: 26px; padding: 2px 6px; border: 1px solid var(--line, #d9e2ec); border-radius: 6px;
+    background: #fff; color: var(--text, #172033); font: inherit; font-size: 11.5px; font-weight: 600;
   }
   .bal-opts {
     display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 12px;
@@ -96,7 +101,7 @@
   .bal-cell-err { font-size: 11px; color: #be123c; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bal-cell-sub { font-size: 11px; color: #64748b; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   @media (max-width: 720px) {
-    .bal-grid2, .bal-grid4 { grid-template-columns: 1fr 1fr; }
+    .bal-grid2, .bal-grid3, .bal-grid4 { grid-template-columns: 1fr 1fr; }
     .bal-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 </style>
@@ -107,7 +112,7 @@
     <div class="bal-heading">
       <h3 id="balDlgTitle">
         <span id="balDlgTitleText">一键上架到链动小铺</span>
-        <span class="bal-badge bal-badge--good">先刷新AT → 验Plus → 串行上架</span>
+        <span id="balModeBadge" class="bal-badge bal-badge--good">先刷新AT → 验Plus → 串行上架</span>
       </h3>
       <p id="balDlgSub">自动先刷新 AT 并核验套餐，仅检测到 Plus 的账号推送小铺；AT 成功但套餐失败时优先用新 AT 直接重查，避免重复登录。</p>
     </div>
@@ -116,6 +121,26 @@
   <div class="bal-body">
     <div id="balConfigNotice" class="bal-notice bal-notice--warn" hidden>
       尚未配置链动小铺连接凭证，请先前往「卡网统计 → 连接配置」填写 Merchant-Token 或登录。
+    </div>
+
+    <div class="bal-grid2">
+      <label class="bal-field">
+        上架确认模式（自动记住上次选择）
+        <select id="balVerifyMode">
+          <option value="refresh_at">刷新 AT 验活确认 Plus（原有模式）</option>
+          <option value="direct_plus">成功并默认 Plus 直接上架（不刷 AT）</option>
+          <option value="email_confirm">查邮箱确认 Plus 后上架（不刷 AT，全语种）</option>
+        </select>
+      </label>
+      <label class="bal-field" id="balPresetQuotaWrap">
+        预选限额类型（变 Plus 时写入账号）
+        <select id="balPresetQuotaType">
+          <option value="">不设置（保持原样）</option>
+          <option value="5h_weekly">5小时+周限</option>
+          <option value="weekly">周限</option>
+          <option value="5w">5周限</option>
+        </select>
+      </label>
     </div>
 
     <div class="bal-grid2">
@@ -149,13 +174,13 @@
         <input type="checkbox" id="balFirstPriority">
         优先售出
       </label>
-      <label class="bal-check" title="默认强制先刷新 AT；勾选后，对已确认 Plus 且 24 小时内查活正常、AT 未过期的账号跳过重刷直接上架">
+      <label class="bal-check" id="balSkipConfirmedPlusWrap" title="勾选后，对已确认 Plus 且近期查活正常的账号跳过重刷/查邮箱直接上架">
         <input type="checkbox" id="balSkipConfirmedPlus">
         跳过已确认 Plus 且近期查活正常的账号
       </label>
     </div>
 
-    <div class="bal-grid4">
+    <div class="bal-grid4" id="balRefreshParamsWrap">
       <label class="bal-field">
         刷新 AT 并发（1–8）
         <input type="number" id="balRefreshWorkers" min="1" max="8" step="1" value="2">
@@ -174,12 +199,27 @@
       </label>
     </div>
 
+    <div class="bal-grid3" id="balEmailParamsWrap" hidden>
+      <label class="bal-field">
+        查邮件首次延时（秒，默认 30）
+        <input type="number" id="balEmailInitialDelay" min="0" max="600" step="5" value="30">
+      </label>
+      <label class="bal-field">
+        未收到重试间隔（秒，默认 60）
+        <input type="number" id="balEmailRetryInterval" min="10" max="600" step="10" value="60">
+      </label>
+      <label class="bal-field">
+        失败重试次数（默认 3，共查 4 次）
+        <input type="number" id="balEmailMaxRetries" min="0" max="10" step="1" value="3">
+      </label>
+    </div>
+
     <div id="balBanner" class="bal-notice" hidden></div>
 
     <div class="bal-kpis">
-      <div class="bal-kpi bal-kpi--good"><div class="bal-kpi-label">将入队验活上架</div><div class="bal-kpi-val" id="balKpiEligible">0</div></div>
-      <div class="bal-kpi bal-kpi--info"><div class="bal-kpi-label">需刷新AT校验</div><div class="bal-kpi-val" id="balKpiRefresh">0</div></div>
-      <div class="bal-kpi"><div class="bal-kpi-label">直接上架(已Plus)</div><div class="bal-kpi-val" id="balKpiFast">0</div></div>
+      <div class="bal-kpi bal-kpi--good"><div class="bal-kpi-label">将入队上架</div><div class="bal-kpi-val" id="balKpiEligible">0</div></div>
+      <div class="bal-kpi bal-kpi--info"><div class="bal-kpi-label" id="balKpiVerifyLabel">需刷新AT校验</div><div class="bal-kpi-val" id="balKpiRefresh">0</div></div>
+      <div class="bal-kpi"><div class="bal-kpi-label">直接上架</div><div class="bal-kpi-val" id="balKpiFast">0</div></div>
       <div class="bal-kpi bal-kpi--warn"><div class="bal-kpi-label">前置跳过</div><div class="bal-kpi-val" id="balKpiSkipped">0</div></div>
     </div>
 
@@ -200,9 +240,73 @@
 
 <script>
 (() => {
+  const BAL_PREFS_KEY = 'wzyp_batch_auto_list_prefs_v1';
+  const BAL_VALID_VMODES = new Set(['refresh_at', 'direct_plus', 'email_confirm']);
+  const BAL_VALID_QUOTAS = new Set(['', '5h_weekly', 'weekly', '5w']);
+  const BAL_VMODE_LABELS = {
+    refresh_at: '刷AT验活',
+    direct_plus: '默认Plus直上',
+    email_confirm: '查邮箱确认Plus',
+  };
+  const BAL_QUOTA_LABELS = {
+    '': '不设限额',
+    '5h_weekly': '5小时+周限',
+    'weekly': '周限',
+    '5w': '5周限',
+  };
+
+  window.getWzypAutoListPrefs = function getWzypAutoListPrefs() {
+    const defaults = {
+      verify_mode: 'refresh_at',
+      preset_quota_type: '',
+      email_initial_delay_sec: 30,
+      email_retry_interval_sec: 60,
+      email_max_retries: 3,
+    };
+    try {
+      if (typeof localStorage === 'undefined') return defaults;
+      const raw = localStorage.getItem(BAL_PREFS_KEY);
+      if (!raw) return defaults;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return defaults;
+      return {
+        verify_mode: BAL_VALID_VMODES.has(parsed.verify_mode) ? parsed.verify_mode : defaults.verify_mode,
+        preset_quota_type: BAL_VALID_QUOTAS.has(parsed.preset_quota_type) ? parsed.preset_quota_type : defaults.preset_quota_type,
+        email_initial_delay_sec: Number.isFinite(Number(parsed.email_initial_delay_sec)) ? Math.max(0, Math.min(600, Math.round(Number(parsed.email_initial_delay_sec)))) : defaults.email_initial_delay_sec,
+        email_retry_interval_sec: Number.isFinite(Number(parsed.email_retry_interval_sec)) ? Math.max(10, Math.min(600, Math.round(Number(parsed.email_retry_interval_sec)))) : defaults.email_retry_interval_sec,
+        email_max_retries: Number.isFinite(Number(parsed.email_max_retries)) ? Math.max(0, Math.min(10, Math.round(Number(parsed.email_max_retries)))) : defaults.email_max_retries,
+      };
+    } catch (_) {
+      return defaults;
+    }
+  };
+
+  window.saveWzypAutoListPrefs = function saveWzypAutoListPrefs(patch = {}) {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      const cur = window.getWzypAutoListPrefs();
+      const next = { ...cur };
+      if (patch.verify_mode && BAL_VALID_VMODES.has(patch.verify_mode)) next.verify_mode = patch.verify_mode;
+      if (patch.preset_quota_type !== undefined && BAL_VALID_QUOTAS.has(String(patch.preset_quota_type))) {
+        next.preset_quota_type = String(patch.preset_quota_type);
+      }
+      if (patch.email_initial_delay_sec != null && Number.isFinite(Number(patch.email_initial_delay_sec))) {
+        next.email_initial_delay_sec = Math.max(0, Math.min(600, Math.round(Number(patch.email_initial_delay_sec))));
+      }
+      if (patch.email_retry_interval_sec != null && Number.isFinite(Number(patch.email_retry_interval_sec))) {
+        next.email_retry_interval_sec = Math.max(10, Math.min(600, Math.round(Number(patch.email_retry_interval_sec))));
+      }
+      if (patch.email_max_retries != null && Number.isFinite(Number(patch.email_max_retries))) {
+        next.email_max_retries = Math.max(0, Math.min(10, Math.round(Number(patch.email_max_retries))));
+      }
+      localStorage.setItem(BAL_PREFS_KEY, JSON.stringify(next));
+    } catch (_) {}
+  };
+
   const balState = {
     sourceType: '',
     sourceRunId: 0,
+    sourceIsPix: false,
     accountIds: null,
     label: '',
     mode: null,
@@ -214,6 +318,48 @@
     submitting: false,
     previewSeq: 0,
   };
+
+  function _getVerifyMode() {
+    const raw = String(document.getElementById('balVerifyMode')?.value || 'refresh_at').trim();
+    return BAL_VALID_VMODES.has(raw) ? raw : 'refresh_at';
+  }
+
+  function _syncVerifyModeUi() {
+    const vm = _getVerifyMode();
+    const badge = document.getElementById('balModeBadge');
+    const sub = document.getElementById('balDlgSub');
+    const quotaWrap = document.getElementById('balPresetQuotaWrap');
+    const refreshWrap = document.getElementById('balRefreshParamsWrap');
+    const emailWrap = document.getElementById('balEmailParamsWrap');
+    const skipWrap = document.getElementById('balSkipConfirmedPlusWrap');
+    const kpiLbl = document.getElementById('balKpiVerifyLabel');
+
+    if (vm === 'direct_plus') {
+      if (badge) badge.textContent = '支付成功 → 默认Plus+预选限额 → 直接上架';
+      if (sub) sub.textContent = '跳过刷新 AT 与查邮箱：提链查到 PIX 支付成功 / 一条龙到账成功后，直接标记 Plus 并写入预选限额类型，立刻推入链动小铺串行上架队列。';
+      if (quotaWrap) quotaWrap.hidden = false;
+      if (refreshWrap) refreshWrap.hidden = true;
+      if (emailWrap) emailWrap.hidden = true;
+      if (skipWrap) skipWrap.hidden = true;
+      if (kpiLbl) kpiLbl.textContent = '需校验';
+    } else if (vm === 'email_confirm') {
+      if (badge) badge.textContent = '支付成功 → 查邮箱确认Plus → 串行上架';
+      if (sub) sub.textContent = '跳过刷新 AT：支付成功后延时查 Cloud Mail 全语种 Plus 确认邮件（通过正文订单号与账号 UUID 精准匹配，兼容 iCloud +后缀），收到后自动标 Plus + 预选限额并上架；超时未收到可手动确认 Plus 或转刷 AT 上架。';
+      if (quotaWrap) quotaWrap.hidden = false;
+      if (refreshWrap) refreshWrap.hidden = true;
+      if (emailWrap) emailWrap.hidden = false;
+      if (skipWrap) skipWrap.hidden = false;
+      if (kpiLbl) kpiLbl.textContent = '需查邮箱确认';
+    } else {
+      if (badge) badge.textContent = '先刷新AT → 验Plus → 串行上架';
+      if (sub) sub.textContent = '自动先刷新 AT 并核验套餐，仅检测到 Plus 的账号推送小铺；AT 成功但套餐失败时优先用新 AT 直接重查，避免重复登录；失败项也可随时手动确认 Plus 上架。';
+      if (quotaWrap) quotaWrap.hidden = true;
+      if (refreshWrap) refreshWrap.hidden = false;
+      if (emailWrap) emailWrap.hidden = true;
+      if (skipWrap) skipWrap.hidden = false;
+      if (kpiLbl) kpiLbl.textContent = '需刷新AT校验';
+    }
+  }
 
   function _esc(s) {
     return typeof esc === 'function'
@@ -281,7 +427,12 @@
     if (balState.activeTab === 'eligible') {
       (p.will_fast_list_sample || []).forEach(it => {
         const otpTag = it.needs_otp ? ' · 将自动生成取码' : '';
-        rows.push(`<div class="bal-list-row"><span class="bal-mono">#${_esc(it.id)} ${_esc(it.email)}</span><span class="bal-badge bal-badge--good">已Plus直接上架${otpTag}</span></div>`);
+        const lbl = it.reason || '已Plus直接上架';
+        rows.push(`<div class="bal-list-row"><span class="bal-mono">#${_esc(it.id)} ${_esc(it.email)}</span><span class="bal-badge bal-badge--good">${_esc(lbl)}${otpTag}</span></div>`);
+      });
+      (p.will_email_confirm_sample || []).forEach(it => {
+        const otpTag = it.needs_otp ? ' · 缺取码(自动生成)' : '';
+        rows.push(`<div class="bal-list-row"><span class="bal-mono">#${_esc(it.id)} ${_esc(it.email)}</span><span class="bal-badge bal-badge--info">查邮箱确认Plus${otpTag}</span></div>`);
       });
       (p.will_refresh_sample || []).forEach(it => {
         const otpTag = it.needs_otp ? ' · 缺取码(自动生成)' : '';
@@ -297,15 +448,18 @@
 
   function _updateSummaryUi() {
     const p = balState.preview;
+    const vm = _getVerifyMode();
     const gid = Number(document.getElementById('balGoodsSelect')?.value || 0);
     const eligible = Number(p?.eligible_count || 0);
-    const willRefresh = Number(p?.will_refresh_count || 0);
+    const willVerify = vm === 'email_confirm'
+      ? Number(p?.will_email_confirm_count || 0)
+      : Number(p?.will_refresh_count || 0);
     const willFast = Number(p?.will_fast_list_count || 0);
     const skipped = Number(p?.skipped_count || 0);
 
     const setVal = (id, v) => { const n = document.getElementById(id); if (n) n.textContent = String(v); };
     setVal('balKpiEligible', eligible);
-    setVal('balKpiRefresh', willRefresh);
+    setVal('balKpiRefresh', willVerify);
     setVal('balKpiFast', willFast);
     setVal('balKpiSkipped', skipped);
     setVal('balTabEligible', `待处理 (${eligible})`);
@@ -328,13 +482,25 @@
     }
 
     const isEmptyScope = Array.isArray(balState.accountIds) && balState.accountIds.length === 0;
-    const canStreamEmpty = balState.mode === 'auto_stream' && !isEmptyScope;
+    const isPixSource = Boolean(p?.source_is_pix ?? balState.sourceIsPix);
+    const extractNonPixBlocked = balState.sourceType === 'extract_link' && !isPixSource && vm !== 'refresh_at';
+    const extractPixListenStream = balState.sourceType === 'extract_link' && isPixSource && vm !== 'refresh_at' && !Array.isArray(balState.accountIds);
+    const canStreamEmpty = (balState.mode === 'auto_stream' || extractPixListenStream) && !isEmptyScope;
     const submitBtn = document.getElementById('balSubmitBtn');
     if (submitBtn) {
-      submitBtn.disabled = balState.submitting || !balState.configured || gid <= 0 || isEmptyScope || (!canStreamEmpty && eligible <= 0);
-      submitBtn.textContent = balState.submitting
-        ? '提交中…'
-        : (eligible > 0 ? `开始验活并上架 (${eligible})` : (canStreamEmpty ? '保存并启用自动上架' : '开始验活并上架'));
+      submitBtn.disabled = balState.submitting || !balState.configured || gid <= 0 || isEmptyScope || extractNonPixBlocked || (!canStreamEmpty && eligible <= 0);
+      if (balState.submitting) {
+        submitBtn.textContent = '提交中…';
+      } else if (extractPixListenStream && eligible <= 0) {
+        submitBtn.textContent = '保存并监听PIX查支付自动上架';
+      } else if (eligible > 0) {
+        const verb = vm === 'direct_plus' ? '默认Plus直接上架' : (vm === 'email_confirm' ? '查邮箱确认并上架' : '开始验活并上架');
+        submitBtn.textContent = `${verb} (${eligible})`;
+      } else if (canStreamEmpty) {
+        submitBtn.textContent = '保存并启用自动上架';
+      } else {
+        submitBtn.textContent = vm === 'direct_plus' ? '默认Plus直接上架' : (vm === 'email_confirm' ? '查邮箱确认并上架' : '开始验活并上架');
+      }
     }
     _renderList();
   }
@@ -380,6 +546,8 @@
         source_type: balState.sourceType,
         source_run_id: balState.sourceRunId,
         goods_id: Number(document.getElementById('balGoodsSelect')?.value || 0) || null,
+        verify_mode: _getVerifyMode(),
+        preset_quota_type: String(document.getElementById('balPresetQuotaType')?.value || ''),
         auto_generate_otp: !!document.getElementById('balAutoGenOtp')?.checked,
         skip_confirmed_plus: !!document.getElementById('balSkipConfirmedPlus')?.checked,
       };
@@ -390,6 +558,7 @@
       if (seq !== balState.previewSeq) return;
       balState.preview = res;
       balState.configured = !!res.wzyp_configured;
+      if (res.source_is_pix !== undefined) balState.sourceIsPix = !!res.source_is_pix;
       const cfgNotice = document.getElementById('balConfigNotice');
       if (cfgNotice) cfgNotice.hidden = balState.configured;
 
@@ -400,6 +569,10 @@
         if (costEl) costEl.value = (j.unit_cost !== null && j.unit_cost !== undefined) ? String(j.unit_cost) : '';
         const setChk = (id, v) => { const n = document.getElementById(id); if (n) n.checked = !!v; };
         const setNum = (id, v) => { const n = document.getElementById(id); if (n && v != null) n.value = String(v); };
+        const setVal = (id, v) => { const n = document.getElementById(id); if (n && v != null) n.value = String(v); };
+        const prevVm = _getVerifyMode();
+        if (j.verify_mode && BAL_VALID_VMODES.has(j.verify_mode)) setVal('balVerifyMode', j.verify_mode);
+        setVal('balPresetQuotaType', j.preset_quota_type || '');
         setChk('balAutoGenOtp', j.auto_generate_otp);
         setChk('balRemoveRepeat', j.remove_repeat);
         setChk('balFirstPriority', j.first_priority);
@@ -408,10 +581,26 @@
         setNum('balMaxRetries', j.max_retries);
         setNum('balRetryBaseDelay', j.retry_base_delay_sec);
         setNum('balFreeRecheckDelay', j.free_recheck_delay_sec);
+        setNum('balEmailInitialDelay', j.email_initial_delay_sec ?? 30);
+        setNum('balEmailRetryInterval', j.email_retry_interval_sec ?? 60);
+        setNum('balEmailMaxRetries', j.email_max_retries ?? 3);
+        _syncVerifyModeUi();
+        if (_getVerifyMode() !== prevVm) {
+          // 已有任务的验证模式与上次默认不同，用已有模式再刷一次预览保证计数准确
+          await _runPreview(false);
+          return;
+        }
       }
 
-      if (res.skipped_count > 0 && res.eligible_count === 0) {
-        _setBanner(`预检完成：所选 ${res.requested_count} 个账号均被前置跳过（已上架/已售/已废/缺凭据），不会浪费刷新 AT。`, 'warn');
+      const vmNow = _getVerifyMode();
+      if (balState.sourceType === 'extract_link' && !balState.sourceIsPix && vmNow !== 'refresh_at') {
+        _setBanner('当前提链批次为非 PIX 方式，模式 1（默认Plus）与模式 2（查邮箱确认）仅支持 PIX 提链，请切回「刷新 AT 验活确认 Plus」。', 'warn');
+      } else if (vmNow === 'email_confirm' && res.cloudmail_configured === false) {
+        _setBanner('尚未配置 Cloud Mail（CLOUDMAIL_API_BASE / CLOUDMAIL_AUTH_TOKEN），查邮箱确认模式将无法读取确认邮件。', 'warn');
+      } else if (balState.sourceType === 'extract_link' && balState.sourceIsPix && vmNow !== 'refresh_at' && res.eligible_count === 0 && !Array.isArray(balState.accountIds)) {
+        _setBanner('当前批次尚未查到已支付的 PIX 链接：点击下方按钮保存后即开启联动，之后每次点「检查支付状态」查到已支付都会自动入队上架。', '');
+      } else if (res.skipped_count > 0 && res.eligible_count === 0) {
+        _setBanner(`预检完成：所选 ${res.requested_count} 个账号均被前置跳过（未支付/已上架/已售/已废/缺凭据）。`, 'warn');
       } else if (res.need_otp_count > 0 && !res.otp_gateway_ready) {
         _setBanner(`有账号缺少取码链接且未配置 OTP 接码网关，这些账号将在前置预检中被跳过。`, 'warn');
       } else {
@@ -447,11 +636,18 @@
     balState.submitting = true;
     _updateSummaryUi();
     try {
+      const vm = _getVerifyMode();
+      const presetQuota = String(document.getElementById('balPresetQuotaType')?.value || '');
+      const emailInitDelay = Number(document.getElementById('balEmailInitialDelay')?.value ?? 30);
+      const emailRetryInterval = Number(document.getElementById('balEmailRetryInterval')?.value ?? 60);
+      const emailMaxRetries = Number(document.getElementById('balEmailMaxRetries')?.value ?? 3);
       const body = {
         source_type: balState.sourceType,
         source_run_id: balState.sourceRunId,
         goods_id: gid,
         unit_cost: unitCost,
+        verify_mode: vm,
+        preset_quota_type: presetQuota,
         auto_generate_otp: !!document.getElementById('balAutoGenOtp')?.checked,
         remove_repeat: !!document.getElementById('balRemoveRepeat')?.checked,
         first_priority: !!document.getElementById('balFirstPriority')?.checked,
@@ -460,15 +656,27 @@
         max_retries: Number(document.getElementById('balMaxRetries')?.value ?? 3),
         retry_base_delay_sec: Number(document.getElementById('balRetryBaseDelay')?.value || 30),
         free_recheck_delay_sec: Number(document.getElementById('balFreeRecheckDelay')?.value ?? 60),
+        email_initial_delay_sec: emailInitDelay,
+        email_retry_interval_sec: emailRetryInterval,
+        email_max_retries: emailMaxRetries,
         retry_failed: true,
       };
       if (balState.mode) body.mode = balState.mode;
       if (Array.isArray(balState.accountIds)) {
         body.account_ids = balState.accountIds;
       }
+      window.saveWzypAutoListPrefs({
+        verify_mode: vm,
+        preset_quota_type: presetQuota,
+        email_initial_delay_sec: emailInitDelay,
+        email_retry_interval_sec: emailRetryInterval,
+        email_max_retries: emailMaxRetries,
+      });
       const res = await _postJson('/api/wzyp/batch-list/start', body);
       const enq = res.enqueue_stats || {};
-      const msg = `已启动验活上架任务（入队 ${enq.enqueued || 0} 个${enq.skipped ? `，前置跳过 ${enq.skipped} 个` : ''}）`;
+      const msg = (balState.sourceType === 'extract_link' && res.job?.mode === 'auto_stream' && !enq.enqueued)
+        ? '已开启 PIX 查支付自动上架联动（查到已支付即自动入队）'
+        : `已启动上架任务（入队 ${enq.enqueued || 0} 个${enq.skipped ? `，前置跳过 ${enq.skipped} 个` : ''}）`;
       _toast(msg);
       document.getElementById('batchAutoListDialog')?.close();
       if (typeof balState.onUpdated === 'function') balState.onUpdated(res.job);
@@ -483,6 +691,7 @@
   window.openBatchAutoListDialog = async function openBatchAutoListDialog(opts = {}) {
     balState.sourceType = String(opts.sourceType || '');
     balState.sourceRunId = Number(opts.sourceRunId || 0);
+    balState.sourceIsPix = Boolean(opts.sourceIsPix);
     balState.accountIds = Array.isArray(opts.accountIds)
       ? opts.accountIds.map(Number).filter(n => Number.isFinite(n) && n > 0)
       : null;
@@ -496,17 +705,28 @@
     if (titleEl) {
       titleEl.textContent = balState.label ? `一键上架到链动小铺 · ${balState.label}` : '一键上架到链动小铺';
     }
+    const prefs = window.getWzypAutoListPrefs();
+    let initVm = prefs.verify_mode || 'refresh_at';
+    if (balState.sourceType === 'extract_link' && opts.sourceIsPix === false && initVm !== 'refresh_at') {
+      initVm = 'refresh_at';
+    }
     const setVal = (id, v) => { const n = document.getElementById(id); if (n) n.value = v; };
     const setChk = (id, v) => { const n = document.getElementById(id); if (n) n.checked = v; };
+    setVal('balVerifyMode', initVm);
+    setVal('balPresetQuotaType', prefs.preset_quota_type || '');
     setVal('balUnitCost', '');
     setVal('balRefreshWorkers', '2');
     setVal('balMaxRetries', '3');
     setVal('balRetryBaseDelay', '30');
     setVal('balFreeRecheckDelay', '60');
+    setVal('balEmailInitialDelay', String(prefs.email_initial_delay_sec ?? 30));
+    setVal('balEmailRetryInterval', String(prefs.email_retry_interval_sec ?? 60));
+    setVal('balEmailMaxRetries', String(prefs.email_max_retries ?? 3));
     setChk('balAutoGenOtp', true);
     setChk('balRemoveRepeat', true);
     setChk('balFirstPriority', false);
     setChk('balSkipConfirmedPlus', false);
+    _syncVerifyModeUi();
     _setBanner('');
 
     const dlg = document.getElementById('batchAutoListDialog');
@@ -520,6 +740,7 @@
     if (!jid) return;
     const map = {
       'retry-failed': `/api/wzyp/batch-list/jobs/${jid}/retry-failed`,
+      'confirm-plus': `/api/wzyp/batch-list/jobs/${jid}/confirm-plus`,
       pause: `/api/wzyp/batch-list/jobs/${jid}/pause`,
       resume: `/api/wzyp/batch-list/jobs/${jid}/resume`,
       stop: `/api/wzyp/batch-list/jobs/${jid}/stop`,
@@ -529,7 +750,8 @@
     try {
       const res = await _postJson(url, payload || {});
       const tips = {
-        'retry-failed': `已重新入队 ${res.retried_count ?? 0} 个失败账号`,
+        'retry-failed': `已重新入队 ${res.retried_count ?? 0} 个账号`,
+        'confirm-plus': `已手动确认 Plus 并入队上架 ${res.confirmed_count ?? 0} 个账号`,
         pause: '已暂停自动上架',
         resume: '已恢复自动上架',
         stop: '已停止自动上架',
@@ -543,7 +765,22 @@
     }
   };
 
-  window.triggerBatchAutoListSingle = async function triggerBatchAutoListSingle(sourceType, sourceRunId, accountId, jobId, refreshFnName = '') {
+  window.batchAutoListConfirmPlus = async function batchAutoListConfirmPlus(jobId, accountIds = null, refreshFnName = '') {
+    const jid = Number(jobId || 0);
+    if (!jid) return;
+    const quotaSel = document.getElementById(`balBarQuota_${jid}`);
+    const payload = { include_not_plus: true };
+    if (quotaSel) {
+      payload.preset_quota_type = String(quotaSel.value || '');
+      window.saveWzypAutoListPrefs({ preset_quota_type: payload.preset_quota_type });
+    }
+    if (Array.isArray(accountIds) && accountIds.length) {
+      payload.account_ids = accountIds.map(Number).filter(n => Number.isFinite(n) && n > 0);
+    }
+    await window.batchAutoListAction(jid, 'confirm-plus', payload, refreshFnName);
+  };
+
+  window.triggerBatchAutoListSingle = async function triggerBatchAutoListSingle(sourceType, sourceRunId, accountId, jobId, refreshFnName = '', overrideVerifyMode = '') {
     const aid = Number(accountId || 0);
     const jid = Number(jobId || 0);
     if (!aid) return;
@@ -551,7 +788,9 @@
       if (refreshFnName && typeof window[refreshFnName] === 'function') window[refreshFnName]();
     };
     if (jid > 0) {
-      await window.batchAutoListAction(jid, 'retry-failed', { account_ids: [aid] }, refreshFnName);
+      const payload = { account_ids: [aid] };
+      if (overrideVerifyMode) payload.override_verify_mode = overrideVerifyMode;
+      await window.batchAutoListAction(jid, 'retry-failed', payload, refreshFnName);
       return;
     }
     await window.openBatchAutoListDialog({
@@ -568,23 +807,46 @@
     if (!job || !job.id) return '';
     const st = String(job.status || '');
     const cls = st === 'paused' ? 'bal-bar bal-bar--paused' : (st === 'stopped' ? 'bal-bar bal-bar--stopped' : 'bal-bar');
-    const modeLbl = job.mode === 'auto_stream' ? '流式自动上架' : '批量验活上架';
-    const stMap = { active: '运行中', paused: '已暂停', completed: '已完成', stopped: '已停止' };
+    const isExtractStream = job.source_type === 'extract_link' && job.mode === 'auto_stream';
+    const modeLbl = isExtractStream ? 'PIX查支付自动上架' : (job.mode === 'auto_stream' ? '流式自动上架' : '批量自动上架');
+    const stMap = { active: '运行中', paused: '已暂停', completed: isExtractStream ? '监听PIX查支付中' : '已完成', stopped: '已停止' };
+    const vmode = String(job.verify_mode || 'refresh_at');
+    const vmodeLbl = BAL_VMODE_LABELS[vmode] || vmode;
+    const pquota = String(job.preset_quota_type || '');
+    const pquotaLbl = job.preset_quota_label || BAL_QUOTA_LABELS[pquota] || '';
     const costText = job.inherit_goods_cost
       ? `成本：继承商品默认${job.goods_default_cost != null ? ` (¥${Number(job.goods_default_cost).toFixed(2)})` : ''}`
       : `本批成本：¥${Number(job.unit_cost).toFixed(2)}`;
     const inflight = Number(job.inflight_count || 0);
     const listed = Number(job.listed_count || 0);
     const waiting = Number(job.waiting_delay_count || 0);
+    const emailChecking = Number(job.queued_email_count || 0) + Number(job.checking_email_count || 0);
     const notPlus = Number(job.not_plus_count || 0);
     const failed = Number(job.failed_count || 0);
+    const emailFailed = Number(job.email_failed_count || 0);
+    const confirmablePlus = Number(job.confirmable_plus_count ?? (failed + notPlus));
     const skipped = Number(job.skipped_count || 0);
     const refreshFn = _esc(opts.refreshFnName || '');
     const srcType = _esc(opts.sourceType || job.source_type || '');
     const srcRunId = Number(opts.sourceRunId || job.source_run_id || 0);
     const jid = Number(job.id);
+    const defaultQuotaSel = pquota || window.getWzypAutoListPrefs().preset_quota_type || '';
 
     const actions = [];
+    if (confirmablePlus > 0) {
+      const qOpts = [
+        ['', '限额: 不设置'],
+        ['5h_weekly', '限额: 5小时+周限'],
+        ['weekly', '限额: 周限'],
+        ['5w', '限额: 5周限'],
+      ].map(([val, lbl]) => `<option value="${val}" ${val === defaultQuotaSel ? 'selected' : ''}>${lbl}</option>`).join('');
+      actions.push(`<select id="balBarQuota_${jid}" class="bal-bar-select" title="手动「确认Plus上架」时写入账号的预选限额类型" onchange="window.saveWzypAutoListPrefs({ preset_quota_type: this.value })">${qOpts}</select>`);
+      if (st === 'paused') {
+        actions.push(`<button type="button" class="bal-btn bal-btn--sm bal-btn--primary" disabled title="当前任务已暂停，请先点击「继续上架」恢复后再操作">确认Plus上架 (${confirmablePlus})</button>`);
+      } else {
+        actions.push(`<button type="button" class="bal-btn bal-btn--sm bal-btn--primary" onclick="batchAutoListConfirmPlus(${jid}, null, '${refreshFn}')" title="跳过刷AT与查邮箱，将全部失败/非Plus项直接标为 Plus 并写入左侧所选限额后上架">确认Plus上架 (${confirmablePlus})</button>`);
+      }
+    }
     if (failed > 0) {
       if (st === 'paused') {
         actions.push(`<button type="button" class="bal-btn bal-btn--sm bal-btn--good" disabled title="当前任务已暂停，请先点击「继续上架」恢复后再重试失败项">一键重试失败 (${failed})</button>`);
@@ -592,23 +854,31 @@
         actions.push(`<button type="button" class="bal-btn bal-btn--sm bal-btn--good" onclick="batchAutoListAction(${jid}, 'retry-failed', {}, '${refreshFn}')">一键重试失败 (${failed})</button>`);
       }
     }
+    if (emailFailed > 0 && st !== 'paused') {
+      actions.push(`<button type="button" class="bal-btn bal-btn--sm" onclick="batchAutoListAction(${jid}, 'retry-failed', { override_verify_mode: 'refresh_at' }, '${refreshFn}')" title="对邮箱确认超时的失败项改走刷新AT验活上架">转刷AT上架 (${emailFailed})</button>`);
+    }
     if (st === 'active') {
       actions.push(`<button type="button" class="bal-btn bal-btn--sm bal-btn--warn" onclick="batchAutoListAction(${jid}, 'pause', {}, '${refreshFn}')">暂停</button>`);
       actions.push(`<button type="button" class="bal-btn bal-btn--sm bal-btn--danger" onclick="batchAutoListAction(${jid}, 'stop', {}, '${refreshFn}')">停止</button>`);
     } else if (st === 'paused') {
       actions.push(`<button type="button" class="bal-btn bal-btn--sm bal-btn--good" onclick="batchAutoListAction(${jid}, 'resume', {}, '${refreshFn}')">继续上架</button>`);
+    } else if (isExtractStream && st === 'completed') {
+      actions.push(`<button type="button" class="bal-btn bal-btn--sm bal-btn--danger" onclick="batchAutoListAction(${jid}, 'stop', {}, '${refreshFn}')">停止监听</button>`);
     }
     const jobMode = _esc(job.mode || '');
-    actions.push(`<button type="button" class="bal-btn bal-btn--sm" onclick="openBatchAutoListDialog({ sourceType: '${srcType}', sourceRunId: ${srcRunId}, mode: '${jobMode}', label: '调整商品/成本', onUpdated: () => { if (typeof window['${refreshFn}'] === 'function') window['${refreshFn}'](); } })">调整配置</button>`);
+    const pixArg = opts.sourceIsPix !== undefined ? `, sourceIsPix: ${opts.sourceIsPix ? 'true' : 'false'}` : '';
+    actions.push(`<button type="button" class="bal-btn bal-btn--sm" onclick="openBatchAutoListDialog({ sourceType: '${srcType}', sourceRunId: ${srcRunId}${pixArg}, mode: '${jobMode}', label: '调整商品/模式/成本', onUpdated: () => { if (typeof window['${refreshFn}'] === 'function') window['${refreshFn}'](); } })">调整配置</button>`);
 
     const pauseAlert = job.pause_reason ? `<div style="width:100%;font-weight:600;color:#9a3412;">⚠️ 暂停原因：${_esc(job.pause_reason)}</div>` : '';
+    const inflightExtra = [waiting ? `延时等 ${waiting}` : '', emailChecking ? `查邮箱 ${emailChecking}` : ''].filter(Boolean).join(' / ');
     return `<div class="${cls}">
       <div class="bal-bar-meta">
         <strong>🛒 小铺${modeLbl}</strong>
         <span class="bal-badge ${st === 'active' ? 'bal-badge--info' : (st === 'paused' ? 'bal-badge--warn' : 'bal-badge--good')}">${_esc(stMap[st] || st)}</span>
+        <span class="bal-badge">${_esc(vmodeLbl)}${pquota && pquotaLbl ? ` · ${_esc(pquotaLbl)}` : ''}</span>
         <span>商品：<strong>${_esc(job.goods_name || ('#' + job.goods_id))}</strong></span>
         <span>${_esc(costText)}</span>
-        <span>已上架 <strong>${listed}</strong> · 处理中 ${inflight}${waiting ? ` (延时等 ${waiting})` : ''} · 非Plus ${notPlus} · 失败 <strong style="color:#be123c">${failed}</strong> · 跳过 ${skipped}</span>
+        <span>已上架 <strong>${listed}</strong> · 处理中 ${inflight}${inflightExtra ? ` (${inflightExtra})` : ''} · 非Plus ${notPlus} · 失败 <strong style="color:#be123c">${failed}</strong> · 跳过 ${skipped}</span>
       </div>
       <div class="bal-bar-actions">${actions.join('')}</div>
       ${pauseAlert}
@@ -624,8 +894,11 @@
     const srcRunId = Number(opts.sourceRunId || 0);
     const refreshFn = _esc(opts.refreshFnName || '');
 
-    const retryBtn = (label) =>
-      `<button type="button" class="bal-btn bal-btn--sm bal-btn--good" onclick="triggerBatchAutoListSingle('${srcType}', ${srcRunId}, ${aid}, ${jid}, '${refreshFn}')" title="先刷新AT验证为Plus后上架链动小铺">${label}</button>`;
+    const retryBtn = (label, overrideVm = '', title = '重新执行上架') =>
+      `<button type="button" class="bal-btn bal-btn--sm bal-btn--good" onclick="triggerBatchAutoListSingle('${srcType}', ${srcRunId}, ${aid}, ${jid}, '${refreshFn}', '${_esc(overrideVm)}')" title="${_esc(title)}">${label}</button>`;
+    const confirmPlusBtn = () => (jid > 0
+      ? `<button type="button" class="bal-btn bal-btn--sm bal-btn--primary" onclick="batchAutoListConfirmPlus(${jid}, [${aid}], '${refreshFn}')" title="跳过刷新AT与查邮箱，直接确认 Plus（并写入预选限额）上架链动小铺">确认Plus上架</button>`
+      : '');
 
     if (saleSt === 'sold') {
       return '<div class="bal-cell"><span class="bal-badge bal-badge--good">已售</span></div>';
@@ -646,10 +919,21 @@
       if (st === 'queued_refresh') {
         return `<div class="bal-cell"><span class="bal-badge bal-badge--info">排队刷AT</span></div>`;
       }
+      if (st === 'queued_email') {
+        return `<div class="bal-cell"><span class="bal-badge bal-badge--info">排队查邮箱</span></div>`;
+      }
+      if (st === 'checking_email') {
+        return `<div class="bal-cell"><span class="bal-badge bal-badge--info">查邮箱中…</span></div>`;
+      }
       if (st === 'waiting_delay') {
-        const reasonLbl = lItem.next_action === 'recheck_free_plan'
-          ? `复查Plus ${waitSec}s`
-          : (attempts > 0 ? `重试等 ${waitSec}s (${attempts})` : `缓冲等 ${waitSec}s`);
+        let reasonLbl;
+        if (lItem.next_action === 'confirm_email') {
+          reasonLbl = attempts > 0 ? `重查邮箱 ${waitSec}s (${attempts})` : `首查邮箱 ${waitSec}s`;
+        } else if (lItem.next_action === 'recheck_free_plan') {
+          reasonLbl = `复查Plus ${waitSec}s`;
+        } else {
+          reasonLbl = attempts > 0 ? `重试等 ${waitSec}s (${attempts})` : `缓冲等 ${waitSec}s`;
+        }
         return `<div class="bal-cell"><span class="bal-badge bal-badge--warn" title="${_esc(err || reasonLbl)}">${_esc(reasonLbl)}</span>${err ? `<div class="bal-cell-sub" title="${_esc(err)}">${_esc(err)}</div>` : ''}</div>`;
       }
       if (st === 'queued_list') {
@@ -659,10 +943,14 @@
         return `<div class="bal-cell"><span class="bal-badge bal-badge--info">推送小铺中…</span></div>`;
       }
       if (st === 'not_plus') {
-        return `<div class="bal-cell"><div class="bal-cell-row"><span class="bal-badge bal-badge--warn" title="${_esc(err || '非Plus未上架')}">非Plus</span>${retryBtn('重验上架')}</div></div>`;
+        return `<div class="bal-cell"><div class="bal-cell-row"><span class="bal-badge bal-badge--warn" title="${_esc(err || '非Plus未上架')}">非Plus</span>${confirmPlusBtn()}${retryBtn('重验上架', 'refresh_at', '重新刷新AT验证为Plus后上架')}</div></div>`;
       }
       if (st === 'failed') {
-        return `<div class="bal-cell"><div class="bal-cell-row"><span class="bal-badge bal-badge--err" title="${_esc(err || '上架失败')}">失败</span>${retryBtn('一键上架')}</div>${err ? `<div class="bal-cell-err" title="${_esc(err)}">${_esc(err)}</div>` : ''}</div>`;
+        const isEmailFail = lItem.next_action === 'confirm_email' || lItem.skip_code === 'email_confirm_timeout';
+        if (isEmailFail) {
+          return `<div class="bal-cell"><div class="bal-cell-row"><span class="bal-badge bal-badge--err" title="${_esc(err || '未查到确认邮件')}">邮件超时</span>${confirmPlusBtn()}${retryBtn('刷AT上架', 'refresh_at', '改走刷新AT验活确认Plus后上架')}${retryBtn('重查邮件', 'email_confirm', '重新查邮箱确认Plus后上架')}</div>${err ? `<div class="bal-cell-err" title="${_esc(err)}">${_esc(err)}</div>` : ''}</div>`;
+        }
+        return `<div class="bal-cell"><div class="bal-cell-row"><span class="bal-badge bal-badge--err" title="${_esc(err || '上架失败')}">失败</span>${confirmPlusBtn()}${retryBtn('一键上架', '', '重试刷新AT验证并上架')}</div>${err ? `<div class="bal-cell-err" title="${_esc(err)}">${_esc(err)}</div>` : ''}</div>`;
       }
       if (st === 'skipped') {
         return `<div class="bal-cell"><span class="bal-badge" title="${_esc(err || '已跳过')}">已跳过</span>${err ? `<div class="bal-cell-sub" title="${_esc(err)}">${_esc(err)}</div>` : ''}</div>`;
@@ -689,6 +977,14 @@
   document.getElementById('balCancelBtn')?.addEventListener('click', _close);
   document.getElementById('balSubmitBtn')?.addEventListener('click', () => { void _submit(); });
   document.getElementById('balRefreshGoodsBtn')?.addEventListener('click', () => { void _loadGoods(true); });
+  document.getElementById('balVerifyMode')?.addEventListener('change', () => {
+    window.saveWzypAutoListPrefs({ verify_mode: _getVerifyMode() });
+    _syncVerifyModeUi();
+    void _runPreview(false);
+  });
+  document.getElementById('balPresetQuotaType')?.addEventListener('change', e => {
+    window.saveWzypAutoListPrefs({ preset_quota_type: String(e.target.value || '') });
+  });
   document.getElementById('balGoodsSelect')?.addEventListener('change', e => {
     _updateCostPlaceholder(e.target.value);
     _updateSummaryUi();

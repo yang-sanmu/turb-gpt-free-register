@@ -1250,6 +1250,422 @@ class BatchAutoListTests(unittest.TestCase):
             self.assertEqual(r_no_cfg.status_code, 400)
             self.assertFalse(r_no_cfg.get_json()["ok"])
 
+    def test_mode1_direct_plus_one_stop_and_preset_quota(self):
+        """模式 1（默认 Plus 直接上架）：一条龙成功即跳过刷 AT、标 Plus + 写入预选限额并直接入队上架，不伪造查活/查套餐字段。"""
+        a1 = self._insert_account("dp1@example.test", plan="free", otp_url="https://otp.example.test/view?e=dp1")
+        a2 = self._insert_account("dp2@example.test", plan="plus", otp_url="https://otp.example.test/view?e=dp2")
+        # a2 已有实测 Plus 限额 weekly -> 默认模式 1 不覆写已有实测限额
+        with db._LOCK, db._account_for_update(a2) as row:
+            row["quota_check_status"] = "success"
+            row["quota_plan_type"] = "plus"
+            row["quota_type"] = "weekly"
+            row["quota_type_label"] = "周限"
+
+        rid = self._seed_one_stop_run([(a1, "dp1@example.test"), (a2, "dp2@example.test")], status="running")
+        job = bal.ensure_one_stop_stream_job(
+            rid,
+            {
+                "goods_id": 1001,
+                "verify_mode": bal.VERIFY_MODE_DIRECT_PLUS,
+                "preset_quota_type": "5h_weekly",
+                "unit_cost": 5.5,
+            },
+            db_module=db,
+            start_workers=False,
+        )
+        jid = int(job["id"])
+        self.assertEqual(job["verify_mode"], bal.VERIFY_MODE_DIRECT_PLUS)
+        self.assertEqual(job["preset_quota_type"], "5h_weekly")
+        self.assertEqual(job["preset_quota_label"], "5小时+周限")
+
+        # 一条龙单账号成功触发钩子 -> 立即跳过刷 AT 直接进入 queued_list
+        with patch("core.batch_auto_list_ext.ensure_workers_started"):
+            self.assertTrue(bal.on_one_stop_item_succeeded(rid, a1, db_module=db))
+            self.assertTrue(bal.on_one_stop_item_succeeded(rid, a2, db_module=db))
+
+        it1 = self._get_item(jid, a1)
+        it2 = self._get_item(jid, a2)
+        self.assertEqual(it1["status"], bal.ITEM_STATUS_QUEUED_LIST)
+        self.assertEqual(it1["verify_mode"], bal.VERIFY_MODE_DIRECT_PLUS)
+        self.assertEqual(it2["status"], bal.ITEM_STATUS_QUEUED_LIST)
+        # 绝不进入刷 AT 队列
+        self.assertIsNone(bal._claim_next_due_refresh_item(db))
+
+        acc1 = db.get_account(a1)
+        self.assertEqual(acc1["current_plan_type"], "plus")
+        self.assertEqual(acc1["plan_type"], "plus")
+        self.assertEqual(acc1["subscription_plan"], "chatgptplusplan")
+        self.assertTrue(acc1["has_active_subscription"])
+        self.assertEqual(acc1["quota_type"], "5h_weekly")
+        self.assertEqual(acc1["quota_type_label"], "5小时+周限")
+        self.assertEqual(acc1["plan_confirm_source"], "auto_list_direct")
+        self.assertFalse(acc1.get("live_check_ok"))
+        self.assertNotEqual(acc1.get("plan_check_status"), "success")
+
+        acc2 = db.get_account(a2)
+        self.assertEqual(acc2["quota_type"], "weekly")  # 保留已有实测限额
+        self.assertEqual(acc2["quota_type_label"], "周限")
+
+        # 串行推送链动小铺直接成功
+        job_row, batch = bal._claim_next_shop_batch(db)
+        out = bal._process_shop_batch(job_row, batch, db_module=db, client=self.fake_cli)
+        self.assertEqual(set(out["listed_ids"]), {a1, a2})
+        self.assertEqual(self._get_item(jid, a1)["status"], bal.ITEM_STATUS_LISTED)
+        self.assertEqual(self._get_item(jid, a2)["status"], bal.ITEM_STATUS_LISTED)
+
+    def test_extract_link_pix_payment_trigger_and_non_pix_reject(self):
+        """提链仅 PIX 支持模式 1/2 且由查支付成功触发（支持批量查与单号查），非 PIX 明确拒绝。"""
+        from core import pix_payment_status_service as pix_svc
+
+        url1 = "https://payments.stripe.com/qr/instructions/CDQQ_AUTO_LIST_1"
+        url2 = "https://payments.stripe.com/qr/instructions/CDQQ_AUTO_LIST_2"
+        a1 = self._insert_account("pix1@example.test", plan="free", otp_url="https://otp.example.test/view?e=p1")
+        a2 = self._insert_account("pix2@example.test", plan="free", otp_url="https://otp.example.test/view?e=p2")
+        for aid, u in ((a1, url1), (a2, url2)):
+            with db._LOCK, db._account_for_update(aid) as row:
+                row["extract_link_status"] = "success"
+                row["extract_link_type"] = "pix"
+                row["extract_link_long_url"] = u
+                row["extract_link_expires_at"] = "1797390000"
+
+        now = db._now()
+        with closing(batch_extract_link_service._conn()) as conn, conn:
+            cur = conn.execute(
+                "INSERT INTO batch_extract_link_runs(status, provider, link_type, created_at, finished_at, payload) VALUES('completed', 'pix', 'pix', ?, ?, ?)",
+                (now, now, json.dumps({"status": "completed", "provider": "pix", "link_type": "pix", "succeeded_count": 2})),
+            )
+            pix_rid = int(cur.lastrowid)
+            conn.execute(
+                "UPDATE batch_extract_link_runs SET payload = ? WHERE id = ?",
+                (json.dumps({"id": pix_rid, "status": "completed", "provider": "pix", "link_type": "pix", "succeeded_count": 2}), pix_rid),
+            )
+            for aid, em, u in ((a1, "pix1@example.test", url1), (a2, "pix2@example.test", url2)):
+                conn.execute(
+                    "INSERT INTO batch_extract_link_items(run_id, account_id, email, status, link_type, long_url, updated_at, completed_at) VALUES(?, ?, ?, 'succeeded', 'pix', ?, ?, ?)",
+                    (pix_rid, aid, em, u, now, now),
+                )
+
+            cur2 = conn.execute(
+                "INSERT INTO batch_extract_link_runs(status, provider, link_type, created_at, finished_at, payload) VALUES('completed', 'lumen_flow', 'ideal', ?, ?, ?)",
+                (now, now, json.dumps({"status": "completed", "provider": "lumen_flow", "link_type": "ideal", "succeeded_count": 1})),
+            )
+            ideal_rid = int(cur2.lastrowid)
+            conn.execute(
+                "INSERT INTO batch_extract_link_items(run_id, account_id, email, status, link_type, long_url, updated_at, completed_at) VALUES(?, ?, ?, 'succeeded', 'ideal', 'https://pay.int31.space/live/1', ?, ?)",
+                (ideal_rid, a1, "pix1@example.test", now, now),
+            )
+
+        # 非 PIX 提链拒绝开启模式 1 / 2
+        with self.assertRaises(ValueError):
+            bal.ensure_extract_link_stream_job(ideal_rid, {"goods_id": 1001, "verify_mode": bal.VERIFY_MODE_DIRECT_PLUS}, db_module=db, start_workers=False)
+        with self.assertRaises(ValueError):
+            bal.start_batch_auto_list(
+                source_type=bal.SOURCE_EXTRACT_LINK,
+                source_run_id=ideal_rid,
+                options={"goods_id": 1001, "verify_mode": bal.VERIFY_MODE_EMAIL_CONFIRM},
+                db_module=db,
+                start_workers=False,
+            )
+
+        # PIX 提链开启模式 1 监听（初始 0 个已查支付成功 -> 不把未支付项提前刷成 skipped，保持 auto_stream 监听）
+        res = bal.start_batch_auto_list(
+            source_type=bal.SOURCE_EXTRACT_LINK,
+            source_run_id=pix_rid,
+            options={"goods_id": 1001, "verify_mode": bal.VERIFY_MODE_DIRECT_PLUS, "preset_quota_type": "weekly"},
+            db_module=db,
+            start_workers=False,
+        )
+        jid = int(res["job"]["id"])
+        self.assertEqual(res["job"]["mode"], bal.JOB_MODE_AUTO_STREAM)
+        self.assertEqual(res["enqueue_stats"]["enqueued"], 0)
+        self.assertEqual(res["enqueue_stats"]["skipped"], 0)
+
+        def _stripe_html(state: str) -> str:
+            b64 = base64.b64encode(json.dumps({
+                "type": "qr_instructions",
+                "payment_method_type": "pix",
+                "intent_state": state,
+                "server_timestamp": int(time.time()),
+                "client_secret": "seti_1Test_secret_abc",
+                "publishable_key": "pk_live_123",
+            }).encode("utf-8")).decode("ascii")
+            return f'<html><head><meta id="payload" data-message="{b64}" /></head></html>'
+
+        class _Resp:
+            def __init__(self, text: str = "", json_data=None):
+                self.status_code = 200
+                self.text = text
+                self._json = json_data
+
+            def json(self):
+                if self._json is None:
+                    raise ValueError("not json")
+                return self._json
+
+        # 第 1 次批量查支付：a1 succeeded，a2 仍未支付 -> 仅 a1 自动触发标 Plus + 周限 + 入队上架
+        def fake_get_batch(url, **kwargs):
+            if url == url1:
+                return _Resp(_stripe_html("succeeded"))
+            if url == url2:
+                return _Resp(_stripe_html("requires_action"))
+            return _Resp(json_data={"status": "requires_action"})
+
+        with patch.object(pix_svc, "_http_get_with_fallback", side_effect=fake_get_batch), \
+             patch("core.batch_auto_list_ext.ensure_workers_started"):
+            chk1 = pix_svc.check_batch_run_payment_status(pix_rid)
+        self.assertEqual(chk1["paid_count"], 1)
+        self.assertEqual(bal.get_job(jid, include_items=False, db_module=db)["status"], bal.JOB_STATUS_ACTIVE)
+        self.assertEqual(self._get_item(jid, a1)["status"], bal.ITEM_STATUS_QUEUED_LIST)
+        self.assertEqual(db.get_account(a1)["current_plan_type"], "plus")
+        self.assertEqual(db.get_account(a1)["quota_type"], "weekly")
+        with closing(db._sqlite_conn()) as conn:
+            self.assertIsNone(conn.execute("SELECT 1 FROM wzyp_batch_list_items WHERE job_id = ? AND account_id = ?", (jid, a2)).fetchone())
+
+        # 推送 a1 上架
+        job_row, batch = bal._claim_next_shop_batch(db)
+        bal._process_shop_batch(job_row, batch, db_module=db, client=self.fake_cli)
+        self.assertEqual(self._get_item(jid, a1)["status"], bal.ITEM_STATUS_LISTED)
+
+        # 第 2 次单账号查支付：a2 变为 succeeded -> 自动唤醒任务并推送 a2 上架
+        with patch.object(pix_svc, "_http_get_with_fallback", return_value=_Resp(_stripe_html("succeeded"))), \
+             patch("core.batch_auto_list_ext.ensure_workers_started"):
+            chk2 = pix_svc.check_account_payment_status(a2)
+        self.assertEqual(chk2["payment_status"], "succeeded")
+        self.assertEqual(self._get_item(jid, a2)["status"], bal.ITEM_STATUS_QUEUED_LIST)
+        self.assertEqual(db.get_account(a2)["current_plan_type"], "plus")
+        self.assertEqual(db.get_account(a2)["quota_type"], "weekly")
+
+    def test_mode2_email_confirm_delay_retries_match_timeout_and_fallbacks(self):
+        """模式 2（查邮箱确认后变 Plus 上架）：首查 30s -> 每 60s 重试 3 次（共 4 次）-> 命中标 Plus 上架 / 超时可手动确认或转刷 AT。"""
+        from datetime import timezone
+        from config import email as email_cfg
+        from core import plan_confirm_email_ext as pce
+
+        pce._reset_state_for_tests()
+        self.addCleanup(pce._reset_state_for_tests)
+
+        now_ts = int(time.time())
+        uuid1 = "11111111-1111-1111-1111-111111111111"
+        uuid2 = "22222222-2222-2222-2222-222222222222"
+        a1 = self._insert_account("ic+01@icloud.com", plan="free", otp_url="https://otp.example.test/view?e=m1")
+        a2 = self._insert_account("ic+02@icloud.com", plan="free", otp_url="https://otp.example.test/view?e=m2")
+        a3 = self._insert_account("deadmail@example.test", plan="free", otp_url="https://otp.example.test/view?e=m3")
+        for aid, uid in ((a1, uuid1), (a2, uuid2)):
+            with db._LOCK, db._account_for_update(aid) as row:
+                row["account_id"] = uid
+
+        rid = self._seed_one_stop_run(
+            [(a1, "ic+01@icloud.com"), (a2, "ic+02@icloud.com"), (a3, "deadmail@example.test")],
+            status="running",
+        )
+
+        with patch.multiple(email_cfg, CLOUDMAIL_API_BASE="https://mail.example.test", CLOUDMAIL_AUTH_TOKEN="tok"), \
+             patch.object(pce, "SYNC_MIN_COOLDOWN_SEC", 0.0):
+            job = bal.ensure_one_stop_stream_job(
+                rid,
+                {
+                    "goods_id": 1001,
+                    "verify_mode": bal.VERIFY_MODE_EMAIL_CONFIRM,
+                    "preset_quota_type": "5w",
+                    "email_initial_delay_sec": 30,
+                    "email_retry_interval_sec": 60,
+                    "email_max_retries": 3,
+                },
+                db_module=db,
+                start_workers=False,
+            )
+            jid = int(job["id"])
+
+            with patch("core.batch_auto_list_ext.ensure_workers_started"):
+                with db._LOCK, closing(one_stop_service._conn()) as conn, conn:
+                    for x in (a1, a2, a3):
+                        conn.execute(
+                            "UPDATE one_stop_items SET status = 'succeeded', stage = 'succeeded' WHERE run_id = ? AND account_id = ?",
+                            (rid, x),
+                        )
+                bal.on_one_stop_item_succeeded(rid, a1, db_module=db)
+                bal.on_one_stop_item_succeeded(rid, a2, db_module=db)
+                bal.on_one_stop_item_succeeded(rid, a3, db_module=db)
+
+            # 刚到账 -> waiting_delay（首查延时 ~30s）
+            it1 = self._get_item(jid, a1)
+            self.assertEqual(it1["status"], bal.ITEM_STATUS_WAITING_DELAY)
+            self.assertEqual(it1["next_action"], bal.ACTION_CONFIRM_EMAIL)
+            self.assertGreater(float(it1["next_attempt_at"]), time.time() + 15)
+
+            # a3 在等待期间被标记为 deactivated -> 查邮箱时自动跳过，不标记 Plus
+            with db._LOCK, db._account_for_update(a3) as row:
+                row["live_check_status"] = "deactivated"
+
+            def _make_due(*acc_ids):
+                with db._LOCK, closing(db._sqlite_conn()) as conn, conn:
+                    for x in acc_ids:
+                        conn.execute(
+                            "UPDATE wzyp_batch_list_items SET next_attempt_at = ? WHERE job_id = ? AND account_id = ?",
+                            (time.time() - 1, jid, x),
+                        )
+
+            mailbox: list[dict] = []
+
+            def fake_cm_fetch(body: dict) -> list[dict]:
+                after_id = int(body.get("afterEmailId") or 0)
+                return [m for m in mailbox if int(m["emailId"]) > after_id]
+
+            # 第 1 次查（首查）：邮箱暂无邮件 -> a1/a2 进 waiting_delay (attempt_count=1, +60s)，a3 被 skipped(deactivated)
+            _make_due(a1, a2, a3)
+            self.assertEqual(bal._process_due_email_confirm_items(db, fetch_emails_fn=fake_cm_fetch), 3)
+            self.assertEqual(self._get_item(jid, a3)["status"], bal.ITEM_STATUS_SKIPPED)
+            self.assertEqual(self._get_item(jid, a3)["skip_code"], "deactivated")
+            self.assertEqual(self._get_item(jid, a1)["attempt_count"], 1)
+            self.assertEqual(self._get_item(jid, a2)["attempt_count"], 1)
+
+            # 第 2 次查：阿拉伯语 Plus 邮件到达（仅匹配 a1 的 UUID，iCloud 剥离 +01），a2 仍无
+            utc_now = datetime.fromtimestamp(int(time.time()), tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            mailbox.append({
+                "emailId": 9001,
+                "sendEmail": "noreply_at_tm_openai_com_x@icloud.com",
+                "toEmail": "icloud-fwd@domain.test",
+                "recipient": json.dumps([{"address": "ic@icloud.com", "name": ""}]),
+                "recipientHeaders": "X-ICLOUD-HME: d=icloud.com p=ic@icloud.com s=noreply@tm.openai.com\nReceived: from mail.mandrillapp.com",
+                "subject": "ChatGPT - خطتك الجديدة",
+                "createTime": utc_now,
+                "text": f"ChatGPT Plus Subscription\nsub_1TArabConfirm01\nhttps://chatgpt.com/account/subscription?account_id={uuid1}",
+                "content": f"<p>ChatGPT Plus Subscription sub_1TArabConfirm01 {uuid1}</p>",
+            })
+            _make_due(a1, a2)
+            self.assertEqual(bal._process_due_email_confirm_items(db, fetch_emails_fn=fake_cm_fetch), 2)
+
+            it1_hit = self._get_item(jid, a1)
+            self.assertEqual(it1_hit["status"], bal.ITEM_STATUS_QUEUED_LIST)
+            self.assertEqual(it1_hit["confirm_email_id"], 9001)
+            self.assertEqual(it1_hit["confirm_sub_id"], "sub_1TArabConfirm01")
+            acc1 = db.get_account(a1)
+            self.assertEqual(acc1["current_plan_type"], "plus")
+            self.assertEqual(acc1["quota_type"], "5w")
+            self.assertEqual(acc1["quota_type_label"], "5周限")
+            self.assertEqual(acc1["plan_confirm_source"], "auto_list_email")
+            self.assertEqual(acc1["plan_confirm_sub_id"], "sub_1TArabConfirm01")
+            # a2 未被串号
+            self.assertEqual(self._get_item(jid, a2)["status"], bal.ITEM_STATUS_WAITING_DELAY)
+            self.assertEqual(self._get_item(jid, a2)["attempt_count"], 2)
+
+            # 第 3 次查（attempt 2 -> 3）和第 4 次查（attempt 3 >= max_retries=3 -> failed email_confirm_timeout）
+            _make_due(a2)
+            bal._process_due_email_confirm_items(db, fetch_emails_fn=fake_cm_fetch)
+            self.assertEqual(self._get_item(jid, a2)["attempt_count"], 3)
+            self.assertEqual(self._get_item(jid, a2)["status"], bal.ITEM_STATUS_WAITING_DELAY)
+
+            _make_due(a2)
+            bal._process_due_email_confirm_items(db, fetch_emails_fn=fake_cm_fetch)
+            it2_fail = self._get_item(jid, a2)
+            self.assertEqual(it2_fail["status"], bal.ITEM_STATUS_FAILED)
+            self.assertEqual(it2_fail["skip_code"], "email_confirm_timeout")
+            self.assertEqual(db.get_account(a2)["current_plan_type"], "free")
+
+            # 兜底 1：超时项可手动「转刷 AT 上架」
+            r_at = bal.retry_failed_items(
+                jid,
+                account_ids=[a2],
+                override_verify_mode=bal.VERIFY_MODE_REFRESH_AT,
+                db_module=db,
+                start_workers=False,
+            )
+            self.assertEqual(r_at["retried_count"], 1)
+            self.assertEqual(self._get_item(jid, a2)["status"], bal.ITEM_STATUS_QUEUED_REFRESH)
+            self.assertEqual(self._get_item(jid, a2)["next_action"], bal.ACTION_REFRESH_AT)
+
+    def test_standard_manual_confirm_plus_on_refresh_at_mode_and_routes(self):
+        """全模式标配：现有刷新 AT 模式下的 failed / not_plus 项支持单行与批量手动「确认Plus上架」，且遵守暂停熔断与废号拦截。"""
+        a1 = self._insert_account("m0_fail@example.test", plan="free", otp_url="https://otp.example.test/view?e=f1")
+        a2 = self._insert_account("m0_notplus@example.test", plan="free", otp_url="https://otp.example.test/view?e=f2")
+        a3 = self._insert_account("m0_dead@example.test", plan="free", otp_url="https://otp.example.test/view?e=f3")
+        rid = self._seed_one_stop_run(
+            [(a1, "m0_fail@example.test"), (a2, "m0_notplus@example.test"), (a3, "m0_dead@example.test")],
+            status="completed",
+            succeeded_ids={a1, a2, a3},
+        )
+        res = bal.start_batch_auto_list(
+            source_type=bal.SOURCE_ONE_STOP,
+            source_run_id=rid,
+            options={"goods_id": 1001, "verify_mode": bal.VERIFY_MODE_REFRESH_AT},
+            db_module=db,
+            start_workers=False,
+        )
+        jid = int(res["job"]["id"])
+
+        # 模拟模式 0 执行后：a1 failed，a2 not_plus，a3 failed 且后续账号变为 deactivated
+        now = db._now()
+        with db._LOCK, closing(db._sqlite_conn()) as conn, conn:
+            conn.execute("UPDATE wzyp_batch_list_items SET status = 'failed', last_error = 'proxy err', updated_at = ? WHERE job_id = ? AND account_id = ?", (now, jid, a1))
+            conn.execute("UPDATE wzyp_batch_list_items SET status = 'not_plus', last_error = 'free', updated_at = ? WHERE job_id = ? AND account_id = ?", (now, jid, a2))
+            conn.execute("UPDATE wzyp_batch_list_items SET status = 'failed', last_error = 'err', updated_at = ? WHERE job_id = ? AND account_id = ?", (now, jid, a3))
+        with db._LOCK, db._account_for_update(a3) as row:
+            row["live_check_status"] = "deactivated"
+
+        app = create_app(auth_code="test-auth")
+        app.config["TESTING"] = True
+        client = app.test_client()
+        headers = {"X-Auth-Code": "test-auth", "Accept-Encoding": "identity"}
+
+        # 1) 预览接口返回新模式字段
+        r_prev = client.post(
+            "/api/wzyp/batch-list/preview",
+            json={"source_type": "one_stop", "source_run_id": rid, "verify_mode": "direct_plus", "preset_quota_type": "5h_weekly"},
+            headers=headers,
+        )
+        self.assertEqual(r_prev.status_code, 200)
+        prev_json = r_prev.get_json()
+        self.assertEqual(prev_json["verify_mode"], "direct_plus")
+        self.assertEqual(prev_json["preset_quota_type"], "5h_weekly")
+        self.assertGreaterEqual(prev_json["will_fast_list_count"], 2)
+
+        # 2) 任务暂停时，confirm-plus 必须遵守熔断返回 400
+        bal.pause_job(jid, reason="测试风控暂停", db_module=db)
+        r_paused = client.post(
+            f"/api/wzyp/batch-list/jobs/{jid}/confirm-plus",
+            json={"account_ids": [a1], "preset_quota_type": "5h_weekly"},
+            headers=headers,
+        )
+        self.assertEqual(r_paused.status_code, 400)
+        bal.resume_job(jid, db_module=db, start_workers=False)
+
+        # 3) 单行手动确认 Plus（a1: failed -> queued_list + Plus + 5h_weekly，零刷 AT）
+        with patch("core.batch_auto_list_ext.ensure_workers_started"):
+            r_one = client.post(
+                f"/api/wzyp/batch-list/jobs/{jid}/confirm-plus",
+                json={"account_ids": [a1], "preset_quota_type": "5h_weekly"},
+                headers=headers,
+            )
+        self.assertEqual(r_one.status_code, 202)
+        self.assertEqual(r_one.get_json()["confirmed_count"], 1)
+        self.assertEqual(self._get_item(jid, a1)["status"], bal.ITEM_STATUS_QUEUED_LIST)
+        acc1 = db.get_account(a1)
+        self.assertEqual(acc1["current_plan_type"], "plus")
+        self.assertEqual(acc1["quota_type"], "5h_weekly")
+        self.assertEqual(acc1["plan_confirm_source"], "auto_list_manual_plus")
+
+        # 4) 批量手动确认剩余失败/非 Plus（a2: not_plus 正常确认上架；a3: deactivated 被拦截跳过且绝不标 Plus）
+        with patch("core.batch_auto_list_ext.ensure_workers_started"):
+            r_all = client.post(
+                f"/api/wzyp/batch-list/jobs/{jid}/confirm-plus",
+                json={"include_not_plus": True, "preset_quota_type": ""},
+                headers=headers,
+            )
+        self.assertEqual(r_all.status_code, 202)
+        self.assertEqual(r_all.get_json()["confirmed_count"], 1)
+        self.assertEqual(self._get_item(jid, a2)["status"], bal.ITEM_STATUS_QUEUED_LIST)
+        self.assertEqual(db.get_account(a2)["current_plan_type"], "plus")
+        self.assertEqual(self._get_item(jid, a3)["status"], bal.ITEM_STATUS_SKIPPED)
+        self.assertEqual(self._get_item(jid, a3)["skip_code"], "deactivated")
+        self.assertEqual(db.get_account(a3)["current_plan_type"], "free")
+
+        # 推送到假链动小铺，a1/a2 成功上架
+        job_row, batch = bal._claim_next_shop_batch(db)
+        out = bal._process_shop_batch(job_row, batch, db_module=db, client=self.fake_cli)
+        self.assertEqual(set(out["listed_ids"]), {a1, a2})
+        self.assertEqual(self._get_item(jid, a1)["status"], bal.ITEM_STATUS_LISTED)
+        self.assertEqual(self._get_item(jid, a2)["status"], bal.ITEM_STATUS_LISTED)
+
 
 if __name__ == "__main__":
     unittest.main()

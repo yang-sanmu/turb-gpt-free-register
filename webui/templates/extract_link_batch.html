@@ -245,6 +245,70 @@
         <input id="ebGenericWorkers" class="eb-input" type="number" min="1" max="16" step="1" value="3">
       </div>
 
+      <!-- PIX 提链查支付成功后自动上架链动小铺预设（仅 PIX 显示） -->
+      <div id="ebAutoListBox" class="eb-lumen-box" style="margin-top:12px" hidden>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700;cursor:pointer">
+            <input id="ebAutoListEnabled" type="checkbox" style="width:auto" onchange="onBatchExtractAutoListToggle()">
+            <span>🛒 查到 PIX 支付成功后自动上架到链动小铺</span>
+          </label>
+          <button class="eb-btn eb-btn--sm" type="button" id="ebBtnRefreshAutoListGoods" onclick="loadBatchExtractAutoListGoods(true)" hidden>刷新商品</button>
+        </div>
+        <div id="ebAutoListFields" style="margin-top:10px" hidden>
+          <div id="ebAutoListWarn" class="eb-notice eb-notice--warn" style="margin-bottom:10px" hidden></div>
+          <div class="eb-grid" style="margin-bottom:10px">
+            <div>
+              <label class="eb-field" style="margin-top:0" for="ebAutoListVerifyMode">上架确认模式（自动记住上次选择）</label>
+              <select id="ebAutoListVerifyMode" class="eb-select" onchange="onBatchExtractAutoListModeChange()">
+                <option value="refresh_at">刷新 AT 验活确认 Plus（原有模式）</option>
+                <option value="direct_plus">成功并默认 Plus 直接上架（不刷 AT）</option>
+                <option value="email_confirm">查邮箱确认 Plus 后上架（不刷 AT，全语种）</option>
+              </select>
+            </div>
+            <div id="ebAutoListPresetQuotaWrap" hidden>
+              <label class="eb-field" style="margin-top:0" for="ebAutoListPresetQuota">预选限额类型（变 Plus 时写入账号）</label>
+              <select id="ebAutoListPresetQuota" class="eb-select" onchange="onBatchExtractAutoListModeChange()">
+                <option value="">不设置（保持原样）</option>
+                <option value="5h_weekly">5小时+周限</option>
+                <option value="weekly">周限</option>
+                <option value="5w">5周限</option>
+              </select>
+            </div>
+          </div>
+          <div class="eb-grid">
+            <div>
+              <label class="eb-field" style="margin-top:0" for="ebAutoListGoodsSelect">目标上架商品</label>
+              <select id="ebAutoListGoodsSelect" class="eb-select" onchange="onBatchExtractAutoListGoodsChange()">
+                <option value="">加载商品列表中…</option>
+              </select>
+            </div>
+            <div>
+              <label class="eb-field" style="margin-top:0" for="ebAutoListUnitCost">本批单号成本（留空动态继承商品默认成本）</label>
+              <input id="ebAutoListUnitCost" class="eb-input" type="number" min="0" max="1000000" step="0.01" placeholder="留空继承商品默认成本">
+            </div>
+          </div>
+          <div id="ebAutoListEmailParams" class="eb-grid eb-grid--3" style="margin-top:10px" hidden>
+            <div>
+              <label class="eb-field" style="margin-top:0" for="ebAutoListEmailInitialDelay">查邮件首次延时（秒）</label>
+              <input id="ebAutoListEmailInitialDelay" class="eb-input" type="number" min="0" max="600" step="5" value="30">
+            </div>
+            <div>
+              <label class="eb-field" style="margin-top:0" for="ebAutoListEmailRetryInterval">未收到重试间隔（秒）</label>
+              <input id="ebAutoListEmailRetryInterval" class="eb-input" type="number" min="10" max="600" step="10" value="60">
+            </div>
+            <div>
+              <label class="eb-field" style="margin-top:0" for="ebAutoListEmailMaxRetries">失败重试次数（共+1次）</label>
+              <input id="ebAutoListEmailMaxRetries" class="eb-input" type="number" min="0" max="10" step="1" value="3">
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:10px;font-size:12px">
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input id="ebAutoListAutoGenOtp" type="checkbox" checked style="width:auto">自动生成缺失取码链接</label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input id="ebAutoListRemoveRepeat" type="checkbox" checked style="width:auto">去重卡密</label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input id="ebAutoListFirstPriority" type="checkbox" style="width:auto">优先售出</label>
+          </div>
+        </div>
+      </div>
+
       <div class="eb-notice" style="margin-top:14px;margin-bottom:0;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
         <div id="ebPreviewText" role="status">正在统计预计执行账号…</div>
         <button class="eb-btn eb-btn--sm" type="button" onclick="previewBatchExtract()">重新统计</button>
@@ -558,6 +622,115 @@
     }
   }
 
+  let ebAutoListGoods = [];
+  let ebAutoListConfigured = false;
+
+  function ebIsCurrentStartPix() {
+    if (!ebProviderSummary) return false;
+    if (ebProviderSummary.provider === 'pix') return true;
+    if (ebProviderSummary.provider === 'lumen_flow') {
+      return String(document.getElementById('ebLumenPaymentMethod')?.value || '').trim().toUpperCase() === 'PIX';
+    }
+    return String(ebProviderSummary.link_type || '').trim().toLowerCase() === 'pix';
+  }
+
+  function ebSyncAutoListBoxVisibility() {
+    const box = document.getElementById('ebAutoListBox');
+    if (!box) return;
+    const isPix = ebIsCurrentStartPix();
+    box.hidden = !isPix;
+    if (!isPix) {
+      const en = document.getElementById('ebAutoListEnabled');
+      if (en) en.checked = false;
+      onBatchExtractAutoListToggle();
+    }
+  }
+
+  window.onBatchExtractAutoListModeChange = function () {
+    const vm = String(document.getElementById('ebAutoListVerifyMode')?.value || 'refresh_at');
+    const qWrap = document.getElementById('ebAutoListPresetQuotaWrap');
+    const eWrap = document.getElementById('ebAutoListEmailParams');
+    if (qWrap) qWrap.hidden = vm === 'refresh_at';
+    if (eWrap) eWrap.hidden = vm !== 'email_confirm';
+    if (typeof window.saveWzypAutoListPrefs === 'function') {
+      window.saveWzypAutoListPrefs({
+        verify_mode: vm,
+        preset_quota_type: String(document.getElementById('ebAutoListPresetQuota')?.value || ''),
+      });
+    }
+  };
+
+  window.onBatchExtractAutoListGoodsChange = function () {
+    const gid = Number(document.getElementById('ebAutoListGoodsSelect')?.value || 0);
+    const inp = document.getElementById('ebAutoListUnitCost');
+    if (!inp) return;
+    const g = ebAutoListGoods.find(x => Number(x.goods_id) === gid);
+    if (g && g.default_cost !== null && g.default_cost !== undefined) {
+      inp.placeholder = `留空继承商品默认成本（¥${Number(g.default_cost).toFixed(2)}）`;
+    } else if (g) {
+      inp.placeholder = '留空继承商品默认成本（该商品暂未设默认成本）';
+    } else {
+      inp.placeholder = '留空继承商品默认成本';
+    }
+  };
+
+  window.loadBatchExtractAutoListGoods = async function (forceRefresh = false) {
+    const btn = document.getElementById('ebBtnRefreshAutoListGoods');
+    const warnEl = document.getElementById('ebAutoListWarn');
+    const sel = document.getElementById('ebAutoListGoodsSelect');
+    if (btn) btn.disabled = true;
+    try {
+      const [st, gRes] = await Promise.all([
+        api('/api/wzyp/status'),
+        api(forceRefresh ? '/api/wzyp/goods?refresh=1' : '/api/wzyp/goods'),
+      ]);
+      ebAutoListConfigured = Boolean(st?.configured);
+      ebAutoListGoods = Array.isArray(gRes?.goods) ? gRes.goods : [];
+      if (warnEl) {
+        if (!ebAutoListConfigured) {
+          warnEl.hidden = false;
+          warnEl.textContent = '尚未配置链动小铺连接凭证，请先在「卡网统计 → 连接配置」完成配置后再开启自动上架。';
+        } else {
+          warnEl.hidden = true;
+          warnEl.textContent = '';
+        }
+      }
+      if (sel) {
+        const curSel = Number(sel.value || 0) || (ebAutoListGoods.length === 1 ? Number(ebAutoListGoods[0].goods_id) : 0);
+        if (!ebAutoListGoods.length) {
+          sel.innerHTML = '<option value="">暂无商品（请点击右侧刷新商品）</option>';
+        } else {
+          sel.innerHTML = '<option value="">请选择目标上架商品…</option>' + ebAutoListGoods.map(g => {
+            const stText = Number(g.remote_status) === 1 ? '上架中' : '已下架';
+            const costTip = g.default_cost !== null && g.default_cost !== undefined ? ` · 默认成本¥${Number(g.default_cost).toFixed(2)}` : '';
+            const lbl = `${g.name} (#${g.goods_id} · ¥${Number(g.price || 0).toFixed(2)} · 库存${g.stock_count || 0} · ${stText}${costTip})`;
+            return `<option value="${ebEsc(g.goods_id)}" ${Number(g.goods_id) === curSel ? 'selected' : ''}>${ebEsc(lbl)}</option>`;
+          }).join('');
+        }
+      }
+      onBatchExtractAutoListGoodsChange();
+      if (forceRefresh) ebFlashNotice(`已刷新 ${ebAutoListGoods.length} 个链动小铺商品`);
+    } catch (err) {
+      if (warnEl) {
+        warnEl.hidden = false;
+        warnEl.textContent = '加载小铺商品失败：' + (err.message || err);
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  window.onBatchExtractAutoListToggle = function () {
+    const enabled = Boolean(document.getElementById('ebAutoListEnabled')?.checked);
+    const fields = document.getElementById('ebAutoListFields');
+    const refBtn = document.getElementById('ebBtnRefreshAutoListGoods');
+    if (fields) fields.hidden = !enabled;
+    if (refBtn) refBtn.hidden = !enabled;
+    if (enabled && !ebAutoListGoods.length) {
+      void loadBatchExtractAutoListGoods(false);
+    }
+  };
+
   function ebGetEligibility() {
     const checked = document.querySelector('input[name="ebEligibility"]:checked');
     return checked ? checked.value : 'all';
@@ -597,6 +770,23 @@
       payload.lumen_options = lumen;
     } else if (ebProviderSummary?.provider !== 'pix') {
       payload.workers = Number(document.getElementById('ebGenericWorkers').value || 3);
+    }
+    if (ebIsCurrentStartPix() && Boolean(document.getElementById('ebAutoListEnabled')?.checked)) {
+      const gid = Number(document.getElementById('ebAutoListGoodsSelect')?.value || 0);
+      const costRaw = String(document.getElementById('ebAutoListUnitCost')?.value ?? '').trim();
+      payload.auto_list = {
+        enabled: true,
+        goods_id: gid || null,
+        unit_cost: costRaw !== '' ? Number(costRaw) : null,
+        verify_mode: String(document.getElementById('ebAutoListVerifyMode')?.value || 'refresh_at'),
+        preset_quota_type: String(document.getElementById('ebAutoListPresetQuota')?.value || ''),
+        auto_generate_otp: Boolean(document.getElementById('ebAutoListAutoGenOtp')?.checked),
+        remove_repeat: Boolean(document.getElementById('ebAutoListRemoveRepeat')?.checked),
+        first_priority: Boolean(document.getElementById('ebAutoListFirstPriority')?.checked),
+        email_initial_delay_sec: Number(document.getElementById('ebAutoListEmailInitialDelay')?.value ?? 30),
+        email_retry_interval_sec: Number(document.getElementById('ebAutoListEmailRetryInterval')?.value ?? 60),
+        email_max_retries: Number(document.getElementById('ebAutoListEmailMaxRetries')?.value ?? 3),
+      };
     }
     return payload;
   }
@@ -728,6 +918,7 @@
         }
       }
       ebRenderServiceStatusBox();
+      ebSyncAutoListBoxVisibility();
     } catch (err) {
       document.getElementById('ebProviderBadge').textContent = '配置读取失败';
       const box = document.getElementById('ebServiceStatusBox');
@@ -741,6 +932,7 @@
 
   window.onBatchExtractLumenChange = function () {
     ebRenderServiceStatusBox();
+    ebSyncAutoListBoxVisibility();
     void previewBatchExtract();
   };
 
@@ -864,6 +1056,25 @@
     const eligVal = retry?.eligibility || 'all';
     document.querySelectorAll('input[name="ebEligibility"]').forEach(el => { el.checked = (el.value === eligVal); });
     document.getElementById('ebSkipSucceeded').checked = true;
+    const ebAlEn = document.getElementById('ebAutoListEnabled');
+    const ebAlCost = document.getElementById('ebAutoListUnitCost');
+    if (ebAlEn) ebAlEn.checked = false;
+    if (ebAlCost) ebAlCost.value = '';
+    const savedPrefs = typeof window.getWzypAutoListPrefs === 'function' ? window.getWzypAutoListPrefs() : null;
+    if (savedPrefs) {
+      const vmEl = document.getElementById('ebAutoListVerifyMode');
+      const qtEl = document.getElementById('ebAutoListPresetQuota');
+      const eiEl = document.getElementById('ebAutoListEmailInitialDelay');
+      const erEl = document.getElementById('ebAutoListEmailRetryInterval');
+      const emEl = document.getElementById('ebAutoListEmailMaxRetries');
+      if (vmEl) vmEl.value = savedPrefs.verify_mode || 'refresh_at';
+      if (qtEl) qtEl.value = savedPrefs.preset_quota_type || '';
+      if (eiEl) eiEl.value = String(savedPrefs.email_initial_delay_sec ?? 30);
+      if (erEl) erEl.value = String(savedPrefs.email_retry_interval_sec ?? 60);
+      if (emEl) emEl.value = String(savedPrefs.email_max_retries ?? 3);
+    }
+    onBatchExtractAutoListModeChange();
+    onBatchExtractAutoListToggle();
 
     document.getElementById('extractBatchStartDialog').showModal();
     await window.loadBatchExtractProviderStatus(true, true, openVer);
@@ -908,6 +1119,23 @@
     document.getElementById('ebBtnConfirmStart').disabled = true;
     try {
       const payload = ebBuildRequestPayload();
+      if (payload.auto_list?.enabled) {
+        if (!ebAutoListConfigured) {
+          throw new Error('尚未配置链动小铺连接凭证，请先在「卡网统计 → 连接配置」完成配置');
+        }
+        if (!payload.auto_list.goods_id) {
+          throw new Error('已勾选自动上架小铺，请先选择目标上架商品');
+        }
+        if (typeof window.saveWzypAutoListPrefs === 'function') {
+          window.saveWzypAutoListPrefs({
+            verify_mode: payload.auto_list.verify_mode,
+            preset_quota_type: payload.auto_list.preset_quota_type,
+            email_initial_delay_sec: payload.auto_list.email_initial_delay_sec,
+            email_retry_interval_sec: payload.auto_list.email_retry_interval_sec,
+            email_max_retries: payload.auto_list.email_max_retries,
+          });
+        }
+      }
       const resp = await api('/api/accounts/extract-link-batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1179,6 +1407,9 @@
         }
       }
       ebFlashNotice(ebFormatPaymentSummaryToast(summary));
+      if (summary.paid_count > 0 && ebCurrentDetail?.wzyp_list_job?.mode === 'auto_stream') {
+        void ebPollStatusQuietly();
+      }
       if (typeof loadAccounts === 'function') loadAccounts();
     } catch (err) {
       if (myBulkToken === ebPaymentBulkToken && reqVersion === ebDetailVersion && targetRunId === Number(ebCurrentRunId)) {
@@ -1398,9 +1629,11 @@
       return;
     }
     const label = q ? `一键提链 #${ebCurrentRunId}（当前筛选 ${ids.length} 个）` : `一键提链 #${ebCurrentRunId}`;
+    const isPixRun = String(ebCurrentDetail?.run?.link_type || '').trim().toLowerCase() === 'pix';
     void window.openBatchAutoListDialog({
       sourceType: 'extract_link',
       sourceRunId: Number(ebCurrentRunId),
+      sourceIsPix: isPixRun,
       accountIds: q ? ids : null,
       label,
       onUpdated: () => { void refreshBatchExtractView(); },
@@ -1415,10 +1648,12 @@
     const wzypJob = ebCurrentDetail?.wzyp_list_job || null;
     const wzypBarEl = document.getElementById('ebWzypListBar');
     if (wzypBarEl) {
+      const isPixRun = String(ebCurrentDetail?.run?.link_type || '').trim().toLowerCase() === 'pix';
       const barHtml = (wzypJob && typeof window.renderBatchAutoListBarHtml === 'function')
         ? window.renderBatchAutoListBarHtml(wzypJob, {
             sourceType: 'extract_link',
             sourceRunId: Number(ebCurrentRunId || 0),
+            sourceIsPix: isPixRun,
             refreshFnName: 'refreshBatchExtractView',
           })
         : '';
@@ -1467,9 +1702,9 @@
       return;
     }
 
-    const sig = `${ebCurrentRunId}:${total}:${q}:${wzypJob?.id || 0}:${wzypJob?.status || ''}:` + filtered.map(it => {
+    const sig = `${ebCurrentRunId}:${total}:${q}:${wzypJob?.id || 0}:${wzypJob?.status || ''}:${wzypJob?.verify_mode || ''}:${wzypJob?.preset_quota_type || ''}:` + filtered.map(it => {
       const li = it.wzyp_list_item || null;
-      return `${it.id}:${it.completed_at || ''}:${it.live_check_status || ''}:${it.quota_check_status || ''}:${it.quota_type || ''}:${it.quota_type_label || ''}:${it.quota_plan_type || ''}:${it.account_plan_type || ''}:${it.quota_check_error || ''}:${it.quota_checked_at || ''}:${it.payment_status || ''}:${it.payment_status_checked_at || ''}:${it.payment_status_detail || ''}:${ebPaymentCheckingIds.has(Number(it.id)) ? 1 : 0}:${it.sale_status || ''}:${li?.status || ''}:${li?.next_action || ''}:${li?.wait_seconds || 0}:${li?.attempt_count || 0}:${li?.last_error || ''}`;
+      return `${it.id}:${it.completed_at || ''}:${it.live_check_status || ''}:${it.quota_check_status || ''}:${it.quota_type || ''}:${it.quota_type_label || ''}:${it.quota_plan_type || ''}:${it.account_plan_type || ''}:${it.quota_check_error || ''}:${it.quota_checked_at || ''}:${it.payment_status || ''}:${it.payment_status_checked_at || ''}:${it.payment_status_detail || ''}:${ebPaymentCheckingIds.has(Number(it.id)) ? 1 : 0}:${it.sale_status || ''}:${li?.status || ''}:${li?.next_action || ''}:${li?.verify_mode || ''}:${li?.wait_seconds || 0}:${li?.attempt_count || 0}:${li?.last_error || ''}`;
     }).join(',');
     if (ebLastMarkup.get('succeeded_sig') === sig) return;
     ebLastMarkup.delete('succeeded');
@@ -2202,6 +2437,9 @@
           const first = (r?.items || [])[0];
           if (first && first.ok) {
             ebFlashNotice(`账号 #${first.account_id} 支付状态：${first.payment_status_label || first.payment_status}`);
+            if (first.payment_status === 'succeeded' && ebCurrentDetail?.wzyp_list_job?.mode === 'auto_stream') {
+              void ebPollStatusQuietly();
+            }
           } else if (first) {
             ebFlashNotice(`检查支付状态失败：${first.error || first.payment_status_detail || '未知错误'}`);
           }
@@ -2331,6 +2569,8 @@
     const hasActiveWzypList = dlgOpen && wzypJob && (
       wzypJob.status === 'active'
       || Number(wzypJob.refreshing_at_count || 0) > 0
+      || Number(wzypJob.checking_email_count || 0) > 0
+      || Number(wzypJob.queued_email_count || 0) > 0
       || Number(wzypJob.listing_count || 0) > 0
     );
     if (viewingRunning || ebActiveRun || hasActiveWzypList) {

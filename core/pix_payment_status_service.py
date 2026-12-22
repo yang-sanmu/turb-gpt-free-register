@@ -409,25 +409,34 @@ def _sync_batch_items_by_url(
     checked_at: str,
     detail: str,
     expires_at: str = "",
-) -> None:
-    """单账号查支付成功后，顺带同步历史批量提链明细中对应同链接的支付状态。"""
+) -> list[int]:
+    """单账号查支付成功后，顺带同步历史批量提链明细中对应同链接的支付状态，返回受影响的 run_id 列表。"""
     if account_id <= 0 or not long_url:
-        return
+        return []
     try:
         with closing(batch_extract_link_service._conn()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
-            conn.execute(
-                """UPDATE batch_extract_link_items
-                   SET payment_status=?,
-                       payment_status_checked_at=?,
-                       payment_status_detail=?,
-                       expires_at=CASE WHEN COALESCE(expires_at, '') = '' AND ? != '' THEN ? ELSE expires_at END,
-                       updated_at=?
+            affected_rows = conn.execute(
+                """SELECT DISTINCT run_id FROM batch_extract_link_items
                    WHERE account_id=? AND status='succeeded' AND long_url=?""",
-                (payment_status, checked_at, detail[:240], expires_at, expires_at, checked_at, account_id, long_url),
-            )
+                (account_id, long_url),
+            ).fetchall()
+            affected_run_ids = [int(r["run_id"]) for r in affected_rows if int(r["run_id"] or 0) > 0]
+            if affected_run_ids:
+                conn.execute(
+                    """UPDATE batch_extract_link_items
+                       SET payment_status=?,
+                           payment_status_checked_at=?,
+                           payment_status_detail=?,
+                           expires_at=CASE WHEN COALESCE(expires_at, '') = '' AND ? != '' THEN ? ELSE expires_at END,
+                           updated_at=?
+                       WHERE account_id=? AND status='succeeded' AND long_url=?""",
+                    (payment_status, checked_at, detail[:240], expires_at, expires_at, checked_at, account_id, long_url),
+                )
+            return affected_run_ids
     except Exception:
         logger.exception("[PIX查支付] 同步批量明细支付状态异常 account_id=%s", account_id)
+        return []
 
 
 def _normalize_id_list(values: list[Any] | None, *, field_name: str) -> list[int] | None:
@@ -597,6 +606,18 @@ def check_batch_run_payment_status(
             ok=bool(res["ok"]),
         )
 
+    paid_account_ids = [
+        int(item["account_id"])
+        for item, res in checked_pairs
+        if bool(res["ok"]) and str(res.get("payment_status") or "").strip().lower() == "succeeded"
+    ]
+    if paid_account_ids:
+        try:
+            from core import batch_auto_list_ext
+            batch_auto_list_ext.on_extract_link_payment_succeeded(int(run_id), paid_account_ids)
+        except Exception:
+            logger.exception("[PIX查支付] 触发自动上架联动钩子异常 run_id=%s", run_id)
+
     return {
         "run_id": int(run_id),
         "checked_count": len(response_items),
@@ -646,7 +667,7 @@ def check_account_payment_status(account_id: int) -> dict[str, Any]:
         ok=bool(res["ok"]),
     )
     if res["ok"]:
-        _sync_batch_items_by_url(
+        affected_runs = _sync_batch_items_by_url(
             int(account_id),
             long_url,
             payment_status=res["payment_status"],
@@ -654,6 +675,13 @@ def check_account_payment_status(account_id: int) -> dict[str, Any]:
             detail=res["detail"],
             expires_at=res["expires_at"],
         )
+        if str(res.get("payment_status") or "").strip().lower() == "succeeded" and affected_runs:
+            try:
+                from core import batch_auto_list_ext
+                for rid in affected_runs:
+                    batch_auto_list_ext.on_extract_link_payment_succeeded(rid, [int(account_id)])
+            except Exception:
+                logger.exception("[PIX查支付] 单账号触发自动上架联动钩子异常 account_id=%s", account_id)
 
     return {
         "account_id": int(account_id),

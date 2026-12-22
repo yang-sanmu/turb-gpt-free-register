@@ -226,6 +226,25 @@
         </div>
         <div id="osAutoListFields" style="margin-top:10px" hidden>
           <div id="osAutoListWarn" class="os-notice os-notice--warn" style="margin-bottom:10px" hidden></div>
+          <div class="os-grid" style="margin-bottom:10px">
+            <div>
+              <label class="os-field" style="margin-top:0" for="osAutoListVerifyMode">上架确认模式（自动记住上次选择）</label>
+              <select id="osAutoListVerifyMode" class="os-select" onchange="onOneStopAutoListModeChange()">
+                <option value="refresh_at">刷新 AT 验活确认 Plus（原有模式）</option>
+                <option value="direct_plus">成功并默认 Plus 直接上架（不刷 AT）</option>
+                <option value="email_confirm">查邮箱确认 Plus 后上架（不刷 AT，全语种）</option>
+              </select>
+            </div>
+            <div id="osAutoListPresetQuotaWrap" hidden>
+              <label class="os-field" style="margin-top:0" for="osAutoListPresetQuota">预选限额类型（变 Plus 时写入账号）</label>
+              <select id="osAutoListPresetQuota" class="os-select" onchange="onOneStopAutoListModeChange()">
+                <option value="">不设置（保持原样）</option>
+                <option value="5h_weekly">5小时+周限</option>
+                <option value="weekly">周限</option>
+                <option value="5w">5周限</option>
+              </select>
+            </div>
+          </div>
           <div class="os-grid">
             <div>
               <label class="os-field" style="margin-top:0" for="osAutoListGoodsSelect">目标上架商品</label>
@@ -238,13 +257,27 @@
               <input id="osAutoListUnitCost" class="os-input" type="number" min="0" max="1000000" step="0.01" placeholder="留空继承商品默认成本">
             </div>
           </div>
+          <div id="osAutoListEmailParams" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:10px" hidden>
+            <div>
+              <label class="os-field" style="margin-top:0" for="osAutoListEmailInitialDelay">查邮件首次延时（秒）</label>
+              <input id="osAutoListEmailInitialDelay" class="os-input" type="number" min="0" max="600" step="5" value="30">
+            </div>
+            <div>
+              <label class="os-field" style="margin-top:0" for="osAutoListEmailRetryInterval">未收到重试间隔（秒）</label>
+              <input id="osAutoListEmailRetryInterval" class="os-input" type="number" min="10" max="600" step="10" value="60">
+            </div>
+            <div>
+              <label class="os-field" style="margin-top:0" for="osAutoListEmailMaxRetries">失败重试次数（共+1次）</label>
+              <input id="osAutoListEmailMaxRetries" class="os-input" type="number" min="0" max="10" step="1" value="3">
+            </div>
+          </div>
           <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:10px;font-size:12px">
             <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input id="osAutoListAutoGenOtp" type="checkbox" checked style="width:auto">自动生成缺失取码链接</label>
             <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input id="osAutoListRemoveRepeat" type="checkbox" checked style="width:auto">去重卡密</label>
             <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input id="osAutoListFirstPriority" type="checkbox" style="width:auto">优先售出</label>
-            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input id="osAutoListSkipConfirmedPlus" type="checkbox" style="width:auto">跳过已确认Plus且近期查活正常</label>
+            <label id="osAutoListSkipConfirmedWrap" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input id="osAutoListSkipConfirmedPlus" type="checkbox" style="width:auto">跳过已确认Plus且近期查活正常</label>
           </div>
-          <details style="margin-top:8px;font-size:12px">
+          <details id="osAutoListRefreshDetails" style="margin-top:8px;font-size:12px">
             <summary style="cursor:pointer;font-weight:600;color:#334155">刷新 AT 与延时重试参数（默认 2 并发 · 最多重试 3 次 · 缓冲 10s · 非 Plus 60s 复查）</summary>
             <div class="os-grid" style="margin-top:8px">
               <div>
@@ -753,10 +786,14 @@
     if (document.getElementById('osAutoListEnabled')?.checked) {
       const gid = Number(document.getElementById('osAutoListGoodsSelect')?.value || 0);
       const costRaw = String(document.getElementById('osAutoListUnitCost')?.value ?? '').trim();
+      const vmode = String(document.getElementById('osAutoListVerifyMode')?.value || 'refresh_at');
+      const presetQuota = String(document.getElementById('osAutoListPresetQuota')?.value || '');
       body.auto_list = {
         enabled: true,
         goods_id: gid || null,
         unit_cost: costRaw !== '' ? Number(costRaw) : null,
+        verify_mode: vmode,
+        preset_quota_type: presetQuota,
         auto_generate_otp: Boolean(document.getElementById('osAutoListAutoGenOtp')?.checked),
         remove_repeat: Boolean(document.getElementById('osAutoListRemoveRepeat')?.checked),
         first_priority: Boolean(document.getElementById('osAutoListFirstPriority')?.checked),
@@ -766,10 +803,31 @@
         retry_base_delay_sec: Number(document.getElementById('osAutoListRetryDelay')?.value || 30),
         initial_delay_sec: Number(document.getElementById('osAutoListInitialDelay')?.value ?? 10),
         free_recheck_delay_sec: Number(document.getElementById('osAutoListFreeRecheckDelay')?.value ?? 60),
+        email_initial_delay_sec: Number(document.getElementById('osAutoListEmailInitialDelay')?.value ?? 30),
+        email_retry_interval_sec: Number(document.getElementById('osAutoListEmailRetryInterval')?.value ?? 60),
+        email_max_retries: Number(document.getElementById('osAutoListEmailMaxRetries')?.value ?? 3),
       };
     }
     return body;
   }
+
+  window.onOneStopAutoListModeChange = function () {
+    const vm = String(document.getElementById('osAutoListVerifyMode')?.value || 'refresh_at');
+    const qWrap = document.getElementById('osAutoListPresetQuotaWrap');
+    const eWrap = document.getElementById('osAutoListEmailParams');
+    const rDet = document.getElementById('osAutoListRefreshDetails');
+    const sWrap = document.getElementById('osAutoListSkipConfirmedWrap');
+    if (qWrap) qWrap.hidden = vm === 'refresh_at';
+    if (eWrap) eWrap.hidden = vm !== 'email_confirm';
+    if (rDet) rDet.hidden = vm !== 'refresh_at';
+    if (sWrap) sWrap.hidden = vm === 'direct_plus';
+    if (typeof window.saveWzypAutoListPrefs === 'function') {
+      window.saveWzypAutoListPrefs({
+        verify_mode: vm,
+        preset_quota_type: String(document.getElementById('osAutoListPresetQuota')?.value || ''),
+      });
+    }
+  };
 
   window.onOneStopAutoListGoodsChange = function () {
     const gid = Number(document.getElementById('osAutoListGoodsSelect')?.value || 0);
@@ -1047,6 +1105,20 @@
     const autoListCost = document.getElementById('osAutoListUnitCost');
     if (autoListEn) autoListEn.checked = false;
     if (autoListCost) autoListCost.value = '';
+    const savedPrefs = typeof window.getWzypAutoListPrefs === 'function' ? window.getWzypAutoListPrefs() : null;
+    if (savedPrefs) {
+      const vmEl = document.getElementById('osAutoListVerifyMode');
+      const qtEl = document.getElementById('osAutoListPresetQuota');
+      const eiEl = document.getElementById('osAutoListEmailInitialDelay');
+      const erEl = document.getElementById('osAutoListEmailRetryInterval');
+      const emEl = document.getElementById('osAutoListEmailMaxRetries');
+      if (vmEl) vmEl.value = savedPrefs.verify_mode || 'refresh_at';
+      if (qtEl) qtEl.value = savedPrefs.preset_quota_type || '';
+      if (eiEl) eiEl.value = String(savedPrefs.email_initial_delay_sec ?? 30);
+      if (erEl) erEl.value = String(savedPrefs.email_retry_interval_sec ?? 60);
+      if (emEl) emEl.value = String(savedPrefs.email_max_retries ?? 3);
+    }
+    onOneStopAutoListModeChange();
     onOneStopAutoListToggle();
     const startErr = document.getElementById('osStartErrorBox');
     if (startErr) { startErr.hidden = true; startErr.textContent = ''; }
@@ -1096,6 +1168,15 @@
         }
         if (!body.auto_list.goods_id) {
           throw new Error('已勾选自动上架小铺，请先选择目标上架商品');
+        }
+        if (typeof window.saveWzypAutoListPrefs === 'function') {
+          window.saveWzypAutoListPrefs({
+            verify_mode: body.auto_list.verify_mode,
+            preset_quota_type: body.auto_list.preset_quota_type,
+            email_initial_delay_sec: body.auto_list.email_initial_delay_sec,
+            email_retry_interval_sec: body.auto_list.email_retry_interval_sec,
+            email_max_retries: body.auto_list.email_max_retries,
+          });
         }
       }
       const res = await _postJson('/api/one-stop/runs', body);
@@ -1291,6 +1372,8 @@
     if (job && (
       job.status === 'active'
       || Number(job.refreshing_at_count || 0) > 0
+      || Number(job.checking_email_count || 0) > 0
+      || Number(job.queued_email_count || 0) > 0
       || Number(job.listing_count || 0) > 0
     )) {
       return true;

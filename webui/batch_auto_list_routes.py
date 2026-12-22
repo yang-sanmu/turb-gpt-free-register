@@ -80,6 +80,8 @@ def register_routes(app) -> None:
                 source_run_id=int(raw_rid),
                 account_ids=body.get("account_ids"),
                 goods_id=gid,
+                verify_mode=body.get("verify_mode") or bal.VERIFY_MODE_REFRESH_AT,
+                preset_quota_type=body.get("preset_quota_type") or "",
                 auto_generate_otp=_parse_bool(body.get("auto_generate_otp"), default=True),
                 skip_confirmed_plus=_parse_bool(body.get("skip_confirmed_plus"), default=False),
             )
@@ -124,10 +126,35 @@ def register_routes(app) -> None:
                 raise ValueError("goods_id 必须是正整数")
             gid = int(raw_gid) if raw_gid not in (None, "") else None
             unit_cost = body["unit_cost"] if "unit_cost" in body else bal._UNSET
+            preset_quota = body["preset_quota_type"] if "preset_quota_type" in body else bal._UNSET
             res = bal.retry_failed_items(
                 job_id,
                 account_ids=body.get("account_ids"),
                 include_not_plus=_parse_bool(body.get("include_not_plus"), default=False),
+                goods_id=gid,
+                unit_cost=unit_cost,
+                override_verify_mode=body.get("override_verify_mode"),
+                preset_quota_type=preset_quota,
+            )
+            return _no_store_json({"ok": True, **res}, 202)
+        except (WzypError, LookupError, ValueError) as exc:
+            return _no_store_json({"ok": False, "error": str(exc)}, _error_status(exc))
+
+    @app.post("/api/wzyp/batch-list/jobs/<int:job_id>/confirm-plus")
+    def api_wzyp_batch_list_confirm_plus(job_id: int):
+        try:
+            body = _read_json_obj()
+            raw_gid = body.get("goods_id")
+            if isinstance(raw_gid, bool):
+                raise ValueError("goods_id 必须是正整数")
+            gid = int(raw_gid) if raw_gid not in (None, "") else None
+            unit_cost = body["unit_cost"] if "unit_cost" in body else bal._UNSET
+            preset_quota = body["preset_quota_type"] if "preset_quota_type" in body else bal._UNSET
+            res = bal.confirm_plus_and_list_items(
+                job_id,
+                account_ids=body.get("account_ids"),
+                include_not_plus=_parse_bool(body.get("include_not_plus"), default=True),
+                preset_quota_type=preset_quota,
                 goods_id=gid,
                 unit_cost=unit_cost,
             )
