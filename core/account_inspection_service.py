@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
-"""持久化账号批量任务：AT 巡检、全量查套餐、全量查活刷新 AT。"""
+"""持久化账号批量任务：AT 巡检、全量查套餐（可选 AT 失效自动查活与优惠统计）、全量查活刷新 AT 等。"""
 from __future__ import annotations
 
 import logging
+import os
 import math
 import time
 import threading
@@ -180,11 +181,35 @@ def stop_queued_live_checks(inspection_id: int) -> bool:
         return True
 
 
+def _promo_types(result: dict) -> set[str]:
+    """按套餐和优惠力度分类；同一账号同一类型只计一次。"""
+    campaigns = result.get("eligible_promo_campaigns")
+    if not result.get("ok") or not isinstance(campaigns, dict):
+        return set()
+    types = set()
+    for plan, campaign in campaigns.items():
+        if not isinstance(campaign, dict):
+            continue
+        meta = campaign.get("metadata")
+        meta = meta if isinstance(meta, dict) else {}
+        discount = meta.get("discount")
+        percentage = discount.get("percentage") if isinstance(discount, dict) else None
+        if type(percentage) in (int, float) and 0 < percentage <= 100:
+            label = f"{percentage:g}%优惠"
+        else:
+            label = str(meta.get("promotion_type_label") or meta.get("promotion_type") or "未知优惠力度")
+        types.add(f"{plan} · {label}")
+    return types
+
+
 def _run(run: dict, live_progress: _LiveInspectionProgress | None = None) -> None:
     # 每个 ID 只进入一次共享迭代器；领取与统计各自加锁。
     account_ids = list(dict.fromkeys(run["account_ids"]))
     run["account_ids"] = account_ids
     run["total_count"] = len(account_ids)
+    run.setdefault("plan_failure_details_count", 0)
+    run.setdefault("promo_type_counts", {})
+    run.setdefault("no_promo_count", 0)
     run.setdefault("skipped_count", 0)
     run.setdefault("deactivated_skipped_count", 0)
     run.setdefault("processed_count", 0)
@@ -208,11 +233,17 @@ def _run(run: dict, live_progress: _LiveInspectionProgress | None = None) -> Non
         if not saved:
             raise InspectionStopped("账号任务已结束或被中断")
 
-    def record(*, failure=None, **counts):
+    def record(*, failure=None, plan_result=None, **counts):
         if failure is not None:
             counts["failure_count"] = 1
         with stats_lock:
             previous = {key: run[key] for key in counts}
+            if plan_result is not None:
+                previous["promo_type_counts"] = run["promo_type_counts"]
+                updated = run["promo_type_counts"].copy()
+                for promo_type in _promo_types(plan_result):
+                    updated[promo_type] = updated.get(promo_type, 0) + 1
+                run["promo_type_counts"] = updated
             for key, value in counts.items():
                 run[key] += value
             try:
@@ -342,18 +373,49 @@ def _run(run: dict, live_progress: _LiveInspectionProgress | None = None) -> Non
                                                status="email_change_failed", error=result.get("error") or "邮箱换绑失败"),
                    **{"email_change_success_count" if ok else "email_change_failed_count": 1})
             return
-        if mode == "plan":
+        plan_auto_live = (mode == "plan_check") or (
+            mode == "plan" and bool((run.get("selection") or {}).get("auto_live_on_invalid"))
+        )
+        if mode == "plan" and not plan_auto_live:
             try:
                 result = _check_plan(account, stage_executor)
             except Exception as exc:
                 logger.exception("批量查套餐异常 account_id=%s", account_id)
                 result = {"ok": False, "status": "error", "error": f"{type(exc).__name__}: {str(exc)[:1500]}"}
             ok = bool(result.get("ok"))
-            record(checked_count=1, processed_count=1,
+            record(checked_count=1, processed_count=1, plan_result=result,
                    failure=None if ok else dict(account_id=account_id, email=account.get("email", ""),
                                                status="plan_failed", error=result.get("error") or "套餐查询失败"),
+                   plan_failure_details_count=int(not ok),
+                   no_promo_count=int(ok and result.get("eligible_promo_campaigns") == {}),
                    **{"plan_success_count" if ok else "plan_failed_count": 1})
             return
+        if plan_auto_live:
+            invalid = token_needs_refresh(account.get("access_token", ""))
+            if not invalid:
+                try:
+                    if mode == "plan_check":
+                        queued = plan_check_service.enqueue_account_plan_check(
+                            account_id=account_id, email=account.get("email", ""),
+                            access_token=account.get("access_token", ""), trigger="bulk_plan",
+                            return_future=True, executor=stage_executor,
+                        )
+                        plan_result = queued["future"].result() if queued.get("accepted") else {"ok": False, "error": queued.get("error") or "套餐查询入队被拒绝"}
+                    else:
+                        plan_result = _check_plan(account, stage_executor)
+                except Exception as exc:
+                    logger.exception("批量套餐查询异常 account_id=%s", account_id)
+                    plan_result = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:1500]}"}
+                if not plan_result.get("needs_live_check"):
+                    ok = bool(plan_result.get("ok"))
+                    fail_status = "plan_check_failed" if mode == "plan_check" else "plan_failed"
+                    failure = None if ok else dict(account_id=account_id, email=account.get("email", ""),
+                                                  status=fail_status, error=plan_result.get("error") or "套餐查询失败，未返回具体原因")
+                    record(failure=failure, plan_result=plan_result,
+                           **{"plan_success_count" if ok else "plan_failed_count": 1},
+                           checked_count=1, processed_count=1, plan_failure_details_count=int(not ok),
+                           no_promo_count=int(ok and plan_result.get("eligible_promo_campaigns") == {}))
+                    return
         if mode == "quota":
             try:
                 result = _check_quota(account, stage_executor)
@@ -381,9 +443,14 @@ def _run(run: dict, live_progress: _LiveInspectionProgress | None = None) -> Non
         counts = {"live_success_count" if live_ok else "live_failed_count": 1, "processed_count": 1}
         if mode == "live":
             counts["checked_count"] = 1
+        elif plan_auto_live:
+            counts.update(checked_count=1, invalid_count=1)
         if live_ok:
-            plan_ok = bool((live_result.get("plan_result") or {}).get("ok"))
+            plan_res = live_result.get("plan_result") or {}
+            plan_ok = bool(plan_res.get("ok"))
             counts["plan_success_count" if plan_ok else "plan_failed_count"] = 1
+            if plan_auto_live:
+                counts["no_promo_count"] = int(plan_ok and plan_res.get("eligible_promo_campaigns") == {})
             if isinstance(live_result.get("quota_result"), dict):
                 quota_ok = bool(live_result["quota_result"].get("ok"))
                 counts["quota_success_count" if quota_ok else "quota_failed_count"] = 1
@@ -391,9 +458,15 @@ def _run(run: dict, live_progress: _LiveInspectionProgress | None = None) -> Non
                                             status=live_result.get("status") or "failed",
                                             error=live_result.get("error") or "查活失败，未返回具体原因")
         if live_ok and not plan_ok:
-            failure = dict(account_id=account_id, email=account.get("email", ""), status="plan_failed",
-                           error=(live_result.get("plan_result") or {}).get("error") or "查活成功，自动查询套餐失败")
-        record(failure=failure, **counts)
+            if plan_auto_live:
+                counts["plan_failure_details_count"] = 1
+            failure = dict(
+                account_id=account_id,
+                email=account.get("email", ""),
+                status="plan_check_failed" if mode == "plan_check" else "plan_failed",
+                error=(live_result.get("plan_result") or {}).get("error") or "查活成功后套餐查询失败，未返回具体原因",
+            )
+        record(failure=failure, plan_result=live_result.get("plan_result") if plan_auto_live and live_ok else None, **counts)
 
     def worker(stage_executor):
         while True:
@@ -446,15 +519,40 @@ def _run(run: dict, live_progress: _LiveInspectionProgress | None = None) -> Non
         db.save_account_inspection(run)
 
 
+_STARTUP_RECOVERED = set()
+_STARTUP_RECOVERY_LOCK = threading.Lock()
+
+
 @contextmanager
 def startup_recovery_guard():
-    """同库巡检仍持有进程锁时，其他实例不得把它及其阶段任务恢复为失败。"""
+    """巡检仍持有进程锁时，不允许恢复它和阶段任务。"""
     lease = acquire_inspection_lease()
     try:
         yield lease is not None
     finally:
         if lease is not None:
             lease.close()
+
+
+@contextmanager
+def app_startup_recovery_guard():
+    """同一进程/数据库实例只做一次应用启动恢复。"""
+    db._ensure_sqlite()
+    path = db._active_sqlite_path().resolve()
+    key = (os.getpid(), str(path), path.stat().st_ino)
+    with _STARTUP_RECOVERY_LOCK:
+        if key in _STARTUP_RECOVERED:
+            # 常规队列不能重复恢复，但已释放所有权锁的孤儿巡检仍需解锁。
+            with startup_recovery_guard() as can_recover:
+                if can_recover:
+                    _recover_orphaned_inspections()
+            yield False
+            return
+        with startup_recovery_guard() as can_recover:
+            yield can_recover
+            # yield 抛错时不缓存成功，下次初始化仍能重试。
+            if can_recover:
+                _STARTUP_RECOVERED.add(key)
 
 
 def _run_with_lease(run, lease, *, live_progress=None):
@@ -514,10 +612,23 @@ def list_inspections(limit: int = 50, offset: int = 0) -> dict:
 def _validate_selection(*, workers=DEFAULT_WORKERS, archived="0", mode="inspection", scope="all",
                         account_ids=None, filters=None, source_inspection_id=None,
                         email_source=None, skip_same_domain=False, email_domains=None,
-                        reset_if_exists=False):
+                        reset_if_exists=False, auto_live_on_invalid=False,
+                        date_from=None, date_to=None):
     workers = validate_workers(workers)
-    if not isinstance(mode, str) or mode not in ("inspection", "plan", "quota", "live", "email_change", "registration_resume", "password_setup", "totp_setup"):
-        raise ValueError("任务类型必须为 inspection（巡检）、plan（查套餐）、quota（查限额）、live（查活刷新 AT）、email_change（换绑邮箱）、registration_resume（继续注册）、password_setup（设置密码）或 totp_setup（开启 2FA）")
+    if not isinstance(mode, str) or mode not in ("inspection", "plan", "plan_check", "quota", "live", "email_change", "registration_resume", "password_setup", "totp_setup"):
+        raise ValueError("任务类型必须为 inspection（巡检）、plan（查套餐）、plan_check（兼容查套餐）、quota（查限额）、live（查活刷新 AT）、email_change（换绑邮箱）、registration_resume（继续注册）、password_setup（设置密码）或 totp_setup（开启 2FA）")
+    for value in (date_from, date_to):
+        if value is not None and (not isinstance(value, str) or len(value) != 10):
+            raise ValueError("创建日期必须为 YYYY-MM-DD")
+        if value is not None:
+            try:
+                datetime.strptime(value, "%Y-%m-%d")
+            except ValueError:
+                raise ValueError("创建日期必须为 YYYY-MM-DD") from None
+    if date_from and date_to and date_from > date_to:
+        raise ValueError("开始日期不能晚于结束日期")
+    if type(auto_live_on_invalid) is not bool:
+        raise ValueError("auto_live_on_invalid 必须为布尔值")
     if type(archived) is bool:
         archived = "only" if archived else "0"
     if not isinstance(archived, str) or archived not in ("0", "only", "all"):
@@ -538,6 +649,11 @@ def _validate_selection(*, workers=DEFAULT_WORKERS, archived="0", mode="inspecti
         selection["reset_if_exists"] = reset_if_exists
     elif reset_if_exists is not False:
         raise ValueError("只有设置密码任务可以指定若存在密码则重设密码")
+    if mode == "plan":
+        if auto_live_on_invalid:
+            selection["auto_live_on_invalid"] = True
+    elif auto_live_on_invalid is not False:
+        raise ValueError("只有查套餐任务可以指定 AT 失效时自动查活")
     if scope == "selected":
         if not isinstance(account_ids, list) or not account_ids or len(account_ids) > 10000 or any(
             type(i) is not int or not 0 < i <= 2**63 - 1 for i in account_ids
@@ -572,12 +688,14 @@ def preview_inspection(**options):
 def start_inspection(workers: int = DEFAULT_WORKERS, archived: str | bool = "0", mode: str = "inspection", *,
                      scope="all", account_ids=None, filters=None, source_inspection_id=None,
                      email_source=None, skip_same_domain=False, email_domains=None,
-                     reset_if_exists=False) -> tuple[dict, bool]:
+                     reset_if_exists=False, auto_live_on_invalid=False,
+                     date_from: str | None = None, date_to: str | None = None) -> tuple[dict, bool]:
     workers, archived, mode, selection = _validate_selection(
         workers=workers, archived=archived, mode=mode, scope=scope, account_ids=account_ids,
         filters=filters, source_inspection_id=source_inspection_id,
         email_source=email_source, skip_same_domain=skip_same_domain, email_domains=email_domains,
-        reset_if_exists=reset_if_exists)
+        reset_if_exists=reset_if_exists, auto_live_on_invalid=auto_live_on_invalid,
+        date_from=date_from, date_to=date_to)
     if mode == "totp_setup":
         from config import email as _email_cfg
         if not bool(getattr(_email_cfg, "USE_EMAIL_SERVICE", False)):
@@ -589,7 +707,15 @@ def start_inspection(workers: int = DEFAULT_WORKERS, archived: str | bool = "0",
     submitted = False
     try:
         _recover_orphaned_inspections()
-        run, created = db.create_account_inspection(workers=workers, archived=archived, mode=mode, selection=selection)
+        if mode == "plan_check" and scope == "all" and account_ids is None and filters is None and source_inspection_id is None:
+            run, created = db.create_account_inspection(
+                workers=workers, archived=archived, mode=mode, date_from=date_from, date_to=date_to,
+            )
+        else:
+            run, created = db.create_account_inspection(
+                workers=workers, archived=archived, mode=mode, selection=selection,
+                date_from=date_from, date_to=date_to,
+            )
         if created:
             live_progress = _LiveInspectionProgress() if mode in ("live", "quota", "registration_resume", "password_setup", "totp_setup") else None
             if live_progress is not None:

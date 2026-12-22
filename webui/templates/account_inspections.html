@@ -87,6 +87,12 @@
         <option value="failed" id="inspectionFailedOption">最近一次查询失败的账号</option>
         <option value="history_failed" id="inspectionHistoryFailedOption" hidden>指定历史任务的失败项</option>
       </select>
+      <div id="inspectionPlanOptions" hidden>
+        <label style="display:flex;align-items:center;gap:8px;margin-top:14px;font-size:13px;font-weight:600;cursor:pointer">
+          <input id="inspectionAutoLiveOnInvalid" type="checkbox" style="width:auto">AT 失效或 401 时自动查活刷新 AT
+        </label>
+        <p class="inspection-hint">默认关闭（仅使用现有 AT 快速查套餐）；勾选后，若本地 AT 已过期或套餐接口返回 401，自动查活刷新 AT 并同会话查套餐。仅成功且明确无任何套餐优惠的账号计入「无优惠资格」，查询失败不计入。</p>
+      </div>
       <div id="inspectionEmailOptions" hidden>
         <label class="inspection-field" for="inspectionEmailSource">新邮箱来源</label>
         <select id="inspectionEmailSource" style="width:100%;padding:10px" onchange="changeInspectionEmailSource()"></select>
@@ -128,7 +134,7 @@
   <div class="inspection-body">
     <div class="inspection-notice"><strong>一键查套餐 · 一键查限额 · 一键查活刷新 AT · 一键换绑邮箱 · 一键继续注册 · 一键设密码 · 一键开2FA · 巡检</strong><span>按启动时选择的范围执行；可从已结束的任务重试对应失败项。</span>
       <span>换绑结果单独统计；换绑成功后自动查活刷新 AT，后续查活失败可从「一键查活刷新 AT」重试。因同域名排除的账号不进入执行总数。</span>
-      <details><summary>统计口径与执行规则</summary><p>一键查套餐使用现有 AT 查询；一键查活会重新登录并刷新 AT，成功后同会话查询套餐；巡检仅在本地判断 AT 失效后查活。进度按全部处理结束的账号计数，含跳过；已废或已删除账号跳过。缺少 AT、队列忙碌及查询错误计为对应失败，可查看详情。服务重启后任务标记为已中断，保留已有统计。</p></details>
+      <details><summary>统计口径与执行规则</summary><p>一键查套餐默认使用现有 AT 查询，并按套餐及优惠力度汇总「无优惠资格」与「各优惠类型账号数」（同一账号有多种优惠分别计入，失败结果不计入）；也可在启动弹窗勾选「AT 失效或 401 时自动查活刷新 AT」一步到位。一键查活会重新登录并刷新 AT，成功后同会话查询套餐；巡检仅在本地判断 AT 失效后查活。进度按全部处理结束的账号计数，含跳过；已废或已删除账号跳过。缺少 AT、队列忙碌及查询错误计为对应失败，可查看详情。服务重启后任务标记为已中断，保留已有统计。</p></details>
     </div>
     <div id="inspectionHistoryContent" aria-live="polite"><div class="inspection-empty"><strong>正在加载任务记录…</strong><p>请稍候</p></div></div>
   </div>
@@ -155,7 +161,8 @@ let inspectionArchived = '0';
 let inspectionMode = 'inspection';
 const inspectionModes = {
   inspection: {name:'账号巡检', button:'一键巡检', description:'本地检查 AT，按需查活并更新套餐（付费号顺便刷新限额）', hint:'已废账号直接跳过；AT 失效 → 自动查活 → 同会话查套餐（若已开通套餐则同会话顺便刷新限额）'},
-  plan: {name:'查套餐', button:'一键查套餐', description:'使用现有 AT 查询所选范围的套餐及 Plus 试用资格', hint:'缺少或失效的 AT 可能查询失败，可先查活刷新 AT。只重试套餐不会重新登录。'},
+  plan: {name:'查套餐', button:'一键查套餐', description:'使用现有 AT 查询所选范围的套餐及优惠分布，可选 AT 失效自动查活', hint:'默认仅使用现有 AT 快速查套餐；可勾选上方开关在 AT 过期/401 时自动查活并同会话查套餐。'},
+  plan_check: {name:'查套餐', button:'一键查套餐', description:'查询所选范围的套餐及优惠分布，AT 失效自动查活', hint:'已废账号直接跳过；AT 失效或套餐接口返回 401 → 自动查活 → 同会话查套餐。'},
   quota: {name:'查限额', button:'一键查限额', description:'使用现有 AT 通过代理池查询所选范围的限额类型', hint:'仅使用现有 AT，不自动查活；AT 过期或缺失将快速失败，请先执行「一键查活刷新 AT」（付费号刷新 AT 时会自动顺便查限额）。支持 1–32 并发、停止排队及重试失败项。'},
   live: {name:'查活刷新 AT', button:'一键查活刷新 AT', description:'重新登录所选范围的账号，刷新 AT、查套餐，付费号自动刷新限额', hint:'所选账号无论 AT 是否过期都会查活。成功后复用同一会话查套餐；若检测到已开通套餐，同会话顺便刷新限额（否则不查，限额失败不影响查活与套餐结果）。'},
   email_change: {name:'换绑邮箱', button:'一键换绑邮箱', description:'从所选来源领取新邮箱，自动完成邮箱换绑', hint:'需要现有 AT；换绑成功后自动查活刷新 AT，原邮箱保留在账号记录中。进度仅统计换绑结果，后续查活结果见账号状态。'},
@@ -168,7 +175,7 @@ let inspectionFilters = {}, inspectionSelected = [], inspectionSourceId = null, 
 let inspectionPreviewReady = false, inspectionPreviewCount = 0, inspectionPreviewVersion = 0;
 let inspectionEmailSources = [], inspectionEmailReady = false, inspectionEmailVersion = 0;
 const inspectionTaskSelections = new Map();
-function inspectionStageName(mode) { return mode === 'totp_setup' ? '开启2FA' : mode === 'password_setup' ? '设置密码' : mode === 'registration_resume' ? '继续注册' : mode === 'email_change' ? '邮箱换绑' : mode === 'quota' ? '限额查询' : mode === 'plan' ? '套餐查询' : '查活'; }
+function inspectionStageName(mode) { return mode === 'totp_setup' ? '开启2FA' : mode === 'password_setup' ? '设置密码' : mode === 'registration_resume' ? '继续注册' : mode === 'email_change' ? '邮箱换绑' : mode === 'quota' ? '限额查询' : (mode === 'plan' || mode === 'plan_check') ? '套餐查询' : '查活'; }
 async function loadInspectionEmailOptions(selection = null) {
   const version = ++inspectionEmailVersion;
   inspectionEmailReady = false;
@@ -203,6 +210,9 @@ function inspectionSelectionOptions() {
   if (scope === 'filtered') options.filters = {...inspectionFilters};
   if (scope === 'selected') options.account_ids = [...inspectionSelected];
   if (scope === 'history_failed') options.source_inspection_id = inspectionSourceId;
+  if (inspectionMode === 'plan' && document.getElementById('inspectionAutoLiveOnInvalid')?.checked) {
+    options.auto_live_on_invalid = true;
+  }
   if (inspectionMode === 'email_change') {
     options.email_source = document.getElementById('inspectionEmailSource').value;
     options.skip_same_domain = !!document.getElementById('inspectionSkipSameDomain').checked;
@@ -352,6 +362,8 @@ function startAccountInspection(mode = 'inspection', retry = null) {
   if (!Object.prototype.hasOwnProperty.call(inspectionModes, mode)) return;
   inspectionMode = mode;
   inspectionEmailVersion++;
+  document.getElementById('inspectionPlanOptions').hidden = mode !== 'plan';
+  document.getElementById('inspectionAutoLiveOnInvalid').checked = !!(mode === 'plan' && retry?.selection?.auto_live_on_invalid);
   document.getElementById('inspectionEmailOptions').hidden = mode !== 'email_change';
   document.getElementById('inspectionPasswordOptions').hidden = mode !== 'password_setup';
   document.getElementById('inspectionResetIfExists').checked = !!(mode === 'password_setup' && retry?.selection?.reset_if_exists);
@@ -541,12 +553,14 @@ async function refreshInspectionHistory() {
     inspectionButtonState();
     if (wasActive && !inspectionActive) { loadAccounts(); loadSummary(); }
     const names = {queued:'排队中',running:'进行中',completed:'已完成',failed:'失败',interrupted:'已中断',stopped:'已停止排队'};
+    const hasPlanPromoTasks = data.items.some(r => r.mode === 'plan' || r.mode === 'plan_check');
     const hasQuotaTasks = data.items.some(r => r.mode === 'quota' || inspectionCount(r.quota_success_count) > 0 || inspectionCount(r.quota_failed_count) > 0);
     const hasEmailTasks = data.items.some(r => r.mode === 'email_change');
     const hasResumeTasks = data.items.some(r => r.mode === 'registration_resume');
     const hasPasswordTasks = data.items.some(r => r.mode === 'password_setup');
     const hasTotpTasks = data.items.some(r => r.mode === 'totp_setup');
     const heads = ['任务', '账号范围', '开始 / 结束时间', '状态', '线程', '处理进度', 'AT 失效', '查活结果', '套餐结果'];
+    if (hasPlanPromoTasks) heads.push('无优惠资格', '各优惠类型账号数');
     if (hasQuotaTasks) heads.push('限额结果');
     if (hasEmailTasks) heads.push('换绑结果');
     if (hasResumeTasks) heads.push('续注册结果');
@@ -557,8 +571,10 @@ async function refreshInspectionHistory() {
       const checked = inspectionCount(r.checked_count), total = inspectionCount(r.total_count), skipped = inspectionCount(r.skipped_count);
       const processed = r.processed_count == null ? checked + skipped : inspectionCount(r.processed_count);
       const progress = total ? Math.min(100, Math.floor(processed / total * 100)) : (r.status === 'completed' ? 100 : 0);
-      const failures = r.failure_count == null ? inspectionCount(r.live_failed_count) + inspectionCount(r.deactivated_skipped_count) : inspectionCount(r.failure_count);
+      const failures = r.failure_count == null ? inspectionCount(r.live_failed_count) + inspectionCount(r.deactivated_skipped_count) + inspectionCount(r.plan_failure_details_count) : inspectionCount(r.failure_count);
       const mode = r.mode || 'inspection';
+      const isPlanTask = mode === 'plan' || mode === 'plan_check';
+      const hasPlanLive = mode === 'plan_check' || (mode === 'plan' && (!!r.selection?.auto_live_on_invalid || inspectionCount(r.invalid_count) > 0 || inspectionCount(r.live_success_count) > 0 || inspectionCount(r.live_failed_count) > 0));
       const cancelled = inspectionCount(r.cancelled_count);
       const statusClass = Object.prototype.hasOwnProperty.call(names, r.status) ? r.status : 'unknown';
       const cells = [
@@ -566,16 +582,24 @@ async function refreshInspectionHistory() {
           (failures && Number.isSafeInteger(Number(r.id)) && Number(r.id) > 0
             ? `<button class="inspection-btn inspection-detail-link" type="button" onclick="openInspectionFailures(${Number(r.id)})">失败详情（${failures}）</button>` : ''),
         `<span class="inspection-pill inspection-scope">${inspectionScopeName(r.archived || '0')}</span><span class="inspection-sub">${esc(inspectionSelectionNames[r.selection?.scope] || '全部账号')}${r.selection?.source_inspection_id ? ' · 来源 #' + esc(r.selection.source_inspection_id) : ''}</span>` +
+          (r.date_from || r.date_to ? `<span class="inspection-sub">创建日期：${esc(r.date_from || '不限')} ～ ${esc(r.date_to || '不限')}</span>` : '') +
+          (mode === 'plan' && r.selection?.auto_live_on_invalid ? '<span class="inspection-sub">AT 失效自动查活</span>' : '') +
           (mode === 'email_change' ? `<span class="inspection-sub">来源：${esc(r.selection?.email_source || '—')}${r.selection?.skip_same_domain ? '<br>排除域名：' + esc((r.selection.email_domains || []).join(', ')) : ''}</span>` : '') +
           (mode === 'password_setup' && r.selection?.reset_if_exists ? '<span class="inspection-sub">若存在密码则重设</span>' : ''),
         `${inspectionTime(r.created_at)}<span class="inspection-sub">结束：${esc(r.finished_at ? String(r.finished_at).replace('T', ' ') : '—')}</span>`,
         `<span class="inspection-pill inspection-pill--${statusClass}">${esc(names[r.status] || r.status)}</span>`,
         `<span class="inspection-number">${inspectionCount(r.workers) || 1}</span>`,
         `<span class="inspection-number">${processed} / ${total} · ${progress}%</span><div class="inspection-progress" role="progressbar" aria-label="账号处理进度" aria-valuenow="${progress}" aria-valuemin="0" aria-valuemax="100"><span style="width:${progress}%"></span></div><span class="inspection-sub">跳过 ${skipped} 个（已废 ${inspectionCount(r.deactivated_skipped_count)}）${mode === 'email_change' ? '<br>同域名排除 ' + inspectionCount(r.same_domain_excluded_count) + ' 个' : ''}${cancelled ? '<br>退出排队 ' + cancelled + ' 个' : ''}</span>`,
-        mode === 'inspection' ? `<span class="inspection-number ${inspectionCount(r.invalid_count) ? 'inspection-failure' : ''}">${inspectionCount(r.invalid_count)}</span>` : '—',
-        ['plan','quota','email_change','registration_resume','password_setup','totp_setup'].includes(mode) ? '—' : inspectionResultCounts(r.live_success_count, r.live_failed_count) + inspectionRetryButton(r, 'live'),
+        (mode === 'inspection' || hasPlanLive) ? `<span class="inspection-number ${inspectionCount(r.invalid_count) ? 'inspection-failure' : ''}">${inspectionCount(r.invalid_count)}</span>` : '—',
+        (['quota','email_change','registration_resume','password_setup','totp_setup'].includes(mode) || (mode === 'plan' && !hasPlanLive)) ? '—' : inspectionResultCounts(r.live_success_count, r.live_failed_count) + inspectionRetryButton(r, 'live'),
         ['quota','email_change','registration_resume','password_setup','totp_setup'].includes(mode) ? '—' : inspectionResultCounts(r.plan_success_count, r.plan_failed_count) + inspectionRetryButton(r, 'plan'),
       ];
+      if (hasPlanPromoTasks) {
+        cells.push(isPlanTask ? `<span class="inspection-number">${inspectionCount(r.no_promo_count)}</span>` : '—');
+        cells.push(isPlanTask ? (r.promo_type_counts
+          ? (Object.entries(r.promo_type_counts).sort(([a], [b]) => a.localeCompare(b)).map(([type, count]) => `<span class="inspection-sub">${esc(type)}：<strong class="inspection-number">${inspectionCount(count)}</strong></span>`).join('') || '暂无已确认优惠')
+          : '旧任务未统计') : '—');
+      }
       if (hasQuotaTasks) {
         const showQuota = mode === 'quota' || inspectionCount(r.quota_success_count) > 0 || inspectionCount(r.quota_failed_count) > 0;
         cells.push(showQuota ? inspectionResultCounts(r.quota_success_count, r.quota_failed_count) + (mode === 'quota' ? inspectionRetryButton(r, 'quota') : '') : '—');
@@ -662,7 +686,7 @@ async function refreshInspectionFailures() {
     } else if (!data.items.length) {
       markup = '<div class="inspection-empty"><strong>暂无失败或已废跳过记录</strong><p>任务执行期间，失败记录将在处理完成后显示。</p></div>';
     } else {
-      const statuses = {deactivated_skipped:'已废跳过', email_change_failed:'邮箱换绑失败', registration_resume_failed:'继续注册失败', password_setup_failed:'设置密码失败', password_already_set:'已有密码跳过', totp_setup_failed:'开启2FA失败', quota_failed:'限额查询失败', plan_failed:'套餐查询失败', failed:'查活失败', deactivated:'账号已废', rejected:'未能入队', error:'执行异常'};
+      const statuses = {deactivated_skipped:'已废跳过', email_change_failed:'邮箱换绑失败', registration_resume_failed:'继续注册失败', password_setup_failed:'设置密码失败', password_already_set:'已有密码跳过', totp_setup_failed:'开启2FA失败', quota_failed:'限额查询失败', plan_failed:'套餐查询失败', plan_check_failed:'套餐查询失败', failed:'查活失败', deactivated:'账号已废', rejected:'未能入队', error:'执行异常'};
       const rows = data.items.map(r => `<tr><td>#${esc(r.account_id)}</td><td class="inspection-email">${esc(r.email)}</td><td>${esc(statuses[r.status] || r.status)}</td><td>${inspectionTime(r.failed_at)}</td><td class="inspection-reason">${esc(r.error)}</td></tr>`).join('');
       markup = `<p class="inspection-scroll-hint">左右滑动表格查看完整失败原因</p><div class="inspection-table-wrap" tabindex="0" role="region" aria-label="任务失败明细，可左右滚动"><table class="inspection-table inspection-failure-table"><thead><tr><th scope="col">账号 ID</th><th scope="col">账号邮箱</th><th scope="col">失败类型</th><th scope="col">记录时间</th><th scope="col">失败原因</th></tr></thead><tbody>${rows}</tbody></table></div>`;
     }

@@ -230,7 +230,7 @@ class AccountInspectionTests(unittest.TestCase):
 
     def _assert_one_click_api(self, mode):
         client = create_app(auth_code='inspection-test').test_client()
-        headers = {'X-Auth-Code': 'inspection-test'}
+        headers = {'X-Auth-Code': 'inspection-test', 'Accept-Encoding': 'identity'}
         with patch.object(service._EXECUTOR, 'submit'):
             response = client.post('/api/accounts/inspections', headers=headers,
                                    json={'mode': mode, 'archived': 'only', 'workers': 4})
@@ -255,6 +255,267 @@ class AccountInspectionTests(unittest.TestCase):
 
     def test_one_click_live_api_and_templates(self):
         self._assert_one_click_api('live')
+
+    def test_one_click_plan_auto_live_on_invalid_toggle_and_promo_counts(self):
+        def campaign(percentage):
+            return {'metadata': {'discount': {'percentage': percentage}}}
+
+        # 默认关闭 auto_live_on_invalid：仅查现有 AT，不触发查活，仍统计优惠分布与无优惠数。
+        run_default, _ = db.create_account_inspection(
+            [1, 2], mode='plan', selection={'scope': 'selected', 'account_ids': [1, 2]},
+        )
+        f1, f2 = Future(), Future()
+        f1.set_result({'ok': True, 'eligible_promo_campaigns': {'plus': campaign(100)}})
+        f2.set_result({'ok': True, 'eligible_promo_campaigns': {}})
+        with patch.object(plan_service, 'enqueue_account_plan_check', side_effect=[
+            {'accepted': True, 'future': f1}, {'accepted': True, 'future': f2},
+        ]), patch.object(service, '_check_live') as live_mock:
+            service._run(run_default)
+        live_mock.assert_not_called()
+        self.assertEqual(run_default['promo_type_counts'], {'plus · 100%优惠': 1})
+        self.assertEqual(run_default['no_promo_count'], 1)
+
+        # 开启 auto_live_on_invalid：AT 过期或接口返回 401(needs_live_check) 时自动查活并同会话查套餐。
+        run_auto, _ = db.create_account_inspection(
+            [1, 2], mode='plan', selection={'scope': 'selected', 'account_ids': [1, 2], 'auto_live_on_invalid': True},
+        )
+        f_remote_exp = Future()
+        f_remote_exp.set_result({'ok': False, 'needs_live_check': True, 'http_status': 401})
+        with patch.object(plan_service, 'enqueue_account_plan_check', return_value={'accepted': True, 'future': f_remote_exp}) as plan_mock, \
+             patch.object(service, '_check_live', side_effect=[
+                 {'ok': True, 'plan_result': {'ok': True, 'eligible_promo_campaigns': {'go': campaign(50)}}},
+                 {'ok': True, 'plan_result': {'ok': True, 'eligible_promo_campaigns': {}}},
+             ]) as live_mock:
+            service._run(run_auto)
+        self.assertEqual(plan_mock.call_count, 1)
+        self.assertEqual(live_mock.call_count, 2)
+        self.assertEqual(run_auto['invalid_count'], 2)
+        self.assertEqual(run_auto['live_success_count'], 2)
+        self.assertEqual(run_auto['plan_success_count'], 2)
+        self.assertEqual(run_auto['no_promo_count'], 1)
+        self.assertEqual(run_auto['promo_type_counts'], {'go · 50%优惠': 1})
+
+        # 非 plan 模式不允许指定 auto_live_on_invalid。
+        client = create_app(auth_code='plan-toggle-test').test_client()
+        headers = {'X-Auth-Code': 'plan-toggle-test', 'Accept-Encoding': 'identity'}
+        bad = client.post('/api/accounts/inspections', headers=headers, json={'mode': 'live', 'auto_live_on_invalid': True})
+        self.assertEqual(bad.status_code, 400)
+        with patch.object(service._EXECUTOR, 'submit'):
+            ok_resp = client.post('/api/accounts/inspections', headers=headers, json={'mode': 'plan', 'auto_live_on_invalid': True})
+            self.assertEqual(ok_resp.status_code, 202)
+            self.assertTrue(ok_resp.get_json()['task']['selection'].get('auto_live_on_invalid'))
+
+    def test_plan_batch_dates_snapshot_includes_archived_and_day_boundaries(self):
+        db._ensure_sqlite()
+        with closing(db._sqlite_conn()) as conn, conn:
+            for account_id, date in ((1, '2026-12-01T00:00:00'), (2, '2026-12-02T23:59:59.123'),
+                                     (3, '2026-11-30T23:59:59'), (4, '2026-12-03T00:00:00'),
+                                     (5, '2026-12-02T12:00:00')):
+                conn.execute('UPDATE accounts SET created_at=? WHERE id=?', (date, account_id))
+        run, _ = db.create_account_inspection(archived='all', mode='plan_check',
+                                             date_from='2026-12-01', date_to='2026-12-02')
+        self.assertEqual(run['account_ids'], [5, 2, 1])
+        run['status'] = 'completed'
+        db.save_account_inspection(run)
+        all_run, _ = db.create_account_inspection(archived='all', mode='plan_check')
+        self.assertEqual(all_run['account_ids'], [5, 4, 3, 2, 1])
+
+    def test_plan_batch_no_dates_queries_entire_archive_scope(self):
+        for archived, expected in (('0', [4, 3, 2, 1]), ('only', [5])):
+            run, _ = db.create_account_inspection(archived=archived, mode='plan_check')
+            self.assertEqual(run['account_ids'], expected)
+            self.assertIsNone(run['date_from'])
+            self.assertIsNone(run['date_to'])
+            run['status'] = 'completed'
+            db.save_account_inspection(run)
+
+    def test_plan_batch_promo_types_persist_for_direct_and_live_results(self):
+        def campaign(percentage):
+            return {'metadata': {'discount': {'percentage': percentage}}}
+        results = {
+            1: {'ok': True, 'eligible_promo_campaigns': {'plus': campaign(100), 'go': campaign(50)}},
+            2: {'ok': True, 'eligible_promo_campaigns': {'plus': campaign(50)}},
+            3: {'ok': False, 'eligible_promo_campaigns': {'plus': campaign(100)}},
+            4: {'ok': True, 'eligible_promo_campaigns': {'plus': campaign(100), 'go': campaign(25)}},
+        }
+        for workers in (1, 4):
+            run, _ = db.create_account_inspection([1, 2, 3, 4, 1], mode='plan_check', workers=workers)
+            future = Future()
+            future.set_result(results[1])
+            def live(account, executor):
+                return {'ok': True, 'plan_result': results[account['id']]}
+            with patch.object(plan_service, 'enqueue_account_plan_check', return_value={'accepted': True, 'future': future}) as plan, \
+                 patch.object(service, '_check_live', side_effect=live):
+                service._run(run)
+            self.assertEqual(plan.call_count, 1)
+            result = db.list_account_inspections()['items'][0]
+            self.assertEqual(result['status'], 'completed')
+            self.assertEqual(result['total_count'], 4)
+            self.assertEqual(result['promo_type_counts'], {'plus · 100%优惠': 2, 'go · 50%优惠': 1,
+                                                         'plus · 50%优惠': 1, 'go · 25%优惠': 1})
+            self.assertEqual(result['plan_failed_count'], 1)
+
+    def test_plan_batch_promo_types_ignore_unknown_and_failure_and_keep_new_types(self):
+        self.assertEqual(service._promo_types({'ok': False, 'eligible_promo_campaigns': {'plus': {}}}), set())
+        self.assertEqual(service._promo_types({'ok': True}), set())
+        self.assertEqual(service._promo_types({'ok': True, 'eligible_promo_campaigns': {
+            'new_plan': {'metadata': {'promotion_type_label': '首购优惠'}},
+            'plus': {'metadata': {'discount': {'percentage': True}}},
+            'go': {'metadata': None}, 'invalid': None,
+        }}), {'new_plan · 首购优惠', 'plus · 未知优惠力度', 'go · 未知优惠力度'})
+
+    def test_plan_batch_promo_counts_rollback_on_persistence_failure(self):
+        run, _ = db.create_account_inspection([1], mode='plan_check')
+        save = db.save_account_inspection
+        def fail_promo_write(run, **kwargs):
+            if run['promo_type_counts']:
+                raise OSError('promo write failed')
+            return save(run, **kwargs)
+        future = Future()
+        future.set_result({'ok': True, 'eligible_promo_campaigns': {'plus': {}}})
+        with patch.object(plan_service, 'enqueue_account_plan_check', return_value={'accepted': True, 'future': future}), \
+             patch.object(db, 'save_account_inspection', side_effect=fail_promo_write):
+            service._run(run)
+        result = db.list_account_inspections()['items'][0]
+        self.assertEqual(result['status'], 'failed')
+        self.assertEqual(result['promo_type_counts'], {})
+        self.assertEqual(result['plan_success_count'], 0)
+
+    def test_plan_batch_parser_unknown_does_not_count_no_promo(self):
+        from core.chatgpt_plan import parse_accounts_check
+        for item, expected in (({'account': {'plan_type': 'free'}}, 0),
+                               ({'account': {'plan_type': 'free'}, 'eligible_promo_campaigns': {}}, 1)):
+            parsed = parse_accounts_check({'accounts': {'default': item}})
+            for account_id in (1, 2):
+                run, _ = db.create_account_inspection([account_id], mode='plan_check')
+                future = Future()
+                future.set_result(parsed)
+                with patch.object(plan_service, 'enqueue_account_plan_check', return_value={'accepted': True, 'future': future}), \
+                     patch.object(service, '_check_live', return_value={'ok': True, 'plan_result': parsed}):
+                    service._run(run)
+                self.assertEqual(run['no_promo_count'], expected)
+
+    def test_plan_batch_progress_and_counts_are_saved_once_after_completion(self):
+        for account_id in (1, 2):
+            run, _ = db.create_account_inspection([account_id], mode='plan_check')
+            pending, entered = Future(), threading.Event()
+            def enqueue(**kwargs):
+                entered.set()
+                return {'accepted': True, 'future': pending}
+            def live(account, executor):
+                entered.set()
+                return pending.result()
+            with patch.object(plan_service, 'enqueue_account_plan_check', side_effect=enqueue), \
+                 patch.object(service, '_check_live', side_effect=live), \
+                 patch.object(db, 'save_account_inspection', wraps=db.save_account_inspection) as save:
+                thread = threading.Thread(target=service._run, args=(run,))
+                thread.start()
+                try:
+                    self.assertTrue(entered.wait(5))
+                    active = db.list_account_inspections()['active']
+                    self.assertEqual(active['checked_count'], 0)
+                    self.assertEqual(active['plan_success_count'], 0)
+                finally:
+                    result = {'ok': True, 'eligible_promo_campaigns': {}}
+                    pending.set_result(result if account_id == 1 else {'ok': True, 'plan_result': result})
+                    thread.join(5)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(save.call_count, 3)  # 启动、账号完成、任务结束。
+            self.assertEqual(run['checked_count'], 1)
+            self.assertEqual(run['invalid_count'], int(account_id == 2))
+
+    def test_plan_batch_failure_details_include_errors_and_survive_account_changes(self):
+        def rejected(**kwargs):
+            return {'accepted': False, 'error': 'queue busy'}
+        for response, enqueue in (({'ok': False, 'error': 'HTTP 503'}, None),
+                                  (None, rejected), (None, RuntimeError('transport failure'))):
+            for account_id in ((1, 2) if response else (1,)):
+                run, _ = db.create_account_inspection([account_id], mode='plan_check')
+                future = Future()
+                future.set_result(response)
+                with patch.object(plan_service, 'enqueue_account_plan_check',
+                                  side_effect=enqueue, return_value={'accepted': True, 'future': future}), \
+                     patch.object(service, '_check_live', return_value={'ok': True, 'plan_result': response}):
+                    service._run(run)
+                detail = db.list_account_inspection_failures(run['id'])
+                self.assertEqual(run['live_failed_count'], 0)
+                self.assertEqual(run['plan_failed_count'], 1)
+                self.assertEqual(run['plan_failure_details_count'], 1)
+                self.assertEqual(detail['total'], 1)
+                self.assertEqual(detail['items'][0]['status'], 'plan_check_failed')
+                self.assertIn('HTTP 503' if response else ('queue busy' if callable(enqueue) else 'transport failure'), detail['items'][0]['error'])
+                db.update_account_plan_check(acc_id=account_id, result={'ok': True, 'eligible_promo_campaigns': {}})
+                self.assertEqual(db.list_account_inspection_failures(run['id'])['items'], detail['items'])
+
+    def test_plan_batch_validation_and_api_defaults(self):
+        client = create_app(auth_code='plan-test').test_client()
+        with patch.object(service._EXECUTOR, 'submit') as submit:
+            for options in ({'date_from': 'bad'}, {'date_to': '2026-02-30'},
+                            {'date_from': True}, {'date_to': []}, {'mode': []},
+                            {'date_from': '2026-12-02', 'date_to': '2026-12-01'}):
+                response = client.post('/api/accounts/inspections',
+                                       json={'mode': 'plan_check', **options}, headers={'X-Auth-Code': 'plan-test'})
+                self.assertEqual(response.status_code, 400)
+            submit.assert_not_called()
+            response = client.post('/api/accounts/inspections', json={'mode': 'plan_check'},
+                                   headers={'X-Auth-Code': 'plan-test'})
+            self.assertEqual(response.status_code, 202)
+            self.assertEqual(response.get_json()['task']['archived'], '0')
+            self.assertEqual(response.get_json()['task']['total_count'], 4)
+
+    def test_plan_batch_expired_tokens_use_live_result_without_duplicate_plan(self):
+        run, _ = db.create_account_inspection([1, 2, 3, 4], mode='plan_check')
+        future = Future()
+        future.set_result({'ok': True, 'eligible_promo_campaigns': {'go': {'id': 'offer'}}})
+        def live(account, executor):
+            if account['id'] == 3:
+                return {'ok': False, 'error': 'login failed'}
+            return {'ok': True, 'plan_result': {'ok': account['id'] == 2, 'eligible_promo_campaigns': {}}}
+        with patch.object(plan_service, 'enqueue_account_plan_check', return_value={'accepted': True, 'future': future}) as plan, \
+             patch.object(service, '_check_live', side_effect=live) as check_live:
+            service._run(run)
+        self.assertEqual(plan.call_count, 1)
+        self.assertEqual(check_live.call_count, 3)
+        result = db.list_account_inspections()['items'][0]
+        for key, value in dict(status='completed', invalid_count=3, plan_success_count=2,
+                               plan_failed_count=1, live_failed_count=1, no_promo_count=1).items():
+            self.assertEqual(result[key], value)
+
+    def test_plan_batch_queue_rejection_is_failure_not_no_promo(self):
+        run, _ = db.create_account_inspection([1], mode='plan_check')
+        with patch.object(plan_service, 'enqueue_account_plan_check', return_value={'accepted': False, 'busy': True}), \
+             patch.object(service, '_check_live') as live:
+            service._run(run)
+        live.assert_not_called()
+        self.assertEqual(run['status'], 'completed')
+        self.assertEqual(run['plan_failed_count'], 1)
+        self.assertEqual(run['no_promo_count'], 0)
+
+    def test_plan_batch_remote_expiry_runs_live_once(self):
+        run, _ = db.create_account_inspection([1], mode='plan_check')
+        future = Future()
+        future.set_result({'ok': False, 'needs_live_check': True, 'http_status': 401})
+        with patch.object(plan_service, 'enqueue_account_plan_check', return_value={'accepted': True, 'future': future}), \
+             patch.object(service, '_check_live', return_value={'ok': True, 'plan_result': {
+                 'ok': True, 'eligible_promo_campaigns': {}}}) as live:
+            service._run(run)
+        self.assertEqual(live.call_count, 1)
+        self.assertEqual(run['invalid_count'], 1)
+        self.assertEqual(run['no_promo_count'], 1)
+        self.assertEqual(run['plan_failed_count'], 0)
+
+    def test_plan_batch_no_promo_only_counts_confirmed_success(self):
+        for result, expected in (({'ok': True, 'eligible_promo_campaigns': {}}, 1),
+                                 ({'ok': True}, 0),
+                                 ({'ok': False, 'eligible_promo_campaigns': {}}, 0),
+                                 ({'ok': True, 'eligible_promo_campaigns': {'go': {'id': 'offer'}}}, 0)):
+            with self.subTest(result=result):
+                run, _ = db.create_account_inspection([1], mode='plan_check')
+                future = Future()
+                future.set_result(result)
+                with patch.object(plan_service, 'enqueue_account_plan_check', return_value={'accepted': True, 'future': future}):
+                    service._run(run)
+                self.assertEqual(run['no_promo_count'], expected)
 
     def test_deactivated_is_skipped_before_token_check_and_saved_in_details(self):
         db._ensure_sqlite()
@@ -908,7 +1169,7 @@ class AccountInspectionTests(unittest.TestCase):
     def test_scope_api_validation_persistence_and_global_deduplication(self):
         app = create_app(auth_code='inspection-test')
         client = app.test_client()
-        headers = {'X-Auth-Code': 'inspection-test'}
+        headers = {'X-Auth-Code': 'inspection-test', 'Accept-Encoding': 'identity'}
         with patch.object(service._EXECUTOR, 'submit') as submit:
             for archived in ('bad', [], {}, None, 1):
                 response = client.post('/api/accounts/inspections', json={'archived': archived}, headers=headers)
@@ -1692,7 +1953,7 @@ print('acquired' if lease else 'busy', flush=True)
     def test_api_and_both_ui_templates(self):
         app = create_app(auth_code='inspection-test')
         client = app.test_client()
-        headers = {'X-Auth-Code': 'inspection-test'}
+        headers = {'X-Auth-Code': 'inspection-test', 'Accept-Encoding': 'identity'}
         self.assertEqual(client.post('/api/accounts/inspections').status_code, 401)
         with patch.object(service._EXECUTOR, 'submit'):
             response = client.post('/api/accounts/inspections', headers=headers)

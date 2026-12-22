@@ -44,6 +44,8 @@ from core.account_export import (
 from core.email_provider import (
     acquire_email,
     acquire_email_from_source,
+    clear_acquired_email_context,
+    get_acquired_email_context,
     parse_email_sources,
     release_email_if_unconsumed,
     wait_for_otp,
@@ -345,6 +347,8 @@ def _run_registration(
     credentials_saved = False
     password_saved = False
     registration_password = None
+    email_context = None
+    email_disposition = None
     try:
         # 纯协议驱动没有“邮箱输入框”可等待，因此在创建 BrowserSession 前领取。
         if not str(email or "").strip():
@@ -354,8 +358,11 @@ def _run_registration(
                     "或开启 USE_EMAIL_SERVICE 并从邮箱池领取。"
                 )
             email = acquire_email()
+            email_context = get_acquired_email_context(email) or None
             if on_email_acquired:
                 on_email_acquired(email)
+
+        email_context = email_context or get_acquired_email_context(email) or None
 
         # 创建浏览器会话（proxy=None 时自动从 config.PROXY_POOL 随机抽一个）
         fingerprint_seed = _protocol_registration_fingerprint_seed(email)
@@ -698,7 +705,7 @@ def _run_registration(
             except Exception as exc:
                 logger.error(f"2FA 设置失败: {exc}")
                 logger.debug("2FA 错误详情:", exc_info=True)
-                logger.warning("将继续保存账号信息（不含 TOTP secret），可后续手动设置")
+                logger.warning("将保留已落库的待确认 TOTP 材料；后续按原 enrollment 恢复，不重新绑定")
         else:
             logger.debug("已跳过 2FA 设置 (config.ENABLE_2FA=False)")
 
@@ -748,6 +755,16 @@ def _run_registration(
             logger.warning(
                 f"[Codex] 失败：{email}，原因={codex_result.get('message')}"
             )
+
+        # 独立 Codex 会话可能已用待确认密钥通过 MFA；不要用注册会话的旧状态覆盖。
+        if not totp_secret and isinstance(pending, dict) and pending:
+            from core import db
+            recovered = db.get_account_by_email(email) or {}
+            recovered_secret = recovered.get("totp_secret")
+            if isinstance(recovered_secret, str) and recovered_secret:
+                totp_secret = recovered_secret
+                session._registration_totp_secret = recovered_secret
+                session._pending_totp_enrollment = None
 
         # ==================== 阶段8: 持久化账号 ====================
         check_stop_requested()
@@ -841,27 +858,41 @@ def _run_registration(
     except Exception as e:
         logger.error(f"[失败] {email}: {type(e).__name__}: {e}")
         logger.debug("详细错误信息:", exc_info=True)
-        # 邮箱状态回收策略，三种情况：
+        # 邮箱状态回收策略：特殊注册错误停用；其余保留原有回收规则。
         #   1. 账号已废（account_deactivated 等）：邮箱素材本身不可用，标 failed 直接剔除。
         #   2. 创建接口通过后失败：远端已消耗这个邮箱，直接废弃，避免重复注册。
         #   3. 创建接口通过前的普通失败：邮箱还可以下次继续尝试，放回 available。
-        from core.openai_auth import AccountUnusableError
+        from core.openai_auth import AccountUnusableError, RegistrationInvalidAuthStepError
+        from core.generic_api_mail_client import GenericApiInvalidKeyError
         account_dead = isinstance(e, AccountUnusableError)
+        context_options = {"context": email_context} if email_context else {}
         try:
             if email:
-                from core.email_provider import release_email
+                from core.email_provider import release_email, resolve_email_source
                 if account_dead:
                     src = release_email(
                         email, status="failed",
-                        note=f"账号已废弃，邮箱不可用: {str(e)[:180]}",
+                        note=f"账号已废弃，邮箱不可用: {str(e)[:180]}", **context_options,
                     )
                     logger.warning(f"[邮箱:{src}] {email} 账号已废弃，标记为 failed，不再重新注册")
+                elif isinstance(e, (RegistrationInvalidAuthStepError, GenericApiInvalidKeyError)) and ((email_context or {}).get("source") or resolve_email_source(email)) == "generic_api":
+                    disable_note = ("取码接口返回 HTTP 403 无效的 API Key，自动停用"
+                                    if isinstance(e, GenericApiInvalidKeyError) else
+                                    "user/register 返回 HTTP 400 invalid_auth_step，自动停用")
+                    email_disposition = {**(email_context or {}), "email": email, "source": "generic_api",
+                                         "status": "disabled", "applied": False, "note": disable_note}
+                    src = release_email(
+                        email, status="disabled",
+                        note=disable_note, context=email_disposition,
+                    )
+                    email_disposition["applied"] = True
+                    logger.warning("[邮箱:%s] %s %s，不再放回可用池", src, email, disable_note)
                 elif credentials_saved or password_saved or resume_registration:
                     logger.info("[注册] 已保存可恢复凭证，保留账号和邮箱状态供继续注册/补跑：%s", email)
                 elif create_acknowledged:
                     src = release_email(
                         email, status="failed",
-                        note=f"创建接口已通过但后续失败，已废弃: {str(e)[:180]}",
+                        note=f"创建接口已通过但后续失败，已废弃: {str(e)[:180]}", **context_options,
                     )
                     logger.warning(f"[邮箱:{src}] {email} 已创建但后续失败，标记为 failed，不再重新注册")
                 elif early_email_allocated and session is None:
@@ -869,14 +900,20 @@ def _run_registration(
                     if not isinstance(e, StopRequested):
                         release_email_if_unconsumed(email, note=f"上次失败: {str(e)[:180]}")
                 else:
-                    src = release_email(email, status="available", note=f"上次失败: {str(e)[:180]}")
+                    src = release_email(email, status="available", note=f"上次失败: {str(e)[:180]}", **context_options)
                     logger.info(f"[邮箱:{src}] {email} 已恢复 available")
         except Exception:
-            pass
+            logger.exception("[邮箱] 状态写回失败；保留原错误和处置意图，禁止停用失败后回收为可用")
         if isinstance(e, StopRequested):
             raise
-        return {"success": False, "email": email, "error": str(e)}
+        result = {"success": False, "email": email, "error": str(e)}
+        if email_context:
+            result["email_context"] = email_context
+        if email_disposition:
+            result["email_disposition"] = email_disposition
+        return result
     finally:
+        clear_acquired_email_context()
         # 登录态预热是同步的；Codex 使用独立会话，此处可释放连接池/代理中继。
         try:
             close_browser_session(session)

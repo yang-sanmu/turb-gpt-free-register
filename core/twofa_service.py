@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import json
 import threading
+import uuid
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -153,6 +154,7 @@ def _restore_registration_enrollment(session, account_id: int, email: str, acces
 def _run_twofa(
     *, account_id: int, email: str, access_token: str, proxy: str | None,
     trigger: str, respect_worker_limit: bool = True,
+    run_id: str | None = None,
 ) -> dict:
     global _OUTSTANDING
     fh: logging.FileHandler | None = None
@@ -162,11 +164,10 @@ def _run_twofa(
     thread_name = threading.current_thread().name
     try:
         with _LOCK:
-            if respect_worker_limit:
-                while len(_RUNNING) >= _WORKERS:
-                    _LOCK.wait()
+            while (respect_worker_limit and len(_RUNNING) >= _WORKERS) or int(account_id) in _RUNNING:
+                _LOCK.wait()
             _RUNNING.add(int(account_id))
-        if not db.mark_account_totp_setup_running(account_id):
+        if not db.mark_account_totp_setup_running(account_id, **({"run_id": run_id} if run_id is not None else {})):
             return {"ok": False, "status": "failed", "error": "账号已删除或 2FA 状态已被重置"}
         log_file = log_path(email)
         log_file.parent.mkdir(parents=True, exist_ok=True)
@@ -192,17 +193,22 @@ def _run_twofa(
             secret = setup_2fa(session, email, access_token=access_token, prefer_inline=True)
         else:
             secret = setup_2fa(session, email, access_token=access_token)
-        db.update_account_totp_secret(
+        if not db.update_account_totp_secret(
             account_id,
             {"ok": True, "status": "success", "totp_secret": secret, "message": "2FA 设置完成"},
-        )
-        _append_log(email, f"[2FA] 完成：secret={secret[:4]}...{secret[-4:]}")
+            expected_run_id=run_id,
+        ):
+            return {"ok": False, "status": "stopped", "error": "账号已删除或任务占位已变更，结果未写入"}
+        try:
+            _append_log(email, f"[2FA] 完成：secret={secret[:4]}...{secret[-4:]}")
+        except Exception:
+            logger.warning("[2FA] 已保存成功结果，但完成日志写入失败", exc_info=True)
         logger.info("[2FA] 完成：email=%s secret=%s...%s", email, secret[:4], secret[-4:])
         return {"ok": True, "status": "success", "totp_secret": secret, "message": "2FA 设置完成"}
     except Exception as exc:
         result = {"ok": False, "status": "failed", "error": f"{type(exc).__name__}: {str(exc)[:500]}"}
         try:
-            db.update_account_totp_secret(account_id, result)
+            db.update_account_totp_secret(account_id, result, expected_run_id=run_id)
         except Exception:
             logger.exception("[2FA] 写回失败状态失败: account_id=%s", account_id)
         try:
@@ -271,28 +277,42 @@ def enqueue_account_totp_setup(
         if executor is None and _OUTSTANDING >= _QUEUE_LIMIT:
             return {"accepted": False, "busy": False, "queue_full": True, "error": "2FA 队列已满，请稍后重试"}
         _OUTSTANDING += 1
+    claimed = False
+    run_id = uuid.uuid4().hex
     try:
-        claimed = db.claim_account_totp_setup(acc_id=account_id, trigger=trigger)
-    except BaseException:
-        _release_outstanding()
-        raise
-    if not claimed:
-        _release_outstanding()
-        return {"accepted": False, "busy": True, "error": "该账号正在设置 2FA"}
-
-    _append_log(email, f"[2FA] 已入队 account_id={account_id} trigger={trigger}", clear=True)
-    try:
-        future = (executor or _EXECUTOR).submit(
-            _run_twofa,
-            account_id=account_id,
-            email=email,
-            access_token=access_token,
-            proxy=proxy,
-            trigger=str(trigger or "manual"),
-            respect_worker_limit=executor is None,
+        if not db.claim_account_totp_setup(acc_id=account_id, trigger=trigger, run_id=run_id):
+            _release_outstanding()
+            return {"accepted": False, "busy": True, "error": "该账号正在设置 2FA"}
+        claimed = True
+        _append_log(email, f"[2FA] 已入队 account_id={account_id} trigger={trigger}", clear=True)
+        submit_kwargs = dict(
+            account_id=account_id, email=email, access_token=access_token,
+            proxy=proxy, trigger=str(trigger or "manual"), run_id=run_id,
         )
+        if executor is not None:
+            submit_kwargs["respect_worker_limit"] = False
+        future = (executor or _EXECUTOR).submit(_run_twofa, **submit_kwargs)
+        future.add_done_callback(lambda done: _release_cancelled(done, account_id, run_id))
         return {"accepted": True, "busy": False, "future": future, "log_path": str(log_path(email))}
-    except Exception as exc:
-        _release_outstanding()
-        db.update_account_totp_secret(account_id, {"ok": False, "status": "failed", "error": f"{type(exc).__name__}: {exc}"})
+    except BaseException as exc:
+        try:
+            if claimed:
+                db.update_account_totp_secret(account_id, {"ok": False, "status": "failed", "error": f"{type(exc).__name__}: {exc}"}, expected_run_id=run_id)
+        except Exception:
+            logger.exception("[2FA] 提交失败状态写回异常: account_id=%s", account_id)
+        finally:
+            _release_outstanding()
+        if not isinstance(exc, Exception):
+            raise
         return {"accepted": False, "busy": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def _release_cancelled(future, account_id, run_id):
+    if not future.cancelled():
+        return
+    try:
+        db.update_account_totp_secret(account_id, {"ok": False, "status": "failed", "error": "任务在执行前取消"}, expected_run_id=run_id)
+    except Exception:
+        logger.exception("[2FA] 取消状态写回失败: account_id=%s", account_id)
+    finally:
+        _release_outstanding()

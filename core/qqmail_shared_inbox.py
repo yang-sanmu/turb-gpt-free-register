@@ -574,14 +574,22 @@ def _fetch_via_monkeypatched_search(
     while _qq.time.monotonic() < deadline_mono:
         _qq._check_task_stop()
         mail = None
+        had_error = False
         try:
             mail = _qq._connect_imap(deadline=deadline_mono)
             messages = _qq._search_messages(mail, after_dt=after_dt)
         except Exception as exc:
+            had_error = True
             logger.warning(f"[QQMail] IMAP 取件失败: {exc}")
             messages = []
         finally:
-            _qq._disconnect_imap(mail)
+            if mail is not None and not had_error:
+                try:
+                    mail.logout()
+                except Exception:
+                    _qq._disconnect_imap(mail)
+            else:
+                _qq._disconnect_imap(mail)
 
         _qq._check_task_stop()
         otp, new_ts, subj = _pick_best_otp_from_messages(messages, target_lower, after_ts, best_ts)

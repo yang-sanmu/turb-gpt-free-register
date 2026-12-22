@@ -21,12 +21,17 @@ from urllib.parse import urlparse
 from flask import Flask, Response, jsonify, make_response, render_template, request
 import pyotp
 
-from core import account_inspection_service, codex_retry_service, db, plan_check_service, extract_link_service, codex_agent_service, live_check_service
+from core import account_inspection_service, codex_batch_service, codex_retry_service, db, plan_check_service, extract_link_service, codex_agent_service, live_check_service
 from webui.auth import init_auth, register_auth_routes
+from core.log_tail import read_log_tail
 from core import registration_service as svc
 from webui import config_editor
 
 logger = logging.getLogger(__name__)
+
+_PREPARED_DOWNLOAD_MAX_BYTES = 64 * 1024 * 1024
+_PREPARED_DOWNLOAD_MAX_ITEMS = 16
+_PREPARED_DOWNLOAD_TTL = 600
 
 _POOL_SOURCE_VALUES = frozenset(("all", "outlook", "generic_api", "imap", "cloudflare_domain"))
 
@@ -258,13 +263,7 @@ def _job_status_counts(rows: list[dict]) -> dict:
 
 
 def _read_log_tail(path, *, max_bytes: int, default_running: bool = False, running_fn=None) -> dict:
-    if not path.exists():
-        return {"ok": True, "log": "", "running": bool(default_running)}
-    size = path.stat().st_size
-    with path.open("rb") as f:
-        if size > max_bytes:
-            f.seek(size - max_bytes)
-        content = f.read().decode("utf-8", errors="replace")
+    content = read_log_tail(path, max_bytes)
     running = bool(default_running)
     if callable(running_fn):
         try:
@@ -276,22 +275,20 @@ def _read_log_tail(path, *, max_bytes: int, default_running: bool = False, runni
 def create_app(auth_code: str | None = None) -> Flask:
     app = Flask(__name__, template_folder="templates")
     _prepared_downloads: dict[str, dict] = {}
+    _prepared_download_lock = threading.Lock()
 
     @app.after_request
     def _compress_json_response(response: Response):
         """默认对 JSON API 响应启用 gzip，减少本地前端拉取大列表的传输体积。"""
         accept_encoding = (request.headers.get("Accept-Encoding") or "").lower()
-        # 默认开启 gzip：浏览器会自动带 gzip；本地脚本未带 Accept-Encoding 时也压缩。
-        # 只有客户端明确声明 identity 且没有 gzip 时，才按明文返回。
-        gzip_allowed = ("gzip" in accept_encoding) or (not accept_encoding)
-        if (
-            response.direct_passthrough
-            or response.headers.get("Content-Encoding")
-            or not gzip_allowed
-        ):
+        # 保留未声明编码时的既有行为；显式 gzip;q=0 / *;q=0 必须拒绝压缩。
+        gzip_allowed = not accept_encoding or request.accept_encodings.quality("gzip") > 0
+        if response.direct_passthrough or response.headers.get("Content-Encoding"):
             return response
-        mimetype = (response.mimetype or "").lower()
-        if mimetype != "application/json":
+        if (response.mimetype or "").lower() != "application/json":
+            return response
+        response.vary.add("Accept-Encoding")
+        if not gzip_allowed:
             return response
         data = response.get_data()
         if not data or len(data) < 1024:
@@ -302,28 +299,38 @@ def create_app(auth_code: str | None = None) -> Flask:
         response.set_data(compressed)
         response.headers["Content-Encoding"] = "gzip"
         response.headers["Content-Length"] = str(len(compressed))
-        vary = response.headers.get("Vary")
-        response.headers["Vary"] = "Accept-Encoding" if not vary else f"{vary}, Accept-Encoding"
         return response
 
     def _put_prepared_download(content: bytes, filename: str, mimetype: str = "application/zip") -> str:
-        now = time.time()
-        # 顺手清理 10 分钟前的临时下载，避免内存堆积。
-        for k, v in list(_prepared_downloads.items()):
-            if now - float(v.get("created_at") or 0) > 600:
-                _prepared_downloads.pop(k, None)
+        content = bytes(content)
+        if len(content) > _PREPARED_DOWNLOAD_MAX_BYTES:
+            raise ValueError("临时下载超过 64 MiB，请减少账号数量后分批导出")
+        now = time.monotonic()
         download_id = uuid.uuid4().hex
-        _prepared_downloads[download_id] = {
-            "content": bytes(content),
-            "filename": filename,
-            "mimetype": mimetype,
-            "created_at": now,
-        }
+        with _prepared_download_lock:
+            for key, item in list(_prepared_downloads.items()):
+                if now - item["created_at"] >= _PREPARED_DOWNLOAD_TTL:
+                    _prepared_downloads.pop(key, None)
+            while _prepared_downloads and (
+                len(_prepared_downloads) >= _PREPARED_DOWNLOAD_MAX_ITEMS
+                or sum(len(item["content"]) for item in _prepared_downloads.values()) + len(content) > _PREPARED_DOWNLOAD_MAX_BYTES
+            ):
+                _prepared_downloads.pop(next(iter(_prepared_downloads)))
+            _prepared_downloads[download_id] = {
+                "content": content, "filename": filename, "mimetype": mimetype, "created_at": now,
+            }
         return download_id
 
     @app.get("/api/downloads/<download_id>")
     def api_prepared_download(download_id: str):
-        item = _prepared_downloads.pop(str(download_id or ""), None)
+        key = str(download_id or "")
+        with _prepared_download_lock:
+            item = _prepared_downloads.get(key)
+            if item and time.monotonic() - item["created_at"] >= _PREPARED_DOWNLOAD_TTL:
+                _prepared_downloads.pop(key, None)
+                item = None
+            if item and request.method != "HEAD":
+                _prepared_downloads.pop(key, None)
         if not item:
             return jsonify({"ok": False, "error": "下载已过期或不存在，请重新生成"}), 404
         content = item.get("content") or b""
@@ -344,7 +351,39 @@ def create_app(auth_code: str | None = None) -> Flask:
 
     init_auth(app, auth_code=auth_code)
     register_auth_routes(app)
-    with account_inspection_service.startup_recovery_guard() as can_recover:
+
+    @app.before_request
+    def validate_json_object():
+        # SUB 导出自行限量读取 stream；不能预先解析并耗尽上传流。
+        if not request.path.startswith("/api/") or request.endpoint == "api_accounts_sub_json_export":
+            return None
+        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+            if request.is_json:
+                if not isinstance(request.get_json(silent=True), dict):
+                    return jsonify({"ok": False, "error": "请求体必须为有效 JSON 对象"}), 400
+            elif request.mimetype not in ("application/x-www-form-urlencoded", "multipart/form-data") and request.get_data():
+                return jsonify({"ok": False, "error": "请求体必须使用 JSON 对象"}), 400
+
+    @app.before_request
+    def validate_integer_parameters():
+        if not request.path.startswith("/api/"):
+            return None
+        maximum = 2**63 - 1
+        bounds = {"page": (1, maximum // 500), "page_size": (1, 500), "limit": (1, 5000),
+                  "offset": (0, maximum), "after": (0, maximum)}
+        for key, (lower, upper) in bounds.items():
+            for raw in request.args.getlist(key):
+                try:
+                    value = int(raw)
+                    if not lower <= value <= upper:
+                        raise ValueError()
+                except (ValueError, TypeError):
+                    return jsonify({"ok": False, "error": f"{key} 必须为 {lower}–{upper} 的整数"}), 400
+        for value in (request.view_args or {}).values():
+            if isinstance(value, int) and not 0 <= value <= maximum:
+                return jsonify({"ok": False, "error": "ID 超出支持范围"}), 400
+
+    with account_inspection_service.app_startup_recovery_guard() as can_recover:
         if can_recover:
             recovered_registration_jobs = db.recover_interrupted_registration_jobs()
             if recovered_registration_jobs:
@@ -364,6 +403,7 @@ def create_app(auth_code: str | None = None) -> Flask:
             if recovered_one_stops:
                 logger.warning("已恢复 %s 个因 WebUI 重启中断的一条龙任务", recovered_one_stops)
             db.recover_interrupted_account_inspections()
+            codex_batch_service.recover_interrupted()
             recovered_live_checks = db.recover_interrupted_live_checks()
             if recovered_live_checks:
                 logger.warning("已恢复 %s 个因 WebUI 重启中断的查活状态", recovered_live_checks)
@@ -402,6 +442,113 @@ def create_app(auth_code: str | None = None) -> Flask:
         if requested_ui in {"legacy", "modern"}:
             resp.set_cookie("ui_mode", ui_mode, max_age=60 * 60 * 24 * 365, samesite="Lax")
         return resp
+
+    @app.get("/sms-pool")
+    def local_sms_pool_page():
+        response = make_response(render_template("sms_local_pool.html"))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/exports")
+    def account_export_page():
+        response = make_response(render_template("account_export.html"))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/codex-batches")
+    def codex_batch_page():
+        response = make_response(render_template("codex_batches.html"))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/api/codex/batch-exclusions")
+    def api_codex_batch_exclusions():
+        try:
+            page = int(request.args.get("page", 1))
+            limit = int(request.args.get("limit", 50))
+            if page < 1 or not 1 <= limit <= 100:
+                raise ValueError()
+        except (TypeError, ValueError):
+            return jsonify({"error": "page 必须为正整数，limit 必须为 1–100"}), 400
+        return jsonify(db.codex_batch_exclusions(page, limit))
+
+    @app.post("/api/codex/batch-exclusions/clear")
+    def api_codex_batch_exclusions_clear():
+        data = request.get_json(silent=True)
+        ids = data.get("account_ids") if isinstance(data, dict) else None
+        if (not isinstance(ids, list) or not 1 <= len(ids) <= 500
+                or any(type(i) is not int or i <= 0 for i in ids)):
+            return jsonify({"error": "account_ids 必须是 1–500 个正整数 ID"}), 400
+        return jsonify(ok=True, cleared=db.clear_codex_batch_exclusions(list(dict.fromkeys(ids))))
+
+    @app.get("/api/codex/batches")
+    def api_codex_batches():
+        try:
+            page = int(request.args.get("page", 1))
+            limit = int(request.args.get("limit", 50))
+            if page < 1 or not 1 <= limit <= 100:
+                raise ValueError()
+        except (TypeError, ValueError):
+            return jsonify({"error": "page 必须为正整数，limit 必须为 1–100 的整数"}), 400
+        return jsonify(codex_batch_service.batch_history(page=page, limit=limit))
+
+    @app.post("/api/codex/batches")
+    def api_codex_batch_start():
+        try:
+            return jsonify(codex_batch_service.start(request.get_json(silent=True))), 202
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        except RuntimeError as exc:
+            return jsonify({"error": str(exc)}), 409
+
+    @app.get("/api/codex/batches/<int:batch_id>")
+    def api_codex_batch_detail(batch_id):
+        try:
+            after = max(0, int(request.args.get("after", 0)))
+            limit = max(1, min(200, int(request.args.get("limit", 100))))
+        except (TypeError, ValueError):
+            return jsonify({"error": "分页参数必须为整数"}), 400
+        try:
+            batch = codex_batch_service.get_batch(batch_id, after=after, limit=limit,
+                                                   status_filter=request.args.get('status', 'all'))
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        if batch is None:
+            return jsonify({"error": "批次不存在"}), 404
+        return jsonify(batch)
+
+    @app.delete("/api/codex/batches/<int:batch_id>")
+    def api_codex_batch_delete(batch_id):
+        try:
+            deleted = codex_batch_service.delete_batch(batch_id)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 409
+        if not deleted:
+            return jsonify({"error": "批次不存在或已删除"}), 404
+        return jsonify({"ok": True, "message": "已删除批次及本批邮箱记录，不影响账号和凭据"})
+
+    @app.post("/api/codex/batches/<int:batch_id>/stop")
+    def api_codex_batch_stop(batch_id):
+        try:
+            accepted = codex_batch_service.stop(batch_id, require_batch=True)
+        except LookupError as exc:
+            return jsonify({"error": str(exc)}), 404
+        return jsonify({"ok": True, "message": "已请求停止，等待在途任务退出" if accepted else "批次已结束"})
+
+    @app.get("/api/codex/batches/<int:batch_id>/emails")
+    def api_codex_batch_emails(batch_id):
+        try:
+            emails = codex_batch_service.email_list(batch_id, status_filter=request.args.get('status', 'all'),
+                                                     require_batch=True)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        except LookupError as exc:
+            return jsonify({"error": str(exc)}), 404
+        response = make_response(emails)
+        response.headers["Content-Type"] = "text/plain; charset=utf-8"
+        response.headers["Content-Disposition"] = f'attachment; filename="codex-batch-{batch_id}-emails.txt"'
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     # ----------------------------------------------------------
     # 统计概览
@@ -908,7 +1055,8 @@ def create_app(auth_code: str | None = None) -> Flask:
 
     def inspection_request_options(data):
         allowed = {"workers", "archived", "mode", "scope", "account_ids", "filters", "source_inspection_id",
-                   "email_source", "skip_same_domain", "email_domains", "reset_if_exists"}
+                   "email_source", "skip_same_domain", "email_domains", "reset_if_exists",
+                   "auto_live_on_invalid", "date_from", "date_to"}
         if set(data) - allowed:
             raise ValueError("请求含未知任务参数")
         return data
@@ -1701,7 +1849,10 @@ def create_app(auth_code: str | None = None) -> Flask:
         buf.seek(0)
         zip_bytes = buf.getvalue()
         if isinstance(data, dict) and data.get("prepare"):
-            download_id = _put_prepared_download(zip_bytes, dl_name, "application/zip")
+            try:
+                download_id = _put_prepared_download(zip_bytes, dl_name, "application/zip")
+            except ValueError as exc:
+                return jsonify({"ok": False, "error": str(exc)}), 413
             return jsonify({
                 "ok": True,
                 "prepared": True,
@@ -1750,6 +1901,27 @@ def create_app(auth_code: str | None = None) -> Flask:
             source=source, status=status, q=q, limit=max(1, int(limit or 1)), offset=0
         )
         return jsonify(result["items"])
+
+    @app.post("/api/accounts/sub-json-export")
+    def api_accounts_sub_json_export():
+        """按 SUB JSON 中的邮箱匹配本地账号，仅返回导出内容，不写账号或 Token。"""
+        from core.sub_json_export import MAX_JSON_BYTES, export_accounts
+        if request.content_length is not None and request.content_length > MAX_JSON_BYTES:
+            return jsonify({"ok": False, "error": "JSON 文件不能超过 10 MiB"}), 413
+        raw = request.stream.read(MAX_JSON_BYTES + 1)
+        if len(raw) > MAX_JSON_BYTES:
+            return jsonify({"ok": False, "error": "JSON 文件不能超过 10 MiB"}), 413
+        try:
+            payload = json.loads(raw)
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            return jsonify({"ok": False, "error": "文件不是有效的 JSON"}), 400
+        try:
+            result = export_accounts(payload)
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        response = jsonify({"ok": True, **result})
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.post("/api/outlook/import")
     def api_outlook_import():
@@ -2333,16 +2505,13 @@ def create_app(auth_code: str | None = None) -> Flask:
                 skipped.append({"filename": fname, "reason": f"{type(exc).__name__}: {exc}"})
         return jsonify({"ok": True, "deleted": deleted, "deleted_count": len(deleted), "skipped": skipped})
 
-    def _reserve_codex_retry(email: str) -> bool:
-        """进程内防重复占位；成功返回 True。"""
+    def _reserve_codex_retry(email: str) -> str | None:
+        """进程内防重复占位；成功返回本次任务标识。"""
         return codex_retry_service.reserve(email)
 
-    def _release_codex_retry(email: str) -> None:
-        codex_retry_service.release(email)
-
-    def _run_codex_retry_worker(email: str, *, batch_label: str | None = None, clear_log: bool = True) -> None:
+    def _run_codex_retry_worker(email: str, *, reservation: str, batch_label: str | None = None, clear_log: bool = True, reload_config: bool = True) -> None:
         """执行一个账号的 Codex 补跑。调用前必须已经 reserve。"""
-        codex_retry_service.run_worker(email, batch_label=batch_label, clear_log=clear_log)
+        codex_retry_service.run_worker(email, reservation=reservation, batch_label=batch_label, clear_log=clear_log, reload_config=reload_config)
 
 
     @app.post("/api/codex/stop")
@@ -2423,11 +2592,11 @@ def create_app(auth_code: str | None = None) -> Flask:
 
         new_status = "" if raw_status == "empty" else raw_status
         err = None if raw_status == "empty" else "用户手动重置补跑中状态"
-        ok = db.update_account_codex_status(email, new_status, err)
+        ok = codex_retry_service.reset_status(email, new_status, err)
+        if ok is None:
+            return jsonify({"ok": False, "error": "补跑线程尚未退出，请先停止并等待结束"}), 409
         if not ok:
             return jsonify({"ok": False, "error": f"账号不存在: {email}"}), 404
-
-        _release_codex_retry(email)
 
         try:
             log_path = codex_retry_service.log_path(email)
@@ -2470,16 +2639,23 @@ def create_app(auth_code: str | None = None) -> Flask:
             return jsonify({"ok": False, "error": "账号注册未完成，请先点击继续注册"}), 409
         if (acc.get("live_check_status") or "") == "deactivated":
             return jsonify({"ok": False, "error": "账号已废号，不能补跑 Codex"}), 409
-        if not _reserve_codex_retry(email):
+        reservation = _reserve_codex_retry(email)
+        if not reservation:
             return jsonify({"ok": False, "error": "该账号正在补跑中，请稍候"}), 409
-
-        db.update_account_codex_status(email, "retrying", None)
-        threading.Thread(
-            target=_run_codex_retry_worker,
-            kwargs={"email": email, "clear_log": True},
-            name=f"codex-retry-{email}",
-            daemon=True,
-        ).start()
+        try:
+            if not codex_retry_service._write_status(email, reservation, "retrying"):
+                raise RuntimeError("任务已取消或账号已删除")
+            threading.Thread(
+                target=_run_codex_retry_worker,
+                kwargs={"email": email, "reservation": reservation, "clear_log": True},
+                name=f"codex-retry-{email}", daemon=True,
+            ).start()
+        except Exception as exc:
+            try:
+                codex_retry_service.fail_submission(email, reservation, f"提交失败：{type(exc).__name__}: {exc}")
+            except Exception:
+                logger.exception("[Codex 补跑] 提交失败状态写回失败")
+            return jsonify({"ok": False, "error": "补跑提交失败，请重试"}), 500
         return jsonify({"ok": True, "message": "已在后台开始补跑，~1-2 分钟后刷新查看"})
 
     @app.post("/api/codex/retry-bulk")
@@ -2523,45 +2699,68 @@ def create_app(auth_code: str | None = None) -> Flask:
             if db._matches_codex_status_filter(acc, "password_registered"):
                 skipped.append({"id": acc_id, "email": email, "reason": "注册未完成，请先继续注册"})
                 continue
+            if acc.get("codex_batch_excluded"):
+                skipped.append({"id": acc_id, "email": email, "reason": "账号已排除 Codex 批次，请先手动清除标记"})
+                continue
             if (acc.get("live_check_status") or "") == "deactivated":
                 skipped.append({"id": acc_id, "email": email, "reason": "账号已废号"})
-                continue
-            if not _reserve_codex_retry(email):
-                skipped.append({"id": acc_id, "email": email, "reason": "正在补跑中"})
                 continue
             selected.append({"id": acc_id, "email": email})
 
         if not selected:
             return jsonify({"ok": False, "error": "没有可补跑的账号", "skipped": skipped}), 409
 
-        batch_id = _dt.now().strftime("%Y%m%d-%H%M%S")
-        for item in selected:
-            email = item["email"]
-            db.update_account_codex_status(email, "retrying", None)
-            log_path = codex_retry_service.log_path(email)
-            log_path.parent.mkdir(parents=True, exist_ok=True)
-            log_path.write_text(
-                f"{_dt.now().strftime('%H:%M:%S')} [INFO] [Codex 批量补跑] 已加入批量任务 batch={batch_id} workers={workers}，等待线程执行\n",
-                encoding="utf-8",
-            )
+        batch_id = uuid.uuid4().hex[:12]
+
+        def _cleanup(items, error):
+            for item in items:
+                try:
+                    codex_retry_service.fail_submission(item["email"], item["reservation"], error)
+                except Exception:
+                    logger.exception("[Codex 批量补跑] 清理提交失败任务失败 email=%s", item["email"])
 
         def _bulk_runner(items: list[dict], max_workers: int, batch: str):
-            logger.info(f"[Codex 批量补跑] 启动 batch={batch} count={len(items)} workers={max_workers}")
-            with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix=f"codex-bulk-{batch}") as ex:
-                futures = [ex.submit(_run_codex_retry_worker, it["email"], batch_label=f"{batch} #{idx}/{len(items)}", clear_log=False) for idx, it in enumerate(items, 1)]
-                for fut in as_completed(futures):
-                    try:
-                        fut.result()
-                    except Exception:
-                        logger.exception(f"[Codex 批量补跑] 子任务异常 batch={batch}")
-            logger.info(f"[Codex 批量补跑] 完成 batch={batch}")
+            try:
+                codex_retry_service.reload_settings()
+                with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix=f"codex-bulk-{batch}") as ex:
+                    futures = [ex.submit(_run_codex_retry_worker, it["email"], reservation=it["reservation"],
+                                         batch_label=f"{batch} #{idx}/{len(items)}", clear_log=False, reload_config=False)
+                               for idx, it in enumerate(items, 1)]
+                    for fut in as_completed(futures):
+                        try:
+                            fut.result()
+                        except Exception:
+                            logger.exception("[Codex 批量补跑] 子任务异常 batch=%s", batch)
+            except Exception:
+                logger.exception("[Codex 批量补跑] 调度异常 batch=%s", batch)
+            finally:
+                _cleanup(items, "批量调度未完成，请重试")
 
-        threading.Thread(
-            target=_bulk_runner,
-            args=(selected, workers, batch_id),
-            name=f"codex-bulk-dispatch-{batch_id}",
-            daemon=True,
-        ).start()
+        reserved = []
+        try:
+            for item in selected:
+                email = item["email"]
+                reservation = _reserve_codex_retry(email)
+                if not reservation:
+                    skipped.append({**item, "reason": "正在补跑中"})
+                    continue
+                reserved.append({**item, "reservation": reservation})
+                if not codex_retry_service._write_status(email, reservation, "retrying"):
+                    raise RuntimeError("任务已取消或账号已删除")
+                log_path = codex_retry_service.log_path(email)
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                log_path.write_text(
+                    f"{_dt.now().strftime('%H:%M:%S')} [INFO] [Codex 批量补跑] 已加入批量任务 batch={batch_id} workers={workers}，等待线程执行\n",
+                    encoding="utf-8",
+                )
+            if not reserved:
+                return jsonify({"ok": False, "error": "没有可补跑的账号", "skipped": skipped}), 409
+            threading.Thread(target=_bulk_runner, args=(reserved, workers, batch_id),
+                             name=f"codex-bulk-dispatch-{batch_id}", daemon=True).start()
+        except Exception as exc:
+            _cleanup(reserved, f"提交失败：{type(exc).__name__}: {exc}")
+            return jsonify({"ok": False, "error": "批量补跑提交失败，请重试", "skipped": skipped}), 500
+        selected = [{"id": item["id"], "email": item["email"]} for item in reserved]
         return jsonify({
             "ok": True,
             "message": f"已开始批量补跑 {len(selected)} 个账号，并发 {workers}",
@@ -2578,19 +2777,8 @@ def create_app(auth_code: str | None = None) -> Flask:
         if not email:
             return jsonify({"ok": False, "error": "email 为空"}), 400
         p = codex_retry_service.log_path(email)
-        if not p.exists():
-            return jsonify({"ok": True, "log": "", "running": False})
-        max_bytes = 50_000
-        size = p.stat().st_size
-        with p.open("rb") as f:
-            if size > max_bytes:
-                f.seek(size - max_bytes)
-            content = f.read().decode("utf-8", errors="replace")
-        return jsonify({
-            "ok": True,
-            "log": content,
-            "running": codex_retry_service.is_retrying(email),
-        })
+        return jsonify(_read_log_tail(p, max_bytes=50_000,
+                                     running_fn=lambda: codex_retry_service.is_retrying(email)))
 
     @app.get("/api/accounts/live-check-log")
     def api_account_live_check_log():
@@ -3028,6 +3216,59 @@ def create_app(auth_code: str | None = None) -> Flask:
     @app.get("/api/config")
     def api_config_get():
         return jsonify(config_editor.get_config())
+
+    @app.get("/api/sms/local/pool")
+    def api_local_sms_pool():
+        from core import local_sms_pool
+        try:
+            result = local_sms_pool.list_numbers(request.args.get("status", ""),
+                int(request.args.get("limit", 100)), int(request.args.get("offset", 0)))
+            return jsonify({"ok": True, **result})
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.post("/api/sms/local/import")
+    def api_local_sms_import():
+        from core import local_sms_pool
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"ok": False, "error": "请提交 JSON 对象"}), 400
+        try:
+            return jsonify({"ok": True, **local_sms_pool.import_numbers(data.get("text"))})
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.get("/api/sms/local/export")
+    def api_local_sms_export():
+        from core import local_sms_pool
+        status = request.args.get("status", "")
+        try:
+            chunks = local_sms_pool.export_numbers(status)
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        return Response(chunks, content_type="text/plain; charset=utf-8", headers={
+            "Content-Disposition": f'attachment; filename="sms-pool-{status or "all"}.txt"',
+            "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+        })
+
+    @app.post("/api/sms/local/delete")
+    def api_local_sms_delete():
+        from core import local_sms_pool
+        data = request.get_json(silent=True) or {}
+        if data.get("confirm") is not True:
+            return jsonify({"ok": False, "error": "请确认删除选中的号码"}), 400
+        try:
+            return jsonify({"ok": True, "deleted": local_sms_pool.delete_numbers(data.get("ids"))})
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.post("/api/sms/local/clear")
+    def api_local_sms_clear():
+        from core import local_sms_pool
+        data = request.get_json(silent=True) or {}
+        if data.get("confirm") != "清空号池":
+            return jsonify({"ok": False, "error": "请输入“清空号池”以确认删除全部号码"}), 400
+        return jsonify({"ok": True, "deleted": local_sms_pool.delete_numbers(clear=True)})
 
     @app.get("/api/sms/tiger/catalog")
     def api_tiger_sms_catalog():

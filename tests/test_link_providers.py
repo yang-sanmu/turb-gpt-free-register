@@ -1,6 +1,6 @@
 import json
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 from config import link_providers as cfg
 from core import extract_link_service, link_providers
@@ -179,9 +179,11 @@ class ProviderDispatchTests(unittest.TestCase):
             queued = extract_link_service.enqueue_account_extract(account_id=3, email="a@b", access_token="tok")
             self.assertTrue(queued["accepted"])
             self.assertEqual(queued["future"].result(timeout=5), final)
-        db.claim_account_extract.assert_called_once_with(3, trigger="manual", link_type="upi")
+        db.claim_account_extract.assert_called_once_with(3, trigger="manual", link_type="upi", run_id=ANY)
+        run_id = db.claim_account_extract.call_args.kwargs["run_id"]
+        self.assertTrue(isinstance(run_id, str) and run_id)
         provider.run.assert_called_once_with(account_id=3, access_token="tok")
-        db.update_account_extract.assert_called_with(3, final)
+        db.update_account_extract.assert_called_with(3, final, expected_run_id=run_id)
         create_job.assert_not_called()
 
     def test_provider_failure_marks_account_failed(self):

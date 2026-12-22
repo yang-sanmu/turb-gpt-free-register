@@ -272,15 +272,17 @@
       background: transparent; border: none; width: auto; max-width: none;
     }
     .app-sidebar .sidebar-nav button,
+    .app-sidebar .sidebar-nav a.sidebar-item,
     .app-sidebar .sidebar-nav button.sidebar-item {
       width: 100%; display: flex; align-items: center; gap: 10px;
       border: none; border-bottom: none; border-radius: 10px;
       background: transparent; color: #475569;
       font: inherit; font-size: 14px; font-weight: 600;
-      padding: 10px 12px; cursor: pointer; text-align: left;
+      padding: 10px 12px; cursor: pointer; text-align: left; text-decoration: none;
       transition: background .15s ease, color .15s ease;
     }
-    .app-sidebar .sidebar-nav button:hover {
+    .app-sidebar .sidebar-nav button:hover,
+    .app-sidebar .sidebar-nav a.sidebar-item:hover {
       color: #0f172a; background: #f8fafc;
     }
     .app-sidebar .sidebar-nav button.active {
@@ -2124,6 +2126,10 @@
       </svg>
       <span class="sidebar-item-label">邮箱池</span>
     </button>
+    <a href="/sms-pool" class="sidebar-item">
+      <svg class="sidebar-item-icon" viewBox="0 0 24 24" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg>
+      <span class="sidebar-item-label">短信号池</span>
+    </a>
     <button type="button" data-tab="config" class="sidebar-item">
       <svg class="sidebar-item-icon" viewBox="0 0 24 24" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
@@ -2137,6 +2143,11 @@
       <span class="sidebar-item-label">卡网统计</span>
       <span class="ss-disc-dot" id="wzypSidebarDiscBadge" hidden>0</span>
     </button>
+    <a href="/exports" class="sidebar-item">
+      <svg class="sidebar-item-icon" viewBox="0 0 24 24" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M5 17v4h14v-4"/></svg>
+      <span class="sidebar-item-label">导出</span>
+    </a>
+    <a href="/codex-batches" class="sidebar-item"><span class="sidebar-item-label">Codex 批次补跑</span></a>
   </nav>
   <div class="sidebar-footer">
     <a href="https://t.me/+gu_cvEKq_vcyZWRl" target="_blank" rel="noopener noreferrer">
@@ -2379,7 +2390,7 @@
         <div class="acc-v2-btn-group">
           <span class="acc-v2-btn-group-title">套餐/提链</span>
 <button type="button" class="jobs-tb-btn" id="btnStartInspection" onclick="startAccountInspection()" title="按当前归档筛选巡检账号：本地解析 AT，失效后自动查活及查套餐">一键巡检</button>
-<button type="button" class="jobs-tb-btn" id="btnCheckAllPlans" onclick="startAccountInspection('plan')" title="无需勾选，查询当前归档范围内全部账号的套餐">一键查套餐</button>
+<button type="button" class="jobs-tb-btn" id="btnCheckAllPlans" onclick="startAccountInspection('plan')" title="无需勾选，查询所选范围账号的套餐及优惠分布，可选 AT 失效自动查活">一键查套餐</button>
 <button type="button" class="jobs-tb-btn" id="btnCheckAllQuotas" onclick="startAccountInspection('quota')" title="使用现有 AT 批量查询限额类型（不自动查活，支持 1–32 并发与失败重试）">一键查限额</button>
 <button type="button" class="jobs-tb-btn" id="btnCheckAllLive" onclick="startAccountInspection('live')" title="无需勾选，查活刷新 AT 并自动查套餐；若已开通套餐则同会话顺便刷新限额">一键查活刷新 AT</button>
 <button type="button" class="jobs-tb-btn" id="btnChangeAllEmails" onclick="startAccountInspection('email_change')" title="批量换绑邮箱，查看进度并重试失败账号">一键换绑邮箱</button>
@@ -3333,6 +3344,11 @@ function closeLiveLogModal() {
   updateModalScrollLock();
 }
 function openQrModal(url) {
+  try {
+    const parsed = new URL(String(url), window.location.href);
+    if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('invalid protocol');
+    url = parsed.href;
+  } catch (_) { showToast('二维码仅支持 HTTP/HTTPS 地址'); return; }
   $('#qrImage').src = url;
   $('#qrOpenLink').href = url;
   $('#qrOpenLink').textContent = url;
@@ -3836,12 +3852,12 @@ function _planCell(r) {
   const ok = r.plan_check_ok;
   const err = r.plan_check_error || '';
   const plan = (r.current_plan_type || r.plan_type || '-').toString();
-  const checked = r.plan_checked_at ? `查询: ${esc(r.plan_checked_at)}` : '未查询实时套餐';
+  const checked = r.plan_checked_at ? `查询: ${r.plan_checked_at}` : '未查询实时套餐';
   const route = (r.plan_check_network_route || '').toString();
   const routeLabel = route === 'proxy' ? `网络: 代理${r.plan_check_proxy_used ? ` (${r.plan_check_proxy_used})` : ''}` :
     route === 'direct_fallback' ? `网络: 直连回退${r.plan_check_proxy_fallback_reason ? ` (${r.plan_check_proxy_fallback_reason})` : ''}` :
     route === 'direct' ? '网络: 直连' : '';
-  const title = [err ? esc(err) : checked, routeLabel].filter(Boolean).join('；');
+  const title = [err || checked, routeLabel].filter(Boolean).join('；');
   const campaigns = (r.eligible_promo_campaigns && typeof r.eligible_promo_campaigns === 'object') ? r.eligible_promo_campaigns : {};
   const promoSummaries = _promoSummaries(campaigns);
   if (['queued','running'].includes(r.plan_check_status)) {
@@ -3871,7 +3887,7 @@ function _planCell(r) {
   if (lower === 'free') {
     const checkedOk = ok === true || r.plan_check_status === 'success';
     if (!checkedOk) {
-      return `<span class="pill status-running" title="${title}">${esc(plan)}（待查资格）</span>${oneStopFreeSubHtml}`;
+      return `<span class="pill status-running" title="${esc(title)}">${esc(plan)}（待查资格）</span>${oneStopFreeSubHtml}`;
     }
     const cls = promoSummaries.length ? 'status-success' : 'status-used';
     const t = promoSummaries.length ? `${title}；可用套餐优惠：${promoSummaries.join('；')}` : title;
@@ -5260,6 +5276,8 @@ function copySelectedAccountEmails() {
   showToast(`已复制 ${emails.length} 个邮箱`);
 }
 
+
+
 async function downloadSelectedAccountTxt() {
   const ids = Array.from(ACCOUNT_SELECTED).map(Number);
   if (!ids.length) { showToast('请先选择账号'); return; }
@@ -6323,7 +6341,22 @@ async function resumeSelectedRegistration() {
   }
 }
 
+let codexBulkSubmitting = false;
+let codexBulkPollTimer = null;
+let codexBulkPollDeadline = null;
+function startCodexBulkPolling() {
+  clearInterval(codexBulkPollTimer);
+  clearTimeout(codexBulkPollDeadline);
+  codexBulkPollTimer = setInterval(loadAccounts, 15000);
+  codexBulkPollDeadline = setTimeout(() => {
+    clearInterval(codexBulkPollTimer);
+    codexBulkPollTimer = null;
+    codexBulkPollDeadline = null;
+  }, 10 * 60 * 1000);
+}
+
 async function retrySelectedCodex() {
+  if (codexBulkSubmitting) return;
   const ids = Array.from(ACCOUNT_SELECTED);
   if (ids.length === 0) { showToast('请先选择账号'); return; }
   const workers = getCodexBulkWorkers();
@@ -6343,6 +6376,7 @@ async function retrySelectedCodex() {
   if (!confirm(msg)) return;
   const btn = $('#btnRetrySelectedCodexV2');
   if (!btn) return;
+  codexBulkSubmitting = true;
   btn.disabled = true;
   try {
     const r = await api('/api/codex/retry-bulk', {
@@ -6355,10 +6389,11 @@ async function retrySelectedCodex() {
     loadAccounts();
     const first = (r.started || [])[0];
     if (first && first.email) openRetryLog(first.email);
-    const poll = setInterval(loadAccounts, 15000);
-    setTimeout(() => clearInterval(poll), 10 * 60 * 1000);
+    startCodexBulkPolling();
   } catch(err) {
     showToast('批量补跑失败: ' + err.message);
+  } finally {
+    codexBulkSubmitting = false;
     updateAccountSelectionUi();
   }
 }
@@ -7316,7 +7351,7 @@ function smsConfigSectionForKey(key) {
   if (key === 'SMS_API_KEY') return ['GrizzlySMS', 'GrizzlySMS 平台 API Key 配置'];
   if (key.startsWith('TIGER_SMS_')) return ['Tiger SMS', 'Tiger SMS API 地址与密钥配置；服务代码 dr，国家按平台国家表填写'];
   if (key.startsWith('SMSBOWER_')) return ['SMSBower', 'SMSBower handler_api、V2取号和供应商/价格筛选配置'];
-  if (key.startsWith('H_')) return ['H 接码', 'H_API.md 本地 H 取号服务配置；项目ID/国家留空时复用通用字段'];
+  if (key.startsWith('H_')) return ['H 接码', 'H_API.md 本地 H 取号服务；项目用通用服务代码，国家留空不限，最高价格单位元'];
   if (key.startsWith('L_')) return ['L 接码', 'L_API.md 本地 L 取号服务配置'];
   return ['其他接码配置', ''];
 }

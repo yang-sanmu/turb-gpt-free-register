@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from core import codex_retry_service, db
+from core.log_tail import read_log_tail
 
 logger = logging.getLogger(__name__)
 
@@ -149,14 +150,14 @@ def _prepare_registration_args() -> tuple[str | None, str, str]:
     return email, name, birthday
 
 
-def _release_unconsumed_job_email(email: str | None, reason: str) -> None:
+def _release_unconsumed_job_email(email: str | None, reason: str, *, context: dict | None = None) -> None:
     """任务失败兜底：只回收尚未生成账号、仍处于 used 的邮箱领取。"""
     if not email:
         return
     try:
         from core.email_provider import release_email_if_unconsumed
 
-        release_email_if_unconsumed(email, note=f"任务未消耗，已自动回收: {reason[:180]}")
+        release_email_if_unconsumed(email, note=f"任务未消耗，已自动回收: {reason[:180]}", **({"context": context} if context else {}))
     except Exception:
         logger.exception("[Service] 回收未消耗邮箱失败: %s", email)
 
@@ -189,19 +190,37 @@ def _should_disable_failed_registration_email(error: object) -> bool:
     )
 
 
-def _disable_job_email(email: str | None, reason: str) -> bool:
+def _disable_job_email(email: str | None, reason: str, *, context: dict | None = None) -> bool:
     """把本次任务邮箱停用，避免后续再次领取。"""
     if not email:
         return False
     try:
         from core.email_provider import release_email
 
-        source = release_email(email, status="disabled", note=f"自动停用: {reason[:180]}")
+        source = release_email(email, status="disabled", note=f"自动停用: {reason[:180]}", **({"context": context} if context else {}))
         logger.warning("[Service] 已自动停用邮箱: source=%s email=%s reason=%s", source, email, reason[:220])
         return True
     except Exception:
         logger.exception("[Service] 自动停用邮箱失败: %s", email)
         return False
+
+
+def _apply_registration_email_disposition(result) -> bool:
+    """停用是终态处置；写回失败也不能再走 available 回收分支。"""
+    if not isinstance(result, dict):
+        return False
+    plan = result.get("email_disposition")
+    if not isinstance(plan, dict) or plan.get("source") != "generic_api" or plan.get("status") != "disabled":
+        return False
+    if plan.get("applied") is not True:
+        try:
+            from core.email_provider import release_email
+            release_email(result.get("email") or "", status="disabled",
+                          note=plan.get("note") or "user/register 返回 HTTP 400 invalid_auth_step，自动停用", context=plan)
+            plan["applied"] = True
+        except Exception:
+            logger.exception("[Service] 邮箱停用重试失败，保留隔离，不恢复 available")
+    return True
 
 
 def _normalize_workers(max_workers: int | None) -> int:
@@ -301,7 +320,11 @@ def _run_one_job(job_id: int, log_file: str) -> None:
         log_logger.info("[Job %s] 任务不存在、已取消/结束或已被领取，跳过执行", job_id)
         return
 
+    from core.email_provider import clear_acquired_email_context, get_acquired_email_context
+    clear_acquired_email_context()
     email: str | None = None
+    cleanup_options = {}
+    disposition_handled = False
     resume = False
     try:
         with _JobLogContext(log_file):
@@ -323,9 +346,11 @@ def _run_one_job(job_id: int, log_file: str) -> None:
             db.update_job(job_id, email=email)
             check_stop_requested()
             def _on_email_acquired(acquired_email: str) -> None:
-                nonlocal email
+                nonlocal email, cleanup_options
                 email = str(acquired_email or "").strip() or None
                 if email:
+                    context = get_acquired_email_context(email)
+                    cleanup_options = {"context": context} if context else {}
                     db.update_job(job_id, email=email)
                     log_logger.info(f"[Job {job_id}] 已分配邮箱: {email}")
 
@@ -336,8 +361,12 @@ def _run_one_job(job_id: int, log_file: str) -> None:
                 on_email_acquired=_on_email_acquired,
                 **({"resume_registration": True} if resume else {}),
             )
+            if isinstance(result, dict) and result.get("email_context"):
+                cleanup_options = {"context": result["email_context"]}
+            disposition_handled = _apply_registration_email_disposition(result)
             if is_stop_requested(job_id):
-                _release_unconsumed_job_email(email, "用户手动停止")
+                if not disposition_handled:
+                    _release_unconsumed_job_email(email, "用户手动停止", **cleanup_options)
                 _finish_active_job(
                     job_id,
                     status="stopped",
@@ -374,13 +403,15 @@ def _run_one_job(job_id: int, log_file: str) -> None:
                     completed_at=datetime.now().isoformat(timespec="seconds"),
                 )
                 email_to_handle = str(result_email or email or "").strip()
-                if not resume and _should_disable_failed_registration_email(err):
-                    _disable_job_email(email_to_handle, str(err))
-                else:
-                    _release_unconsumed_job_email(email_to_handle, str(err))
+                if not disposition_handled:
+                    if not resume and _should_disable_failed_registration_email(err):
+                        _disable_job_email(email_to_handle, str(err), **cleanup_options)
+                    else:
+                        _release_unconsumed_job_email(email_to_handle, str(err), **cleanup_options)
                 log_logger.error(f"[Job {job_id}] 失败: {err}")
     except StopRequested as exc:
-        _release_unconsumed_job_email(email, str(exc))
+        if not disposition_handled:
+            _release_unconsumed_job_email(email, str(exc), **cleanup_options)
         log_logger.warning(f"[Job {job_id}] 已停止: {exc}")
         _finish_active_job(
             job_id,
@@ -390,10 +421,11 @@ def _run_one_job(job_id: int, log_file: str) -> None:
         )
     except Exception as exc:
         err_text = f"{type(exc).__name__}: {exc}"
-        if not resume and _should_disable_failed_registration_email(err_text):
-            _disable_job_email(email, err_text)
-        else:
-            _release_unconsumed_job_email(email, err_text)
+        if not disposition_handled:
+            if not resume and _should_disable_failed_registration_email(err_text):
+                _disable_job_email(email, err_text, **cleanup_options)
+            else:
+                _release_unconsumed_job_email(email, err_text, **cleanup_options)
         if is_stop_requested(job_id):
             log_logger.warning(f"[Job {job_id}] 停止中捕获异常，按停止处理: {type(exc).__name__}: {exc}")
             _finish_active_job(
@@ -411,16 +443,17 @@ def _run_one_job(job_id: int, log_file: str) -> None:
             completed_at=datetime.now().isoformat(timespec="seconds"),
         )
     finally:
+        clear_acquired_email_context()
         _deactivate_job(job_id)
 
 
-def _run_codex_retry_job(job_id: int, log_file: str, email: str, account_id: int) -> None:
+def _run_codex_retry_job(job_id: int, log_file: str, email: str, account_id: int, reservation: str | None = None) -> None:
     """把 Codex 补跑作为标准任务执行，并复用任务状态、日志和停止入口。"""
     if not _activate_job(job_id):
         # 重复 Future 不得释放仍由运行实例持有的邮箱 reservation。
         current = db.get_job(job_id)
         if not current or current.get("status") not in ("running", "stopping"):
-            codex_retry_service.release(email)
+            codex_retry_service.release(email, reservation)
         return
 
     try:
@@ -428,6 +461,7 @@ def _run_codex_retry_job(job_id: int, log_file: str, email: str, account_id: int
             email,
             clear_log=False,
             target_log_path=log_file,
+            reservation=reservation,
         )
         now_iso = datetime.now().isoformat(timespec="seconds")
         if is_stop_requested(job_id) or result.get("status") == "stopped":
@@ -452,7 +486,7 @@ def _run_codex_retry_job(job_id: int, log_file: str, email: str, account_id: int
     except StopRequested:
         _finish_active_job(job_id, status="stopped",
                            completed_at=datetime.now().isoformat(timespec="seconds"))
-        codex_retry_service.release(email)
+        codex_retry_service.release(email, reservation)
     except Exception as exc:
         _finish_active_job(
             job_id,
@@ -460,7 +494,7 @@ def _run_codex_retry_job(job_id: int, log_file: str, email: str, account_id: int
             error=f"{type(exc).__name__}: {exc}"[:500],
             completed_at=datetime.now().isoformat(timespec="seconds"),
         )
-        codex_retry_service.release(email)
+        codex_retry_service.release(email, reservation)
         logger.exception("[Job %s] Codex 补跑异常", job_id)
     finally:
         _deactivate_job(job_id)
@@ -660,13 +694,13 @@ def retry_job(job_id: int, workers: int | None = None) -> dict:
         return submit_registration_resume(int(account["id"]), workers=workers, source_job_id=job_id)
     email = str((account or {}).get("email") or source.get("email") or "").strip()
     account_id = int(account["id"]) if account and account.get("id") is not None else None
-    reserved_codex = False
+    reserved_codex = None
     if action == "codex":
         if not email or account_id is None:
             return {"ok": False, "error": "已注册账号信息不完整，无法补跑 Codex", "status": 409}
-        if not codex_retry_service.reserve(email):
+        reserved_codex = codex_retry_service.reserve(email)
+        if not reserved_codex:
             return {"ok": False, "error": "该账号正在补跑 Codex，请稍候", "status": 409}
-        reserved_codex = True
 
     try:
         job, created = db.create_retry_job(
@@ -678,16 +712,22 @@ def retry_job(job_id: int, workers: int | None = None) -> dict:
         )
     except LookupError as exc:
         if reserved_codex:
-            codex_retry_service.release(email)
+            codex_retry_service.release(email, reserved_codex)
         return {"ok": False, "error": str(exc), "status": 404}
     except ValueError as exc:
         if reserved_codex:
-            codex_retry_service.release(email)
+            codex_retry_service.release(email, reserved_codex)
         return {"ok": False, "error": str(exc), "status": 409}
+
+    except Exception as exc:
+        if reserved_codex:
+            codex_retry_service.release(email, reserved_codex)
+        logger.exception("[Service] 创建重试任务失败")
+        return {"ok": False, "error": "创建重试任务失败，请重试", "status": 500}
 
     if not created:
         if reserved_codex:
-            codex_retry_service.release(email)
+            codex_retry_service.release(email, reserved_codex)
         return {
             "ok": True,
             "created": False,
@@ -700,17 +740,20 @@ def retry_job(job_id: int, workers: int | None = None) -> dict:
 
     try:
         if action == "codex":
-            db.update_account_codex_status(email, "retrying", None)
+            if not codex_retry_service._write_status(email, reserved_codex, "retrying"):
+                raise RuntimeError("任务已取消或账号已删除")
         with _executor_lock:
             executor = get_executor(max_workers=workers)
             if action == "codex":
-                executor.submit(_run_codex_retry_job, job["id"], job["log_file"], email, int(account_id))
+                executor.submit(_run_codex_retry_job, job["id"], job["log_file"], email, int(account_id), reserved_codex)
             else:
                 executor.submit(_run_one_job, job["id"], job["log_file"])
     except Exception as exc:
         if reserved_codex:
-            codex_retry_service.release(email)
-            db.update_account_codex_status(email, "failed", f"队列提交失败：{type(exc).__name__}: {exc}"[:500])
+            try:
+                codex_retry_service.fail_submission(email, reserved_codex, f"队列提交失败：{type(exc).__name__}: {exc}")
+            except Exception:
+                logger.exception("[Service] 补跑提交失败状态写回失败")
         db.update_job(
             int(job["id"]),
             status="failed", expected_statuses=("pending",),
@@ -797,12 +840,4 @@ def read_job_log(job_id: int, max_bytes: int = 50_000) -> str:
     job = db.get_job(job_id)
     if not job or not job.get("log_file"):
         return ""
-    p = Path(job["log_file"])
-    if not p.exists():
-        return ""
-    size = p.stat().st_size
-    with p.open("rb") as f:
-        if size > max_bytes:
-            f.seek(size - max_bytes)
-        data = f.read()
-    return data.decode("utf-8", errors="replace")
+    return read_log_tail(Path(job["log_file"]), max_bytes)

@@ -21,6 +21,7 @@ EXPLICIT_EMPTY_LIST_KEYS = {
 }
 EXPLICIT_EMPTY_STRING_KEYS = {
     "GENERIC_API_PROXY",
+    "SMS_COUNTRY",
 }
 
 
@@ -966,11 +967,14 @@ EDITABLE_FIELDS = [
 
     {
         "key": "SMS_PROVIDER", "file": "codex.py", "type": "str", "group": "接码平台",
-        "label": "接码通道", "help": "grizzly / smsbower / tiger / l / h；tiger 使用 Tiger SMS API；smsbower 使用 SMSBower handler_api，l/h 使用本地取号服务",
+        "choices": [{"value": key, "label": label} for key, label in (
+            ("grizzly", "GrizzlySMS"), ("smsbower", "SMSBower"), ("tiger", "Tiger SMS"),
+            ("l", "L 接码"), ("h", "H 接码"), ("local", "本地号码池"))],
+        "label": "接码通道", "help": "grizzly / smsbower / tiger / l / h / local（本地号码池）；tiger 使用 Tiger SMS API；smsbower 使用 SMSBower handler_api，l/h 使用本地取号服务",
     },
     {
         "key": "SMS_COUNTRY", "file": "codex.py", "type": "str", "group": "接码平台",
-        "label": "国家代码", "help": "传给接码平台的 country；SMSBower 按其国家表填写，GrizzlySMS 常用美国=187；H 通道作为 H_API.md 的 country",
+        "label": "国家代码", "help": "支持逗号分隔多个国家代码，每次取号随机选择一个，例如 6,10,187（具体代码以当前平台为准）；单个国家保持固定。SMSBower 按其国家表填写，GrizzlySMS 常用美国=187；H 通道留空不限国家（随机国家）。L/H 多国家时须清空固定 PHONE_PREFIX 并由接口返回完整国际号码；本地号池不使用此配置",
     },
     {
         "key": "SMS_SERVICE", "file": "codex.py", "type": "str", "group": "接码平台",
@@ -978,7 +982,7 @@ EDITABLE_FIELDS = [
     },
     {
         "key": "SMS_MAX_PRICE", "file": "codex.py", "type": "str", "group": "接码平台",
-        "label": "最高号码价格", "help": "透传给接码平台的 maxPrice；留空不限。Tiger SMS 单位 USD，必须大于0，取号严格携带上限，不自动加价；也可在 Tiger SMS 面板设置。SMSBower 可用它筛选价格/号码等级",
+        "label": "最高号码价格", "help": "透传给接码平台的 maxPrice；H 单位元，留空或0不限价，新号和优先复用接口均传上限，同号再取沿用原记录上限。Tiger SMS 单位 USD，留空不限，填写时必须大于0，不自动加价。SMSBower 可用它筛选价格/号码等级",
     },
     {
         "key": "SMS_MAX_RETRIES", "file": "codex.py", "type": "int", "group": "接码平台",
@@ -1056,7 +1060,7 @@ EDITABLE_FIELDS = [
     },
     {
         "key": "H_PHONE_PREFIX", "file": "codex.py", "type": "str", "group": "接码平台",
-        "label": "H 号码前缀", "help": "H 返回号码不含国家码时填写，例如美国 10 位本地号填 1；留空则不补",
+        "label": "H 号码前缀", "help": "限定国家且返回号码不含国家码时填写，例如美国 10 位本地号填 1；国家不限时忽略此前缀，使用 H 返回的完整国际号码",
     },
     {
         "key": "H_PHONE_ACQUIRE_MODE", "file": "codex.py", "type": "str", "group": "接码平台",

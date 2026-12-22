@@ -873,8 +873,14 @@ def _cache_auth_session_metadata(session: BrowserSession, resp) -> None:
         logger.debug("[Codex] 缓存 Auth session 元数据失败", exc_info=True)
 
 
+class CodexInvalidSessionError(RuntimeError):
+    """认证会话失效，换手机号不能恢复。"""
+
+
 def _phone_failure_reason(text: str, status_code: int | None = None) -> str:
     low = str(text or '').lower()
+    if status_code == 409 and 'invalid_state' in low and 'your sign-in session is no longer valid' in low:
+        return 'invalid_session'
     if 'whatsapp' in low or 'whats app' in low:
         return 'whatsapp_channel'
     if any(k in low for k in (
@@ -1137,12 +1143,45 @@ def _complete_mfa_if_required(session: BrowserSession, email: str, result: dict 
     if not factor_id:
         raise RuntimeError(f"[Codex] Auth 要求 MFA，但未拿到 factor_id：{result}")
     code = _account_totp_code(email)
+    recovery_account = None
+    if not code:
+        account = db.get_account_by_email(email) or {}
+        extra = account.get("extra_json") or {}
+        if isinstance(extra, str):
+            extra = json.loads(extra)
+        pending = extra.get("pending_totp_enrollment") if isinstance(extra, dict) else None
+        # 激活回包丢失不代表失败；匹配当前因子可确认开启，否则需验证候选密钥。
+        if (isinstance(pending, dict) and isinstance(pending.get("secret"), str)
+                and pending["secret"] and pending.get("session_id")
+                and (not pending.get("factor_id") or pending["factor_id"] == factor_id)):
+            recovery_account = account
+            code = pyotp.TOTP(pending["secret"]).now()
+            if pending.get("factor_id") == factor_id:
+                # 服务端已要求本次绑定的因子：已开启，不取决于后续登录是否成功。
+                db.checkpoint_registration_account(
+                    email=email, access_token=account.get("access_token") or "",
+                    totp_secret=pending["secret"],
+                    extra={"pending_totp_enrollment": None, "registration_stage": "totp_ready"},
+                )
+                recovery_account = None
+                logger.info("[Codex] MFA 因子与本次绑定一致，判定 2FA 已开启并保存密钥：%s", email)
     if not code:
         raise RuntimeError(f"[Codex] Auth 要求 MFA，但账号没有可用 totp_secret：{email}")
 
     logger.info("[Codex] Auth 要求 MFA，开始提交账号 TOTP：%s factor_id=%s", email, factor_id)
     _mfa_issue_challenge(session, factor_id)
-    return _mfa_verify(session, factor_id, code)
+    verified = _mfa_verify(session, factor_id, code)
+    if recovery_account is not None:
+        if (not verified or verified.get("error")
+                or _is_mfa_step(verified, _extract_continue_url(verified))):
+            raise RuntimeError("[Codex] 待确认 TOTP 未通过 MFA，保留恢复材料")
+        db.checkpoint_registration_account(
+            email=email, access_token=recovery_account.get("access_token") or "",
+            totp_secret=pending["secret"],
+            extra={"pending_totp_enrollment": None, "registration_stage": "totp_ready"},
+        )
+        logger.info("[Codex] 已通过 MFA 确认并保存待恢复的 TOTP 密钥：%s", email)
+    return verified
 
 
 def _follow_login_continue(session: BrowserSession, continue_url: str, state: str) -> str | None:
@@ -1310,12 +1349,15 @@ def _do_phone_verification(session: BrowserSession) -> dict:
                 )
                 send_text = _response_text(send_resp)
                 send_reason = _phone_failure_reason(send_text, send_resp.status_code)
+                if send_reason == 'invalid_session':
+                    raise CodexInvalidSessionError('Your sign-in session is no longer valid. Please start over to continue. invalid_state')
                 if send_resp.status_code not in (200, 204) or send_reason:
                     # 号码无效 / 无法发送 / WhatsApp 通道 / 限流等 → 释放当前号并换号。
                     logger.warning(
                         f"[Codex] add-phone/send 未成功 reason={send_reason or 'unknown'}, "
                         f"status={send_resp.status_code}: {send_text[:240]}，换号重试"
                     )
+                    sms_provider.record_failure(activation_id, f"短信发送失败：{send_reason or 'unknown'}，HTTP {send_resp.status_code}")
                     sms_provider.cancel(activation_id, http)
                     _sleep_before_phone_retry(attempt, max_retries)
                     continue
@@ -1331,8 +1373,9 @@ def _do_phone_verification(session: BrowserSession) -> dict:
                         f"wait={_cfg.SMS_CODE_WAIT}s, interval={_cfg.SMS_POLL_INTERVAL}s"
                     )
                     sms_code = sms_provider.wait_for_sms_code(activation_id, http)
-                except sms_provider.SmsCodeTimeout:
+                except sms_provider.SmsCodeTimeout as exc:
                     logger.warning(f"[Codex] 号码 +{phone} 在 {_cfg.SMS_CODE_WAIT}s 内未收到短信，取消换号")
+                    sms_provider.record_failure(activation_id, str(exc))
                     sms_provider.cancel(activation_id, http)
                     _sleep_before_phone_retry(attempt, max_retries)
                     continue
@@ -1347,10 +1390,13 @@ def _do_phone_verification(session: BrowserSession) -> dict:
                 if val_resp.status_code != 200:
                     val_text = _response_text(val_resp)
                     val_reason = _phone_failure_reason(val_text, val_resp.status_code) or 'code_rejected'
+                    if val_reason == 'invalid_session':
+                        raise CodexInvalidSessionError('Your sign-in session is no longer valid. Please start over to continue. invalid_state')
                     logger.warning(
                         f"[Codex] phone-otp/validate 失败 reason={val_reason}, status={val_resp.status_code}: "
                         f"{val_text[:240]}，换号重试"
                     )
+                    sms_provider.record_failure(activation_id, f"验证码验证失败：{val_reason}，HTTP {val_resp.status_code}")
                     sms_provider.cancel(activation_id, http)
                     _sleep_before_phone_retry(attempt, max_retries)
                     continue
@@ -1367,12 +1413,14 @@ def _do_phone_verification(session: BrowserSession) -> dict:
                 last_err = exc
                 logger.warning(f"[Codex] 接码尝试 {attempt} 失败：{exc}")
                 if activation_id:
+                    sms_provider.record_failure(activation_id, str(exc))
                     sms_provider.cancel(activation_id, http)
                 _sleep_before_phone_retry(attempt, max_retries)
                 continue
-            except Exception:
+            except Exception as exc:
                 if activation_id:
                     try:
+                        sms_provider.record_failure(activation_id, str(exc))
                         sms_provider.cancel(activation_id, http)
                     except Exception:
                         logger.debug("[Codex] 释放中断的手机验证号码失败", exc_info=True)
@@ -1904,8 +1952,13 @@ def run_codex_oauth(
                 auth_result = _submit_email_otp(session, email_otp)
                 human_delay("api")
 
+        # callback 是登录终态，优先于响应中残留的 MFA/手机号元数据；后续仍校验 code/state。
+        continue_url = _extract_continue_url(auth_result)
+        if _is_redirect_uri(continue_url):
+            early_callback_url = continue_url
+
         # 邮箱验证后仍可能由 Auth 要求 MFA；只有返回 MFA 状态时才提交 TOTP。
-        if not password_login_done and _is_mfa_step(
+        if not early_callback_url and not password_login_done and _is_mfa_step(
             auth_result, _extract_continue_url(auth_result)
         ):
             auth_result = _complete_mfa_if_required(session, email, auth_result)
@@ -1915,7 +1968,7 @@ def run_codex_oauth(
             ) if continue_url else early_callback_url
 
         # 5. 是否需要手机号也完全由 Auth 返回决定，不再因为走过 OTP/密码而固定执行。
-        if _is_phone_step(auth_result):
+        if not early_callback_url and _is_phone_step(auth_result):
             logger.info("[Codex] Auth 明确要求手机号验证，开始接码：%s", email)
             phone_result = _do_phone_verification(session)
             phone_continue = _extract_continue_url(phone_result)
@@ -2008,6 +2061,8 @@ def run_codex_oauth(
             callback_url=callback_url,
             message=f"plan={id_claims.get('plan_type') or 'unknown'}",
         )
+    except CodexInvalidSessionError as exc:
+        return _codex_result(status="invalid_session", email=email, message=str(exc))
     except AccountUnusableError as exc:
         logger.warning(f"[Codex] 账号已废（{exc.error_code}）：{email}")
         return _codex_result(

@@ -492,8 +492,13 @@ def install_db(db_module) -> None:
                 _ACTIVE_PAID_RANGE.reset(token)
 
         @wraps(orig_update_account_extract)
-        def _update_account_extract_preserve_last_success(acc_id: int, result: dict | None = None) -> bool:
-            updated = orig_update_account_extract(acc_id, result)
+        def _update_account_extract_preserve_last_success(
+            acc_id: int,
+            result: dict | None = None,
+            *,
+            expected_run_id: str | None = None,
+        ) -> bool:
+            updated = orig_update_account_extract(acc_id, result, expected_run_id=expected_run_id)
             if not updated:
                 return False
             if getattr(orig_update_account_extract, "_persists_last_success_at", False):
@@ -505,7 +510,7 @@ def install_db(db_module) -> None:
                 # 兜底：若底层未在同事务内写入 extract_link_last_success_at，则补充持久化，
                 # 避免后续重新提链或提链失败把最后一次提链成功时间覆盖掉。
                 with db._LOCK, db._account_for_update(acc_id) as row:
-                    if row is not None:
+                    if row is not None and (expected_run_id is None or row.get("extract_link_run_id") == expected_run_id):
                         stamp = (
                             row.get("extract_link_completed_at")
                             or row.get("extract_link_checked_at")

@@ -317,7 +317,7 @@ class PaidDateFilterDbAndApiTests(unittest.TestCase):
         with td, patcher, p_ready, p_path:
             app = create_app(auth_code="paid-test")
             client = app.test_client()
-            headers = {"X-Auth-Code": "paid-test"}
+            headers = {"X-Auth-Code": "paid-test", "Accept-Encoding": "identity"}
 
             resp = client.get(
                 "/api/accounts?paged=1&page=1&page_size=20&plan=plus&paid_from=2026-12-10&paid_to=2026-12-11",
