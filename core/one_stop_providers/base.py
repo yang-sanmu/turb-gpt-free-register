@@ -23,6 +23,7 @@ class OneStopRunContext(Protocol):
     provider_options: dict[str, Any]
 
     def is_stop_requested(self) -> bool: ...
+    def get_stop_mode(self) -> str: ...
     def is_shutting_down(self) -> bool: ...
     def wait_interruptible(self, seconds: float) -> bool: ...
     def load_checkpoint(self) -> dict[str, Any]: ...
@@ -171,3 +172,33 @@ class OneStopProvider(ABC):
     def resume_run(self, ctx: OneStopRunContext) -> str:
         """原地续跑已停止/中断/失败的任务（各供应商协议不同，须由支持原地续跑的子渠道定制实现）。"""
         raise NotImplementedError(f"渠道 {self.name or self.__class__.__name__} 暂不支持原地续跑")
+
+    def describe_run_capabilities(
+        self,
+        run: dict[str, Any],
+        checkpoint: dict[str, Any],
+        *,
+        is_active: bool,
+    ) -> dict[str, Any]:
+        """按渠道当前任务状态返回额外的安全展示与控制能力标记（如远端暂停/结束批次）。"""
+        return {}
+
+    def validate_remote_action(
+        self,
+        run: dict[str, Any],
+        checkpoint: dict[str, Any],
+        action: str,
+        *,
+        is_active: bool,
+    ) -> None:
+        """校验当前任务状态与模式是否允许执行指定远端控制动作；不允许时抛出 ValueError。"""
+        if not self.supports_remote_stop:
+            raise ValueError(f"渠道 {self.label or self.name} 暂不支持远端控制操作")
+
+    def execute_remote_action(self, ctx: OneStopRunContext, action: str) -> dict[str, Any]:
+        """对非运行态任务执行远端控制动作（如结束已暂停批次、撤回远端等待任务）。"""
+        raise NotImplementedError(f"渠道 {self.name or self.__class__.__name__} 暂不支持远端控制动作：{action}")
+
+    def execute_provider_action(self, action: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        """执行不依赖本地具体任务 ID 的远端工具动作（如清空远端 AT 池、结束远端活跃批次）。"""
+        raise NotImplementedError(f"渠道 {self.name or self.__class__.__name__} 暂不支持渠道动作：{action}")

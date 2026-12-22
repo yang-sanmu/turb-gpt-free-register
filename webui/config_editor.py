@@ -886,9 +886,10 @@ EDITABLE_FIELDS = [
      "label": "Nerver UPI 超时(秒)", "help": "单个账号提链的总等待时间，默认 300"},
     # ---- 一条龙（提链 + 支付直充到账，config/one_stop.py）----
     {"key": "ONE_STOP_PROVIDER", "file": "one_stop.py", "type": "str", "group": "一条龙",
-     "label": "一条龙渠道", "help": "保存后按此选择执行；后续扩展其他一条龙渠道会在此增加选项与子标签。",
+     "label": "一条龙渠道", "help": "保存后作为默认一条龙渠道；启动一条龙弹窗内也可临时切换渠道。",
      "choices": [
          {"value": "sboai_upi", "label": "Rolls-bao UPI（upi.sboai.xyz）"},
+         {"value": "seashore_upi", "label": "Seashore 一条龙（seashore.lol）"},
      ]},
     {"key": "ONE_STOP_SBOAI_UPI_API_BASE", "file": "one_stop.py", "type": "str", "group": "一条龙",
      "label": "Rolls-bao UPI 服务地址", "help": "默认 https://upi.sboai.xyz；请求直连，不占用注册代理池。",
@@ -911,6 +912,26 @@ EDITABLE_FIELDS = [
     {"key": "ONE_STOP_SBOAI_UPI_IMPORT_TIMEOUT", "file": "one_stop.py", "type": "int", "group": "一条龙",
      "label": "导入确认超时(秒)", "help": "等待单个导入分片入库完成的最长秒数，默认 600。"},
     {"key": "ONE_STOP_SBOAI_UPI_TRACK_TIMEOUT", "file": "one_stop.py", "type": "int", "group": "一条龙",
+     "label": "本地追踪超时(秒)", "help": "默认 7200 秒（2 小时）；超时仅停止本地轮询，可随时点「核对最新结果」同步。"},
+    {"key": "ONE_STOP_SEASHORE_UPI_API_BASE", "file": "one_stop.py", "type": "str", "group": "一条龙",
+     "label": "Seashore 接口基地址", "help": "默认 https://seashore.lol/api/publisher（填域名根地址也会自动补齐 /api/publisher）；请求直连，不占用注册代理池。",
+     "external_url": "https://seashore.lol/onestop-api", "external_label": "打开一条龙文档"},
+    {"key": "ONE_STOP_SEASHORE_UPI_CDK", "file": "one_stop.py", "type": "str", "group": "一条龙",
+     "label": "一条龙 CDK（YTL-）", "help": "以 YTL- 开头的一条龙 CDK（Authorization: Bearer 鉴权，不能填 PBK- 普通卡），仅保存到 .env。",
+     "storage": "env", "secret": True},
+    {"key": "ONE_STOP_SEASHORE_UPI_SUBMIT_MODE", "file": "one_stop.py", "type": "str", "group": "一条龙",
+     "label": "默认提交模式", "help": "推荐 AT 池 + 批次模式（支持目标数/备注/暂停恢复/按批次精准导出）；启动弹窗可随时临时切换。",
+     "choices": [
+         {"value": "batch", "label": "AT 池 + 批次模式（推荐）"},
+         {"value": "direct", "label": "直接提交模式（轻量免建批次）"},
+     ]},
+    {"key": "ONE_STOP_SEASHORE_UPI_BATCH_SIZE", "file": "one_stop.py", "type": "int", "group": "一条龙",
+     "label": "单次导入分片条数", "help": "AT 池导入单次上限 500（默认 500）；直接提交模式自动按平台上限 300 封顶。"},
+    {"key": "ONE_STOP_SEASHORE_UPI_POLL_INTERVAL", "file": "one_stop.py", "type": "int", "group": "一条龙",
+     "label": "轮询间隔(秒)", "help": "文档建议 5 秒（最小 3 秒），轮询 /onestop/overview 与任务进度。"},
+    {"key": "ONE_STOP_SEASHORE_UPI_REQUEST_TIMEOUT", "file": "one_stop.py", "type": "int", "group": "一条龙",
+     "label": "单次请求超时(秒)", "help": "单次 HTTP 请求超时秒数，默认 30。"},
+    {"key": "ONE_STOP_SEASHORE_UPI_TRACK_TIMEOUT", "file": "one_stop.py", "type": "int", "group": "一条龙",
      "label": "本地追踪超时(秒)", "help": "默认 7200 秒（2 小时）；超时仅停止本地轮询，可随时点「核对最新结果」同步。"},
     # ---- Codex 配置 ----
     {

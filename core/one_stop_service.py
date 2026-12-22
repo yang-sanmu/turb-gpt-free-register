@@ -36,6 +36,7 @@ _HISTORY_RETRY_SCOPES = frozenset({"history_failed", "history_skipped_canceled"}
 class _RunControl:
     stop_event: threading.Event = field(default_factory=threading.Event)
     stop_requested: bool = False
+    stop_mode: str = "local"
     shutting_down: bool = False
     finishing: bool = False
     thread: threading.Thread | None = None
@@ -825,6 +826,12 @@ class _RunContextImpl:
         with _CONTROL_LOCK:
             return self._control.stop_requested
 
+    def get_stop_mode(self) -> str:
+        if self._control is None:
+            return "local"
+        with _CONTROL_LOCK:
+            return str(self._control.stop_mode or "local")
+
     def is_shutting_down(self) -> bool:
         if self._control is None:
             return False
@@ -1497,16 +1504,132 @@ def start_run(**options) -> tuple[dict[str, Any], bool]:
     return _decorate_run(run_payload), True
 
 
-def stop_run(run_id: int) -> bool:
-    """停止本地排队与跟踪（不中止远端已开始的订单，已提交项记为待核对可随时同步）。"""
+_VALID_STOP_MODES = frozenset({"local", "pause", "end", "cancel_waiting"})
+_VALID_REMOTE_ACTIONS = frozenset({"pause", "end", "cancel_waiting"})
+
+
+def stop_run(run_id: int, *, mode: str = "local") -> bool:
+    """停止本地排队与跟踪；若渠道支持远端控制且传入 mode（pause/end/cancel_waiting），唤醒执行线程同步执行远端控制。"""
+    clean_mode = str(mode or "local").strip().lower()
+    if clean_mode not in _VALID_STOP_MODES:
+        raise ValueError(f"不支持的停止模式：{clean_mode}")
+    if clean_mode != "local":
+        with closing(_conn()) as conn:
+            row = conn.execute("SELECT status, provider, payload FROM one_stop_runs WHERE id=?", (int(run_id),)).fetchone()
+        if row is not None:
+            payload = json.loads(row["payload"])
+            cp = payload.get("checkpoint") if isinstance(payload.get("checkpoint"), dict) else {}
+            prov = one_stop_providers.get_provider(str(row["provider"] or ""))
+            prov.validate_remote_action(payload, cp, clean_mode, is_active=row["status"] in ("queued", "running"))
     with _CONTROL_LOCK:
         control = _ACTIVE_CONTROLS.get(int(run_id))
         if control is None or control.finishing:
             return False
+        control.stop_mode = clean_mode
         control.stop_requested = True
         control.stop_event.set()
-    _update_run_payload(int(run_id), stop_requested=True)
+    _update_run_payload(int(run_id), stop_requested=True, stop_mode=clean_mode)
     return True
+
+
+def execute_run_remote_action(run_id: int, action: str) -> tuple[dict[str, Any], bool]:
+    """对一条龙任务执行渠道远端控制动作（如 pause / end / cancel_waiting）。
+
+    返回 (result_dict, is_async)：
+      - 若任务正在运行：唤醒执行线程异步执行远端动作，返回 (payload, True)（HTTP 202）；
+      - 若任务处于非运行态：直接调用渠道 execute_remote_action 同步执行并刷新结果，返回 (payload, False)（HTTP 200）。
+    """
+    rid = int(run_id)
+    clean_action = str(action or "").strip().lower()
+    if clean_action not in _VALID_REMOTE_ACTIONS:
+        raise ValueError(f"不支持的远端控制动作：{clean_action}")
+
+    with closing(_conn()) as conn:
+        row = conn.execute("SELECT status, provider, payload FROM one_stop_runs WHERE id=?", (rid,)).fetchone()
+        if row is None:
+            raise LookupError("一条龙任务不存在")
+        provider_name = str(row["provider"] or "")
+        payload = json.loads(row["payload"])
+        is_db_active = str(row["status"] or "") in ("queued", "running")
+
+    prov = one_stop_providers.get_provider(provider_name)
+    if not bool(getattr(prov, "supports_remote_stop", False)):
+        raise ValueError(f"渠道 {prov.label or prov.name} 暂不支持远端控制操作")
+    cp = payload.get("checkpoint") if isinstance(payload.get("checkpoint"), dict) else {}
+    prov.validate_remote_action(payload, cp, clean_action, is_active=is_db_active)
+
+    # 1. 若任务仍在运行，直接通过停止信号交由执行线程同步远端状态后退出，避免并发写冲突
+    with _CONTROL_LOCK:
+        control = _ACTIVE_CONTROLS.get(rid)
+        if control is not None and not control.finishing:
+            control.stop_mode = clean_action
+            control.stop_requested = True
+            control.stop_event.set()
+            active_handled = True
+        else:
+            active_handled = False
+    if active_handled:
+        updated = _update_run_payload(rid, stop_requested=True, stop_mode=clean_action)
+        action_msg = {
+            "pause": "已请求暂停远端批次并停止跟踪",
+            "end": "已请求结束远端批次并同步最终结果",
+            "cancel_waiting": "已请求撤回远端等待任务并停止跟踪",
+        }.get(clean_action, "已请求执行远端动作")
+        return {
+            "action": clean_action,
+            "message": action_msg,
+            "run": _decorate_run(updated) if updated else None,
+        }, True
+
+    # 2. 非运行态：在 _SYNCING_RUNS 互斥保护下同步执行远端控制并核对最新结果
+    with _CONTROL_LOCK:
+        if rid in _SYNCING_RUNS:
+            raise ValueError("该任务正在核对或执行远端操作，请稍候")
+        _SYNCING_RUNS.add(rid)
+    try:
+        with closing(_conn()) as conn:
+            row = conn.execute("SELECT status, provider, payload FROM one_stop_runs WHERE id=?", (rid,)).fetchone()
+            if row is None:
+                raise LookupError("一条龙任务不存在")
+            if row["status"] in ("queued", "running"):
+                raise ValueError("任务正在启动或收尾中，请稍候重试")
+            payload = json.loads(row["payload"])
+
+        ctx = _RunContextImpl(
+            run_id=rid,
+            provider_name=prov.name,
+            items=[],
+            options=payload,
+            provider_options=payload.get("provider_options") or {},
+            control=None,
+        )
+        res = prov.execute_remote_action(ctx, clean_action)
+        updated_run = _update_run_payload(rid)
+        return {
+            **res,
+            "run": _decorate_run(updated_run) if updated_run else None,
+        }, False
+    finally:
+        with _CONTROL_LOCK:
+            _SYNCING_RUNS.discard(rid)
+
+
+def execute_provider_action(
+    provider_name: str | None,
+    action: str,
+    params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """执行不绑定具体本地任务的渠道远端动作（如清空远端 AT 池、结束远端活跃批次）。"""
+    prov = one_stop_providers.get_provider(provider_name) if provider_name else one_stop_providers.active_provider()
+    try:
+        res = prov.execute_provider_action(str(action or "").strip().lower(), params or {})
+    except NotImplementedError as exc:
+        raise ValueError(str(exc)) from exc
+    return {
+        "provider": prov.name,
+        "provider_label": prov.label,
+        **res,
+    }
 
 
 def resume_run(run_id: int) -> tuple[dict[str, Any], bool]:
@@ -1576,6 +1699,7 @@ def resume_run(run_id: int) -> tuple[dict[str, Any], bool]:
             )
 
         payload.pop("stop_requested", None)
+        payload.pop("stop_mode", None)
         payload["status"] = "queued"
         payload["finished_at"] = None
         payload["error"] = ""
@@ -1695,6 +1819,7 @@ def _decorate_run(run: dict[str, Any]) -> dict[str, Any]:
             out["can_stop"] = False
     status_str = str(out.get("status") or "")
     is_active = status_str in ("queued", "running")
+    prov = None
     try:
         prov = one_stop_providers.get_provider(out.get("provider"))
         out["supports_remote_stop"] = bool(prov.supports_remote_stop)
@@ -1714,6 +1839,13 @@ def _decorate_run(run: dict[str, Any]) -> dict[str, Any]:
     )
     out["can_unlock_unknown"] = (not is_active) and unknown_cnt > 0
     out["can_check_plan"] = int(out.get("succeeded_count") or 0) > 0
+    if prov is not None:
+        try:
+            extra_caps = prov.describe_run_capabilities(out, cp_dict, is_active=is_active)
+            if isinstance(extra_caps, dict):
+                out.update(extra_caps)
+        except Exception:
+            logger.exception("[一条龙] 渠道能力标记计算异常 provider=%s run_id=%s", out.get("provider"), run_id)
     return out
 
 

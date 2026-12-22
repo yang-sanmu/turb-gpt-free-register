@@ -68,6 +68,8 @@
   .os-kpi--amber .os-kpi-val { color: #b45309; }
   .os-remote-panel { padding: 12px 14px; border: 1px solid #dbeafe; border-radius: 10px; background: #f8fbff; margin-bottom: 14px; font-size: 12px; }
   .os-remote-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+  .os-chain-rates { font-size: 12px; color: #334155; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 6px 10px; margin-bottom: 8px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .os-chain-rates[hidden] { display: none; }
   .os-progress-wrap { margin-bottom: 10px; }
   .os-progress-wrap[hidden] { display: none; }
   .os-progress-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; color: #334155; margin-bottom: 5px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
@@ -144,6 +146,12 @@
         <span>跳过本地已有一条龙到账记录的账号（避免重复提交）</span>
       </label>
 
+      <label class="os-field" for="osProviderSelect">一条龙渠道（默认沿用系统配置，可在此临时切换）</label>
+      <select id="osProviderSelect" class="os-select" onchange="onOneStopProviderChange()">
+        <option value="sboai_upi">Rolls-bao UPI（upi.sboai.xyz）</option>
+        <option value="seashore_upi">Seashore 一条龙（seashore.lol）</option>
+      </select>
+
       <!-- Rolls-bao UPI 渠道参数 -->
       <div id="osSboaiOptionsBox" class="os-box">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap">
@@ -164,6 +172,47 @@
           <input id="osSkipRemoteSucceeded" type="checkbox" checked style="width:auto">
           <span>启动前预检远端 /success-emails，自动跳过远端已成功邮箱（防止重复导入）</span>
         </label>
+      </div>
+
+      <!-- Seashore 一条龙渠道参数 -->
+      <div id="osSeashoreOptionsBox" class="os-box" hidden>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+          <strong style="font-size:13px">Seashore 一条龙（seashore.lol）参数</strong>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <button class="os-btn os-btn--sm os-btn--warn" type="button" id="osBtnClearSeashorePool" onclick="runOneStopProviderAction('clear_pool')" hidden>清空远端 AT 池</button>
+            <button class="os-btn os-btn--sm" type="button" id="osBtnRefreshSeashoreRemote" onclick="loadOneStopProviderStatus(true)">刷新余额 / 在途</button>
+          </div>
+        </div>
+        <label class="os-field" style="margin-top:0">提交模式</label>
+        <div class="os-seg" role="radiogroup" aria-label="Seashore 提交模式">
+          <label class="os-seg-card">
+            <input type="radio" name="osSeashoreMode" value="batch" checked onchange="onSeashoreModeChange()">
+            <div><strong>AT 池 + 批次模式（推荐）</strong><span>支持大批量入池、目标支付数、备注、暂停/恢复/结束与精准到账导出</span></div>
+          </label>
+          <label class="os-seg-card">
+            <input type="radio" name="osSeashoreMode" value="direct" onchange="onSeashoreModeChange()">
+            <div><strong>直接提交模式</strong><span>免建批次直接排队（300/批，队列上限 5000），逐条返回 task_id 与拒绝原因</span></div>
+          </label>
+        </div>
+        <div id="osSeashoreBatchFields" style="margin-top:10px">
+          <div class="os-grid">
+            <div>
+              <label class="os-field" style="margin-top:0" for="osSeashoreNote">批次备注 note（可选，最多 80 字）</label>
+              <input id="osSeashoreNote" class="os-input" type="text" maxlength="80" placeholder="如 1222-第一批">
+            </div>
+            <div>
+              <label class="os-field" style="margin-top:0" for="osSeashoreTargetCount">目标支付数 target_count（留空自动计算）</label>
+              <input id="osSeashoreTargetCount" class="os-input" type="number" min="1" max="1000000000" step="1" placeholder="留空取 min(本批提交数, CDK剩余次数)">
+            </div>
+          </div>
+          <label style="display:flex;align-items:center;gap:8px;margin-top:10px;font-size:12.5px;cursor:pointer">
+            <input id="osSeashoreClearPool" type="checkbox" style="width:auto">
+            <span>导入前清空远端 AT 池中尚未派发的旧 AT（默认不勾选，避免误清池内已有 AT）</span>
+          </label>
+        </div>
+        <div id="osSeashoreDirectHint" style="margin-top:10px;font-size:12px;color:#475569" hidden>
+          直接调用 <code>POST /onestop/submit</code> 提交并排队（每日 04:00–07:00 暂停提交），进度页将按分桶自动同步到账与逐条失败原因。
+        </div>
       </div>
 
       <!-- 一条龙到账后自动上架链动小铺预设 -->
@@ -269,6 +318,7 @@
         <div><strong>远端余额：</strong><span id="osRemoteBalanceText">-</span></div>
         <div id="osRemoteGoalText" style="color:#475569"></div>
       </div>
+      <div id="osRemoteChainRates" class="os-chain-rates" hidden></div>
       <div id="osRemoteProgressWrap" class="os-progress-wrap" hidden>
         <div class="os-progress-meta">
           <span id="osRemoteProgressText">远端处理进度：0 / 0（0%）</span>
@@ -294,6 +344,9 @@
         <button type="button" class="os-btn os-btn--sm os-btn--primary" id="osBtnQuotaCheck" onclick="startOneStopInspection('quota')" disabled title="对当前页签范围一键查限额（使用现有 AT，不自动查活，支持 1–32 并发）">一键查限额</button>
         <button type="button" class="os-btn os-btn--sm os-btn--good" id="osBtnResumeRun" onclick="resumeCurrentOneStopRun()" hidden title="按当前渠道规则在当前窗口继续本任务（不重复导入已导入 AT，须保持同一 CDK 且有可用余额）">继续本任务</button>
         <button type="button" class="os-btn os-btn--sm os-btn--warn" id="osBtnSyncRun" onclick="syncCurrentOneStopRun()" hidden>核对最新结果</button>
+        <button type="button" class="os-btn os-btn--sm os-btn--warn" id="osBtnRemotePause" onclick="triggerOneStopRemoteAction('pause')" hidden title="暂停远端批次并停止本地跟踪，后续可点击「继续本任务」调远端 /resume 恢复">暂停批次</button>
+        <button type="button" class="os-btn os-btn--sm os-btn--danger" id="osBtnRemoteEnd" onclick="triggerOneStopRemoteAction('end')" hidden title="结束远端批次：未开始提链的排队 AT 自动退回池子，释放活跃批次名额以便新建批次">结束批次</button>
+        <button type="button" class="os-btn os-btn--sm os-btn--danger" id="osBtnRemoteCancelWaiting" onclick="triggerOneStopRemoteAction('cancel_waiting')" hidden title="调用远端 /onestop/cancel 撤回该 CDK 下所有等待提链任务">撤回远端等待</button>
         <button type="button" class="os-btn os-btn--sm os-btn--danger" id="osBtnStopRun" onclick="stopCurrentOneStopRun()" hidden>停止本地跟踪</button>
       </div>
     </div>
@@ -465,8 +518,30 @@
     failed: '失败',
     interrupted: '已中断',
   };
+  const ACTIVE_STAGE_LABELS = {
+    pending: '待提交',
+    queued: '排队中',
+    importing: '导入中',
+    imported: '已入库',
+    pooled: '已入 AT 池',
+    waiting_chain: '排队待提链',
+    buying: '正在提链',
+    paying: '等待支付',
+    verifying: '核验激活中',
+    working: '远端处理中',
+  };
+  const FAILED_STAGE_LABELS = {
+    preflight: '本地预检失败',
+    import_failed: '导入/提交失败',
+    chain_failed: '提链失败',
+    pay_failed: '支付失败',
+    not_credited: '未到账',
+  };
 
   let osProviderInfo = null;
+  let osSelectedProvider = '';
+  let osSeashoreModeTouched = false;
+  let osStatusSeq = 0;
   let osArchived = '0';
   let osFilters = {};
   let osSelectedIds = [];
@@ -593,6 +668,53 @@
     }
   }
 
+  function _getSelectedProvider() {
+    return osSelectedProvider || osProviderInfo?.provider || '';
+  }
+
+  function _syncProviderOptionsBox(providerName) {
+    const prov = String(providerName || '').trim().toLowerCase();
+    const sboaiBox = document.getElementById('osSboaiOptionsBox');
+    const seashoreBox = document.getElementById('osSeashoreOptionsBox');
+    if (sboaiBox) sboaiBox.hidden = prov === 'seashore_upi';
+    if (seashoreBox) seashoreBox.hidden = prov !== 'seashore_upi';
+    if (prov === 'seashore_upi') _syncSeashoreModeVisibility();
+  }
+
+  function _syncSeashoreModeVisibility() {
+    const modeInput = document.querySelector('input[name="osSeashoreMode"]:checked');
+    const mode = modeInput ? modeInput.value : 'batch';
+    const batchFields = document.getElementById('osSeashoreBatchFields');
+    const directHint = document.getElementById('osSeashoreDirectHint');
+    if (batchFields) batchFields.hidden = mode !== 'batch';
+    if (directHint) directHint.hidden = mode === 'batch';
+  }
+
+  window.onSeashoreModeChange = function () {
+    osSeashoreModeTouched = true;
+    _syncSeashoreModeVisibility();
+  };
+
+  window.onOneStopProviderChange = function () {
+    const sel = document.getElementById('osProviderSelect');
+    osSelectedProvider = sel ? sel.value : '';
+    osSeashoreModeTouched = false;
+    _syncProviderOptionsBox(osSelectedProvider);
+    loadOneStopProviderStatus(false, osSelectedProvider);
+    previewOneStopRun();
+  };
+
+  function _formatChainRatesText(chainRates) {
+    if (!chainRates || typeof chainRates !== 'object') return '';
+    const fmt = (w, label) => {
+      if (!w || typeof w !== 'object') return '';
+      const eff = Number(w.effective_rate_pct ?? 0).toFixed(2);
+      const gross = Number(w.gross_rate_pct ?? 0).toFixed(2);
+      return `${label} 有效 <strong>${eff}%</strong>（毛 ${gross}%，${Number(w.success || 0)}/${Number(w.total_submitted || 0)}）`;
+    };
+    return [fmt(chainRates.window_1h, '近 1h'), fmt(chainRates.window_24h, '近 24h')].filter(Boolean).join(' · ');
+  }
+
   function _buildSelectionPayload() {
     const eligInput = document.querySelector('input[name="osEligibility"]:checked');
     const eligibility = eligInput ? eligInput.value : 'all';
@@ -603,13 +725,30 @@
     if (scope === 'filtered') body.filters = osFilters;
     if (scope === 'history_failed' || scope === 'history_skipped_canceled') body.source_run_id = osSourceRunId;
 
-    const batchName = (document.getElementById('osBatchName')?.value || '').trim();
-    const targetRaw = (document.getElementById('osTargetCount')?.value || '').trim();
-    const skipRemote = Boolean(document.getElementById('osSkipRemoteSucceeded')?.checked);
-    const pOpts = { skip_remote_succeeded: skipRemote };
-    if (batchName) pOpts.batch_name = batchName;
-    if (targetRaw) pOpts.target_count = Number(targetRaw);
-    body.provider_options = pOpts;
+    const provider = _getSelectedProvider();
+    if (provider) body.provider = provider;
+
+    if (provider === 'seashore_upi') {
+      const modeInput = document.querySelector('input[name="osSeashoreMode"]:checked');
+      const submit_mode = modeInput ? modeInput.value : 'batch';
+      const pOpts = { submit_mode };
+      if (submit_mode === 'batch') {
+        const note = (document.getElementById('osSeashoreNote')?.value || '').trim();
+        const targetRaw = (document.getElementById('osSeashoreTargetCount')?.value || '').trim();
+        if (note) pOpts.note = note;
+        if (targetRaw) pOpts.target_count = Number(targetRaw);
+        pOpts.clear_pool_before_import = Boolean(document.getElementById('osSeashoreClearPool')?.checked);
+      }
+      body.provider_options = pOpts;
+    } else if (provider === 'sboai_upi') {
+      const batchName = (document.getElementById('osBatchName')?.value || '').trim();
+      const targetRaw = (document.getElementById('osTargetCount')?.value || '').trim();
+      const skipRemote = Boolean(document.getElementById('osSkipRemoteSucceeded')?.checked);
+      const pOpts = { skip_remote_succeeded: skipRemote };
+      if (batchName) pOpts.batch_name = batchName;
+      if (targetRaw) pOpts.target_count = Number(targetRaw);
+      body.provider_options = pOpts;
+    }
 
     if (document.getElementById('osAutoListEnabled')?.checked) {
       const gid = Number(document.getElementById('osAutoListGoodsSelect')?.value || 0);
@@ -706,9 +845,23 @@
   function _renderStartRemoteStatus(info) {
     const badge = document.getElementById('osProviderBadge');
     const box = document.getElementById('osRemoteStatusBox');
+    const provSel = document.getElementById('osProviderSelect');
+    if (provSel && Array.isArray(info.providers) && info.providers.length) {
+      provSel.innerHTML = info.providers.map(p => `<option value="${_esc(p.name)}">${_esc(p.label || p.name)}</option>`).join('');
+      if (info.provider) provSel.value = info.provider;
+    }
+    if (info.provider) {
+      osSelectedProvider = info.provider;
+      _syncProviderOptionsBox(info.provider);
+    }
     if (badge) {
-      const ver = info.api_version_label ? ` · ${info.api_version_label}` : '';
-      badge.textContent = `${info.provider_label || info.provider || '一条龙'}${ver}`;
+      const sub = info.api_version_label || info.submit_mode_label || '';
+      badge.textContent = `${info.provider_label || info.provider || '一条龙'}${sub ? ` · ${sub}` : ''}`;
+    }
+    const clearPoolBtn = document.getElementById('osBtnClearSeashorePool');
+    if (clearPoolBtn) {
+      const poolAvail = Number(info.remote_summary?.pool?.available_count ?? info.remote_balance?.pool_available ?? 0);
+      clearPoolBtn.hidden = !(info.provider === 'seashore_upi' && !info.remote_error && poolAvail > 0);
     }
     if (!box) return;
     box.hidden = false;
@@ -719,6 +872,32 @@
     }
     const bal = info.remote_balance || {};
     const sum = info.remote_summary || {};
+    if (info.provider === 'seashore_upi') {
+      const pool = sum.pool || {};
+      const poolAvail = Number(pool.available_count ?? bal.pool_available ?? 0);
+      const ab = sum.active_batch || null;
+      const hasActiveBatch = Boolean(ab && ab.id && ['running', 'paused'].includes(ab.status));
+      box.className = hasActiveBatch ? 'os-notice os-notice--warn' : 'os-notice os-notice--good';
+      const lines = [
+        `<div><strong>当前余额：</strong>${_esc(bal.display_text || '已连接')}</div>`,
+      ];
+      const ratesHtml = _formatChainRatesText(sum.chain_rates);
+      if (ratesHtml) {
+        lines.push(`<div><strong>全站提链成功率：</strong>${ratesHtml}</div>`);
+      }
+      if (hasActiveBatch) {
+        lines.push(
+          `<div style="margin-top:4px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">` +
+          `<span>⚠️ 检测到远端存在活跃批次 <strong>#${Number(ab.id)}</strong>（${_esc(ab.status_label || ab.status)}${ab.pause_reason_label ? ' · ' + _esc(ab.pause_reason_label) : ''} · 已付 ${Number(ab.paid_count || 0)}/${Number(ab.target_count || 0)}），同一 CDK 同时仅允许 1 个活跃批次。</span>` +
+          `<button type="button" class="os-btn os-btn--sm os-btn--danger" onclick="runOneStopProviderAction('end_active_batch')">结束远端活跃批次</button>` +
+          `</div>`
+        );
+      } else if (poolAvail > 0) {
+        lines.push(`<div>ℹ️ 远端 AT 池当前已有 <strong>${poolAvail}</strong> 条未派发旧 AT；批次模式将共用池内 AT，如需仅跑本批可勾选下方「导入前清空旧 AT 池」。</div>`);
+      }
+      box.innerHTML = lines.join('');
+      return;
+    }
     const inFlight = Number(sum.in_flight_count || 0);
     box.className = inFlight > 0 ? 'os-notice os-notice--warn' : 'os-notice os-notice--good';
     const lines = [
@@ -731,15 +910,32 @@
     box.innerHTML = lines.join('');
   }
 
-  window.loadOneStopProviderStatus = async function (showErrToast = false) {
-    const btn = document.getElementById('osBtnRefreshRemote');
-    if (btn) btn.disabled = true;
+  window.loadOneStopProviderStatus = async function (showErrToast = false, providerOverride = null) {
+    const seq = ++osStatusSeq;
+    const reqProvider = providerOverride !== null ? providerOverride : osSelectedProvider;
+    const btn1 = document.getElementById('osBtnRefreshRemote');
+    const btn2 = document.getElementById('osBtnRefreshSeashoreRemote');
+    const box = document.getElementById('osRemoteStatusBox');
+    if (btn1) btn1.disabled = true;
+    if (btn2) btn2.disabled = true;
+    if (box) {
+      box.hidden = false;
+      box.className = 'os-notice';
+      box.textContent = '正在查询远端余额与在途状态…';
+    }
     try {
-      const data = await api('/api/one-stop/status?include_remote=1');
+      const qs = reqProvider ? `&provider=${encodeURIComponent(reqProvider)}` : '';
+      const data = await api(`/api/one-stop/status?include_remote=1${qs}`);
+      if (seq !== osStatusSeq) return;
       osProviderInfo = data;
+      if (data.provider === 'seashore_upi' && !osSeashoreModeTouched) {
+        const defMode = data.submit_mode === 'direct' ? 'direct' : 'batch';
+        const radio = document.querySelector(`input[name="osSeashoreMode"][value="${defMode}"]`);
+        if (radio) radio.checked = true;
+      }
       _renderStartRemoteStatus(data);
     } catch (err) {
-      const box = document.getElementById('osRemoteStatusBox');
+      if (seq !== osStatusSeq) return;
       if (box) {
         box.hidden = false;
         box.className = 'os-notice os-notice--err';
@@ -747,7 +943,26 @@
       }
       if (showErrToast) _flash('刷新失败：' + (err.message || err));
     } finally {
-      if (btn) btn.disabled = false;
+      if (seq === osStatusSeq) {
+        if (btn1) btn1.disabled = false;
+        if (btn2) btn2.disabled = false;
+      }
+    }
+  };
+
+  window.runOneStopProviderAction = async function (action) {
+    const prov = _getSelectedProvider();
+    if (!prov) return;
+    const confirmText = action === 'clear_pool'
+      ? '确定清空当前 Seashore CDK 的远端 AT 池中所有未派发 AT 吗？\n\n（已进入批次/提链中的任务不受影响，但未派发 AT 清空后需重新导入。）'
+      : '确定结束当前 Seashore CDK 的远端活跃批次吗？\n\n（尚未开始提链的排队 AT 会自动退回远端 AT 池，已在途订单会自然跑完，随后即可开启新批次。）';
+    if (!confirm(confirmText)) return;
+    try {
+      const res = await _postJson('/api/one-stop/provider-action', { provider: prov, action });
+      _flash(res.message || '操作已完成');
+      loadOneStopProviderStatus(false, prov);
+    } catch (err) {
+      _flash('操作失败：' + (err.message || err));
     }
   };
 
@@ -812,13 +1027,22 @@
     const batchNameInput = document.getElementById('osBatchName');
     const targetCountInput = document.getElementById('osTargetCount');
     const skipRemoteInput = document.getElementById('osSkipRemoteSucceeded');
+    const seashoreNoteInput = document.getElementById('osSeashoreNote');
+    const seashoreTargetInput = document.getElementById('osSeashoreTargetCount');
+    const seashoreClearPoolInput = document.getElementById('osSeashoreClearPool');
     const skipSuccInput = document.getElementById('osSkipSucceeded');
     const eligAll = document.querySelector('input[name="osEligibility"][value="all"]');
     if (batchNameInput) batchNameInput.value = '';
     if (targetCountInput) targetCountInput.value = '';
     if (skipRemoteInput) skipRemoteInput.checked = true;
+    if (seashoreNoteInput) seashoreNoteInput.value = '';
+    if (seashoreTargetInput) seashoreTargetInput.value = '';
+    if (seashoreClearPoolInput) seashoreClearPoolInput.checked = false;
     if (skipSuccInput) skipSuccInput.checked = true;
     if (!retry?.scope && eligAll) eligAll.checked = true;
+    osProviderInfo = null;
+    osSelectedProvider = retry?.provider ? String(retry.provider) : '';
+    osSeashoreModeTouched = false;
     const autoListEn = document.getElementById('osAutoListEnabled');
     const autoListCost = document.getElementById('osAutoListUnitCost');
     if (autoListEn) autoListEn.checked = false;
@@ -828,7 +1052,33 @@
     if (startErr) { startErr.hidden = true; startErr.textContent = ''; }
     const dlg = document.getElementById('oneStopStartDialog');
     if (dlg && !dlg.open) dlg.showModal();
-    loadOneStopProviderStatus(false);
+    // 先极速读取本地渠道配置以立即同步选项与面板，避免远端 HTTP 返回前出现默认渠道闪烁或误提交
+    const initProv = osSelectedProvider;
+    try {
+      const qsLocal = initProv ? `&provider=${encodeURIComponent(initProv)}` : '';
+      const localInfo = await api(`/api/one-stop/status?include_remote=0${qsLocal}`);
+      if (localInfo && localInfo.provider && osSelectedProvider === initProv) {
+        osProviderInfo = localInfo;
+        osSelectedProvider = localInfo.provider;
+        const provSel = document.getElementById('osProviderSelect');
+        if (provSel && Array.isArray(localInfo.providers) && localInfo.providers.length) {
+          provSel.innerHTML = localInfo.providers.map(p => `<option value="${_esc(p.name)}">${_esc(p.label || p.name)}</option>`).join('');
+          provSel.value = localInfo.provider;
+        }
+        const badge = document.getElementById('osProviderBadge');
+        if (badge) {
+          const sub = localInfo.api_version_label || localInfo.submit_mode_label || '';
+          badge.textContent = `${localInfo.provider_label || localInfo.provider}${sub ? ` · ${sub}` : ''}`;
+        }
+        if (localInfo.provider === 'seashore_upi' && !osSeashoreModeTouched) {
+          const defMode = localInfo.submit_mode === 'direct' ? 'direct' : 'batch';
+          const radio = document.querySelector(`input[name="osSeashoreMode"][value="${defMode}"]`);
+          if (radio) radio.checked = true;
+        }
+        _syncProviderOptionsBox(localInfo.provider);
+      }
+    } catch (_) {}
+    loadOneStopProviderStatus(false, osSelectedProvider);
     previewOneStopRun();
   };
 
@@ -866,6 +1116,7 @@
     const panel = document.getElementById('osRemotePanel');
     const balEl = document.getElementById('osRemoteBalanceText');
     const goalEl = document.getElementById('osRemoteGoalText');
+    const ratesEl = document.getElementById('osRemoteChainRates');
     const stagesEl = document.getElementById('osRemoteStages');
     const progWrap = document.getElementById('osRemoteProgressWrap');
     const progText = document.getElementById('osRemoteProgressText');
@@ -875,22 +1126,50 @@
     const bal = run.remote_balance || {};
     const sum = run.remote_summary || {};
     const hasBal = Boolean(bal.display_text);
+    const hasStageItems = Array.isArray(sum.stage_items) && sum.stage_items.length > 0;
     const hasStages = sum.stages && typeof sum.stages === 'object';
     const hasSummaryCounts = sum.succeeded != null || sum.failed != null || sum.expired != null || sum.in_flight_count != null;
-    panel.hidden = !hasBal && !hasStages && !hasSummaryCounts;
+    panel.hidden = !hasBal && !hasStageItems && !hasStages && !hasSummaryCounts;
     if (panel.hidden) return;
     if (balEl) balEl.textContent = bal.display_text || '-';
     if (goalEl) {
-      const goal = sum.work_goal || {};
-      const goalParts = [];
-      if (goal.target_count) goalParts.push(`目标到账：${goal.confirmed_count ?? 0} / ${goal.target_count}`);
-      if (sum.stop_reason) goalParts.push(`停工原因：${sum.stop_reason}`);
-      goalParts.push(`远端累计成功：${sum.succeeded ?? 0}`);
-      goalEl.textContent = goalParts.join(' · ');
+      if (sum.batch && sum.batch.id) {
+        const b = sum.batch;
+        const pauseTip = b.pause_reason_label ? ` · ${b.pause_reason_label}` : '';
+        goalEl.textContent = `远端批次 #${b.id}（${b.status_label || b.status}${pauseTip}） · 目标支付：${b.paid_count ?? 0} / ${b.target_count ?? 0} · 已派发：${b.dispatched_at_count ?? 0}`;
+      } else if (sum.submit_mode === 'direct') {
+        goalEl.textContent = `直接提交模式 · 已到账：${sum.succeeded ?? 0} · 失败：${sum.failed ?? 0}`;
+      } else {
+        const goal = sum.work_goal || {};
+        const goalParts = [];
+        if (goal.target_count) goalParts.push(`目标到账：${goal.confirmed_count ?? 0} / ${goal.target_count}`);
+        if (sum.stop_reason) goalParts.push(`停工原因：${sum.stop_reason}`);
+        goalParts.push(`远端累计成功：${sum.succeeded ?? 0}`);
+        goalEl.textContent = goalParts.join(' · ');
+      }
+    }
+    if (ratesEl) {
+      const ratesHtml = _formatChainRatesText(sum.chain_rates);
+      if (ratesHtml) {
+        ratesEl.hidden = false;
+        ratesEl.innerHTML = `<span><strong>全站提链成功率：</strong>${ratesHtml}</span>`;
+      } else {
+        ratesEl.hidden = true;
+        ratesEl.innerHTML = '';
+      }
     }
     if (progWrap) {
+      const customProg = sum.progress && typeof sum.progress === 'object' ? sum.progress : null;
       const total = Number(run.total_count || 0);
-      if (total > 0 && hasSummaryCounts) {
+      if (customProg && Number(customProg.total || 0) > 0) {
+        const pct = Math.min(100, Math.max(0, Number(customProg.pct || 0)));
+        progWrap.hidden = false;
+        if (progText) progText.textContent = customProg.label || `远端处理进度：${customProg.done ?? 0} / ${customProg.total}（${pct}%）`;
+        if (progDetail) progDetail.textContent = customProg.detail || '';
+        if (progFill) progFill.style.width = `${pct}%`;
+        const pb = progWrap.querySelector('[role="progressbar"]');
+        if (pb) pb.setAttribute('aria-valuenow', String(pct));
+      } else if (total > 0 && hasSummaryCounts && run.provider !== 'seashore_upi') {
         const base = run.baseline_counts || {};
         const bSucc = Number(base.succeeded || 0);
         const bFail = Number(base.failed || 0);
@@ -919,11 +1198,20 @@
         progWrap.hidden = true;
       }
     }
-    if (stagesEl && hasStages) {
-      stagesEl.innerHTML = Object.entries(STAGE_LABELS).map(([k, label]) => {
-        const v = Number(sum.stages[k] || 0);
-        return `<span class="os-stage-chip ${v > 0 ? 'is-nonzero' : ''}">${_esc(label)} <strong>${v}</strong></span>`;
-      }).join('');
+    if (stagesEl) {
+      if (hasStageItems) {
+        stagesEl.innerHTML = sum.stage_items.map(it => {
+          const v = Number(it.count || 0);
+          return `<span class="os-stage-chip ${v > 0 ? 'is-nonzero' : ''}">${_esc(it.label || it.key)} <strong>${v}</strong></span>`;
+        }).join('');
+      } else if (hasStages) {
+        stagesEl.innerHTML = Object.entries(STAGE_LABELS).map(([k, label]) => {
+          const v = Number(sum.stages[k] || 0);
+          return `<span class="os-stage-chip ${v > 0 ? 'is-nonzero' : ''}">${_esc(label)} <strong>${v}</strong></span>`;
+        }).join('');
+      } else {
+        stagesEl.innerHTML = '';
+      }
     }
   }
 
@@ -1048,13 +1336,19 @@
     stPill.className = `os-pill os-pill--${run.status || 'queued'}`;
     stPill.textContent = STATUS_LABELS[run.status] || run.status || '-';
     const pPill = document.getElementById('osRunProviderPill');
-    const ver = run.provider_options?.api_version ? ` · ${run.provider_options.api_version}` : '';
+    const ver = run.provider_options?.api_version
+      ? ` · ${run.provider_options.api_version}`
+      : (run.submit_mode || run.provider_options?.submit_mode
+        ? ` · ${(run.submit_mode || run.provider_options?.submit_mode) === 'direct' ? '直提模式' : '批次模式'}`
+        : '');
     pPill.textContent = `${run.provider_label || run.provider || ''}${ver}`;
 
     const metaParts = [`创建：${run.created_at || '-'}`];
     if (run.finished_at) metaParts.push(`结束：${run.finished_at}`);
+    if (run.remote_batch_id) metaParts.push(`远端批次：#${run.remote_batch_id}`);
     if (run.provider_options?.batch_name) metaParts.push(`备注：${run.provider_options.batch_name}`);
-    if (run.provider_options?.target_count) metaParts.push(`目标：${run.provider_options.target_count}`);
+    const effTarget = run.effective_target_count || run.provider_options?.target_count;
+    if (effTarget) metaParts.push(`目标：${effTarget}`);
     if (Number(run.resume_count || 0) > 0) metaParts.push(`续跑 ${Number(run.resume_count)} 次`);
     document.getElementById('osRunMetaLine').textContent = metaParts.join(' · ');
 
@@ -1078,8 +1372,18 @@
     document.getElementById('osTabCntFailed').textContent = data.failed_total ?? 0;
     document.getElementById('osTabCntOther').textContent = data.skipped_canceled_total ?? 0;
 
-    document.getElementById('osBtnStopRun').hidden = !run.can_stop;
+    const stopBtn = document.getElementById('osBtnStopRun');
+    if (stopBtn) {
+      stopBtn.hidden = !run.can_stop;
+      stopBtn.textContent = run.supports_remote_stop ? '仅停本地跟踪' : '停止本地跟踪';
+    }
     document.getElementById('osBtnSyncRun').hidden = !run.can_sync;
+    const pauseBtn = document.getElementById('osBtnRemotePause');
+    if (pauseBtn) pauseBtn.hidden = !run.can_remote_pause;
+    const endBtn = document.getElementById('osBtnRemoteEnd');
+    if (endBtn) endBtn.hidden = !run.can_remote_end;
+    const cancelWaitBtn = document.getElementById('osBtnRemoteCancelWaiting');
+    if (cancelWaitBtn) cancelWaitBtn.hidden = !run.can_remote_cancel_waiting;
     const resumeBtn = document.getElementById('osBtnResumeRun');
     if (resumeBtn) resumeBtn.hidden = !run.can_resume;
     const unlockBtn = document.getElementById('osBtnUnlockUnknown');
@@ -1155,7 +1459,7 @@
     } else {
       actBody.innerHTML = actList.map(it => `<tr>
         <td class="os-mono">${_esc(it.email)}</td>
-        <td><span class="os-pill os-pill--running">${_esc(it.stage || it.status)}</span></td>
+        <td><span class="os-pill os-pill--running">${_esc(ACTIVE_STAGE_LABELS[it.stage] || ACTIVE_STAGE_LABELS[it.status] || it.stage || it.status)}</span></td>
         <td class="os-mono">${_esc(it.remote_task_id || '-')}</td>
         <td>${_esc(it.message || '-')}</td>
         <td class="os-mono">${_esc(String(it.updated_at || '').replace('T', ' ').slice(0, 19))}</td>
@@ -1170,7 +1474,7 @@
     } else {
       failBody.innerHTML = failList.map(it => `<tr>
         <td class="os-mono">${_esc(it.email)}</td>
-        <td><span class="os-pill os-pill--failed">${_esc(it.stage === 'import_failed' ? '导入失败' : '未到账')}</span></td>
+        <td><span class="os-pill os-pill--failed">${_esc(FAILED_STAGE_LABELS[it.stage] || '未到账')}</span></td>
         <td class="os-reason">${_esc(it.error || it.message || '-')}</td>
         <td class="os-mono">${_esc(String(it.completed_at || '').replace('T', ' ').slice(0, 19))}</td>
       </tr>`).join('');
@@ -1256,7 +1560,7 @@
     osLastRunStatus = null;
     osHadActiveItemChecks = false;
     osPages = { succeeded: 1, failed: 1, skipped_canceled: 1 };
-    for (const id of ['osBtnResumeRun', 'osBtnUnlockUnknown', 'osBtnSyncRun', 'osBtnStopRun']) {
+    for (const id of ['osBtnResumeRun', 'osBtnUnlockUnknown', 'osBtnSyncRun', 'osBtnStopRun', 'osBtnRemotePause', 'osBtnRemoteEnd', 'osBtnRemoteCancelWaiting']) {
       const el = document.getElementById(id);
       if (el) el.hidden = true;
     }
@@ -1279,13 +1583,39 @@
 
   window.stopCurrentOneStopRun = async function () {
     if (!osCurrentRunId) return;
-    if (!confirm('确定停止本地排队与跟踪吗？\n\n注意：平台 API 暂不提供远端停工接口，已提交到远端的订单仍可能继续扫码支付，后续可随时点击「核对最新结果」同步到账状态。')) return;
+    const tip = osCurrentRun?.supports_remote_stop
+      ? '确定仅停止本地排队与跟踪吗？\n\n• 远端批次/任务将继续运行不受影响，后续可随时点「核对最新结果」同步或「继续本任务」恢复跟踪。\n• 如需同时暂停或结束远端批次，请点击「暂停批次」或「结束批次」。'
+      : '确定停止本地排队与跟踪吗？\n\n注意：平台 API 暂不提供远端停工接口，已提交到远端的订单仍可能继续扫码支付，后续可随时点击「核对最新结果」同步到账状态。';
+    if (!confirm(tip)) return;
     try {
       await api(`/api/one-stop/runs/${osCurrentRunId}/stop`, { method: 'POST' });
       _flash('已请求停止本地跟踪');
       refreshOneStopProgress(false);
     } catch (err) {
       _flash('停止失败：' + (err.message || err));
+    }
+  };
+
+  window.triggerOneStopRemoteAction = async function (action) {
+    if (!osCurrentRunId) return;
+    const confirmMap = {
+      pause: '确定暂停远端批次并停止本地跟踪吗？\n\n• 暂停会阻止该批次排队中的 AT 继续提链，已在途订单会自然跑完。\n• 之后随时可点击「继续本任务」调用远端 /resume 恢复运行。',
+      end: '确定结束远端批次吗？\n\n• 尚未开始提链的排队 AT 会自动退回远端 AT 池，已在途订单不受影响会自然跑完。\n• 结束后将释放活跃批次名额，可立即新建下一批（已结束批次不可再恢复）。',
+      cancel_waiting: '确定撤回远端等待提链任务吗？\n\n• 将调用远端 POST /onestop/cancel 取消该 CDK 下所有等待提链（waiting_chain）的任务。\n• 已在提链中或支付中的任务不受影响。',
+    };
+    if (!confirm(confirmMap[action] || '确定执行该远端操作吗？')) return;
+    const btnId = action === 'pause' ? 'osBtnRemotePause' : (action === 'end' ? 'osBtnRemoteEnd' : 'osBtnRemoteCancelWaiting');
+    const btn = document.getElementById(btnId);
+    if (btn) btn.disabled = true;
+    try {
+      const res = await _postJson(`/api/one-stop/runs/${osCurrentRunId}/remote-action`, { action });
+      _flash(res.message || '远端操作已提交');
+      refreshOneStopProgress(false);
+      if (typeof loadAccounts === 'function') loadAccounts();
+    } catch (err) {
+      _flash('远端操作失败：' + (err.message || err));
+    } finally {
+      if (btn) btn.disabled = false;
     }
   };
 
@@ -1464,8 +1794,9 @@
   window.retryOneStopFromCurrent = function (scope) {
     if (!osCurrentRunId) return;
     const archived = osCurrentRun?.archived || '0';
+    const provider = osCurrentRun?.provider || '';
     closeOneStopProgressDialog();
-    openOneStopDialog({ runId: osCurrentRunId, scope, archived });
+    openOneStopDialog({ runId: osCurrentRunId, scope, archived, provider });
   };
 
   window.copyOneStopExport = async function (format) {
@@ -1519,7 +1850,11 @@
       }
       tbody.innerHTML = items.map(r => {
         const other = Number(r.skipped_count || 0) + Number(r.canceled_count || 0) + Number(r.unknown_count || 0);
-        const ver = r.provider_options?.api_version ? ` (${r.provider_options.api_version})` : '';
+        const ver = r.provider_options?.api_version
+          ? ` (${r.provider_options.api_version})`
+          : (r.submit_mode || r.provider_options?.submit_mode
+            ? ` (${(r.submit_mode || r.provider_options?.submit_mode) === 'direct' ? '直提' : '批次'})`
+            : '');
         return `<tr>
           <td class="os-mono">#${Number(r.id)}</td>
           <td>${_esc((r.provider_label || r.provider || '') + ver)}</td>

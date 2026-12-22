@@ -60,12 +60,26 @@ const renderOneStopConfigFields = (() => {
       }
       const bal = data.remote_balance || {};
       const sum = data.remote_summary || {};
+      const subLabel = data.api_version_label || data.api_version || data.submit_mode_label || '';
       const lines = [
-        `渠道：${data.provider_label || data.provider || ''}（${data.api_version_label || data.api_version || ''}）`,
+        `渠道：${data.provider_label || data.provider || ''}${subLabel ? `（${subLabel}）` : ''}`,
         `余额：${bal.display_text || '未知'}`,
-        `远端在途：${sum.in_flight_count ?? 0}（等待提交 ${sum.stages?.waiting_submission ?? 0} / 提链 ${sum.stages?.extracting ?? 0} / 待扫码 ${sum.stages?.ready ?? 0} / 扫码中 ${sum.stages?.scanning ?? 0} / 待到账 ${sum.stages?.awaiting_credit ?? 0} / 确认中 ${sum.stages?.confirming ?? 0} / 结算中 ${sum.stages?.settling ?? 0}）`,
-        `整卡累计：成功 ${sum.succeeded ?? 0} · 失败 ${sum.failed ?? 0} · 总计 ${sum.total ?? 0}`,
       ];
+      if (Array.isArray(sum.stage_items) && sum.stage_items.length) {
+        lines.push(`远端概览：${sum.stage_items.map(it => `${it.label} ${it.count ?? 0}`).join(' / ')}`);
+      } else {
+        lines.push(`远端在途：${sum.in_flight_count ?? 0}（等待提交 ${sum.stages?.waiting_submission ?? 0} / 提链 ${sum.stages?.extracting ?? 0} / 待扫码 ${sum.stages?.ready ?? 0} / 扫码中 ${sum.stages?.scanning ?? 0} / 待到账 ${sum.stages?.awaiting_credit ?? 0} / 确认中 ${sum.stages?.confirming ?? 0} / 结算中 ${sum.stages?.settling ?? 0}）`);
+        lines.push(`整卡累计：成功 ${sum.succeeded ?? 0} · 失败 ${sum.failed ?? 0} · 总计 ${sum.total ?? 0}`);
+      }
+      if (sum.active_batch && sum.active_batch.id) {
+        const ab = sum.active_batch;
+        lines.push(`活跃批次：#${ab.id}（${ab.status_label || ab.status}${ab.pause_reason_label ? ' · ' + ab.pause_reason_label : ''} · 已付 ${ab.paid_count ?? 0}/${ab.target_count ?? 0} · 已派发 ${ab.dispatched_at_count ?? 0}）`);
+      }
+      if (sum.chain_rates && (sum.chain_rates.window_1h || sum.chain_rates.window_24h)) {
+        const fmtRate = (w, name) => w ? `${name} 有效 ${Number(w.effective_rate_pct ?? 0).toFixed(2)}%（毛 ${Number(w.gross_rate_pct ?? 0).toFixed(2)}%，${w.success ?? 0}/${w.total_submitted ?? 0}）` : '';
+        const rParts = [fmtRate(sum.chain_rates.window_1h, '近1h'), fmtRate(sum.chain_rates.window_24h, '近24h')].filter(Boolean);
+        if (rParts.length) lines.push(`全站提链成功率：${rParts.join(' · ')}`);
+      }
       out.textContent = lines.join('\n');
     } catch (err) {
       out.textContent = '查询异常：' + (err && err.message ? err.message : String(err));

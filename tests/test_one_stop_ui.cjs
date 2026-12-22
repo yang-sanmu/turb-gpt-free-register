@@ -58,6 +58,21 @@ assert.match(dialogScript, /unlockCurrentOneStopUnknown/);
 assert.match(dialogScript, /run\.baseline_counts/);
 assert.match(dialogScript, /已放弃解锁/);
 assert.match(dialogScript, /resume_count/);
+// Seashore provider switch, submit modes, chain rates & remote actions
+assert.match(dialogHtml, /id="osProviderSelect"/);
+assert.match(dialogHtml, /id="osSeashoreOptionsBox"/);
+assert.match(dialogHtml, /name="osSeashoreMode"/);
+assert.match(dialogHtml, /id="osSeashoreClearPool"/);
+assert.match(dialogHtml, /id="osRemoteChainRates"/);
+assert.match(dialogHtml, /id="osBtnRemotePause"/);
+assert.match(dialogHtml, /id="osBtnRemoteEnd"/);
+assert.match(dialogHtml, /id="osBtnRemoteCancelWaiting"/);
+assert.match(dialogScript, /triggerOneStopRemoteAction/);
+assert.match(dialogScript, /runOneStopProviderAction/);
+assert.match(dialogScript, /_postJson\('\/api\/one-stop\/provider-action'/);
+assert.match(dialogScript, /\/remote-action/);
+assert.match(tabsJs, /stage_items/);
+assert.match(tabsJs, /chain_rates/);
 
 // Verify account_inspections.html script compiles cleanly and includes quota mode + preset scope
 const inspHtml = fs.readFileSync('webui/templates/account_inspections.html', 'utf8');

@@ -90,7 +90,9 @@ def register_routes(app) -> None:
                 provider_name=provider,
                 include_remote=include_remote,
             )
-            return jsonify({"ok": True, **summary})
+            resp = jsonify({"ok": True, **summary})
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
         except ValueError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
         except Exception as exc:
@@ -174,9 +176,76 @@ def register_routes(app) -> None:
 
     @app.post("/api/one-stop/runs/<int:run_id>/stop")
     def api_one_stop_stop(run_id: int):
-        if not one_stop_service.stop_run(run_id):
+        data = request.get_json(silent=True)
+        if request.get_data() and not isinstance(data, dict):
+            return jsonify({"ok": False, "error": "请求体必须是有效的 JSON 对象"}), 400
+        raw_mode = (data or {}).get("mode", "local")
+        if raw_mode is not None and not isinstance(raw_mode, str):
+            return jsonify({"ok": False, "error": "mode 必须为字符串"}), 400
+        mode = str(raw_mode or "local").strip().lower()
+        try:
+            stopped = one_stop_service.stop_run(run_id, mode=mode)
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        if not stopped:
             return jsonify({"ok": False, "error": "当前没有可停止的一条龙任务"}), 409
-        return jsonify({"ok": True}), 202
+        resp = jsonify({"ok": True, "mode": mode})
+        resp.headers["Cache-Control"] = "no-store"
+        return resp, 202
+
+    @app.post("/api/one-stop/runs/<int:run_id>/remote-action")
+    def api_one_stop_remote_action(run_id: int):
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"ok": False, "error": "请求体必须是有效的 JSON 对象"}), 400
+        unknown = set(data) - {"action"}
+        if unknown:
+            return jsonify({"ok": False, "error": f"请求含未知参数：{', '.join(sorted(unknown))}"}), 400
+        raw_action = data.get("action")
+        if not isinstance(raw_action, str) or not raw_action.strip():
+            return jsonify({"ok": False, "error": "action 必须为非空字符串"}), 400
+        action = raw_action.strip().lower()
+        try:
+            res, is_async = one_stop_service.execute_run_remote_action(run_id, action)
+        except LookupError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 404
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        except Exception as exc:
+            return jsonify({"ok": False, "error": f"{type(exc).__name__}: {exc}"}), 500
+        resp = jsonify({"ok": True, "async": is_async, **res})
+        resp.headers["Cache-Control"] = "no-store"
+        return resp, 202 if is_async else 200
+
+    @app.post("/api/one-stop/provider-action")
+    def api_one_stop_provider_action():
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"ok": False, "error": "请求体必须是有效的 JSON 对象"}), 400
+        unknown = set(data) - {"provider", "action", "params"}
+        if unknown:
+            return jsonify({"ok": False, "error": f"请求含未知参数：{', '.join(sorted(unknown))}"}), 400
+        raw_action = data.get("action")
+        if not isinstance(raw_action, str) or not raw_action.strip():
+            return jsonify({"ok": False, "error": "action 必须为非空字符串"}), 400
+        action = raw_action.strip().lower()
+        raw_provider = data.get("provider")
+        if raw_provider is not None and not isinstance(raw_provider, str):
+            return jsonify({"ok": False, "error": "provider 必须为字符串"}), 400
+        provider = raw_provider.strip().lower() if isinstance(raw_provider, str) and raw_provider.strip() else None
+        raw_params = data.get("params")
+        if raw_params is not None and not isinstance(raw_params, dict):
+            return jsonify({"ok": False, "error": "params 必须为 JSON 对象"}), 400
+        params = raw_params or {}
+        try:
+            res = one_stop_service.execute_provider_action(provider, action, params)
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        except Exception as exc:
+            return jsonify({"ok": False, "error": f"{type(exc).__name__}: {exc}"}), 500
+        resp = jsonify({"ok": True, **res})
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @app.post("/api/one-stop/runs/<int:run_id>/sync")
     def api_one_stop_sync(run_id: int):

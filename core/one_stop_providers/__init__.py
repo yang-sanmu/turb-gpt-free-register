@@ -8,9 +8,11 @@ from __future__ import annotations
 from config import one_stop as cfg
 from core.one_stop_providers.base import OneStopProvider, OneStopRunContext
 from core.one_stop_providers.sboai_upi import SboaiUpiOneStopProvider
+from core.one_stop_providers.seashore_upi import SeashoreUpiOneStopProvider
 
 PROVIDERS: dict[str, OneStopProvider] = {
     "sboai_upi": SboaiUpiOneStopProvider(),
+    "seashore_upi": SeashoreUpiOneStopProvider(),
 }
 
 
