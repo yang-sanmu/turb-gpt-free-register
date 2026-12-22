@@ -153,7 +153,7 @@
   #tab-wzyp .wz-kpi-card--income .v { color: #1d4ed8; }
   #tab-wzyp .wz-kpi-card--cost .v { color: #b45309; }
   #tab-wzyp .wz-rate-grid {
-    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px;
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
   }
   #wzypReissueDialog {
     width: min(980px, 94vw); max-height: 86vh; padding: 0; border: 1px solid #d9e2ec;
@@ -347,7 +347,7 @@
         <div class="v" id="wzypKpiMargin">0.0%</div>
         <div class="s">净利润 / 实际到手</div>
       </div>
-      <div class="wz-kpi-card wz-kpi-card--loss wz-kpi-card--click" id="wzypKpiBanCard" title="点击查看封号亏损明细、删库记录与 1/3/5 天封号率">
+      <div class="wz-kpi-card wz-kpi-card--loss wz-kpi-card--click" id="wzypKpiBanCard" title="点击查看封号亏损明细、删库记录与分段封号率">
         <div class="k">封号数量 / 封号亏损</div>
         <div class="v" id="wzypKpiBanLoss">0 个 / ¥0.00</div>
         <div class="s" id="wzypKpiBanSub">未售封号（含未上架 Plus）· 删库 0 件</div>
@@ -367,11 +367,13 @@
     </div>
 
     <div class="wz-inv-strip" id="wzypBanRateStrip" style="justify-content:space-between;">
-      <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;">
-        <span style="font-weight:700;color:#303133;">Plus 封号率（开通日期起·满期样本）：</span>
-        <span>1天：<strong id="wzypStripRate1d">-</strong></span>
-        <span>3天：<strong id="wzypStripRate3d">-</strong></span>
-        <span>5天：<strong id="wzypStripRate5d">-</strong></span>
+      <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+        <span style="font-weight:700;color:#303133;">Plus 分段封号率（剔除前序已封）：</span>
+        <span>1天(0-1)：<strong id="wzypStripRate1d">-</strong></span>
+        <span>2天(1-2)：<strong id="wzypStripRate2d">-</strong></span>
+        <span>3天(2-3)：<strong id="wzypStripRate3d">-</strong></span>
+        <span>4天(3-4)：<strong id="wzypStripRate4d">-</strong></span>
+        <span>4+天(>4)：<strong id="wzypStripRate4dPlus">-</strong></span>
       </div>
       <button type="button" class="wz-btn wz-btn--sm" id="wzypBtnJumpBansFromStrip">查看封号率按日明细 →</button>
     </div>
@@ -478,8 +480,8 @@
     <div class="wz-card">
       <div class="wz-card-head">
         <div>
-          <h2>已开通 Plus 账号封号率（1天 / 3天 / 5天）</h2>
-          <p class="wz-sub" style="margin-bottom:0;">仅统计已开通 Plus 套餐账号（含已归档），从开通套餐日期算起；1/3/5 天封号率的分母严格只取「已开通满 1/3/5 天」的成熟样本，避免新开账号稀释统计。</p>
+          <h2>已开通 Plus 账号分段封号率（1天 / 2天 / 3天 / 4天 / 4+天）</h2>
+          <p class="wz-sub" style="margin-bottom:0;">仅统计已开通 Plus 套餐账号（含已归档），从开通套餐日期算起；各档互不重叠且分母自动剔除前序阶段已封账号（只取存活进入本档且满期的样本），4+天兜底覆盖满 4 天后的全部封号不漏算。</p>
         </div>
         <div class="wz-filter-bar">
           <span style="font-size:12px;color:var(--wz-muted);">开通日期：</span>
@@ -491,19 +493,29 @@
       </div>
       <div class="wz-rate-grid" style="margin-bottom:14px;">
         <div class="wz-kpi-card wz-kpi-card--warn">
-          <div class="k">1天封号率（开通后 ≤ 24h）</div>
+          <div class="k">1天封号率 (0-1天)</div>
           <div class="v" id="wzypRate1dVal">-</div>
           <div class="s" id="wzypRate1dSub">满期样本 0</div>
         </div>
         <div class="wz-kpi-card wz-kpi-card--warn">
-          <div class="k">3天封号率（开通后 ≤ 72h）</div>
+          <div class="k">2天封号率 (1-2天)</div>
+          <div class="v" id="wzypRate2dVal">-</div>
+          <div class="s" id="wzypRate2dSub">满期存活样本 0</div>
+        </div>
+        <div class="wz-kpi-card wz-kpi-card--warn">
+          <div class="k">3天封号率 (2-3天)</div>
           <div class="v" id="wzypRate3dVal">-</div>
-          <div class="s" id="wzypRate3dSub">满期样本 0</div>
+          <div class="s" id="wzypRate3dSub">满期存活样本 0</div>
         </div>
         <div class="wz-kpi-card wz-kpi-card--loss">
-          <div class="k">5天封号率（开通后 ≤ 120h）</div>
-          <div class="v" id="wzypRate5dVal">-</div>
-          <div class="s" id="wzypRate5dSub">满期样本 0</div>
+          <div class="k">4天封号率 (3-4天)</div>
+          <div class="v" id="wzypRate4dVal">-</div>
+          <div class="s" id="wzypRate4dSub">满期存活样本 0</div>
+        </div>
+        <div class="wz-kpi-card wz-kpi-card--loss">
+          <div class="k">4+天封号率 (&gt;4天)</div>
+          <div class="v" id="wzypRate4dPlusVal">-</div>
+          <div class="s" id="wzypRate4dPlusSub">满4天存活样本 0</div>
         </div>
         <div class="wz-kpi-card">
           <div class="k">已开通 Plus 总计</div>
@@ -518,9 +530,11 @@
               <th>开通日期</th>
               <th class="wz-num">已开通数</th>
               <th class="wz-num">累计封号 (总率)</th>
-              <th class="wz-num">1天封号率 (被封/满期)</th>
-              <th class="wz-num">3天封号率 (被封/满期)</th>
-              <th class="wz-num">5天封号率 (被封/满期)</th>
+              <th class="wz-num">1天 (0-1)</th>
+              <th class="wz-num">2天 (1-2)</th>
+              <th class="wz-num">3天 (2-3)</th>
+              <th class="wz-num">4天 (3-4)</th>
+              <th class="wz-num">4+天 (&gt;4)</th>
             </tr>
           </thead>
           <tbody id="wzypBanRateDailyBody"></tbody>
@@ -1503,16 +1517,23 @@
     }).join('') : '<tr><td colspan="10" style="text-align:center;color:var(--wz-muted);padding:20px;">暂无同步日志</td></tr>';
   }
 
-  // ---------- 封号监控、删库亏损、补发提醒与 1/3/5 天封号率 ----------
-  function _fmtRateCell(ratePct, banned, mature, immatureBanned) {
+  // ---------- 封号监控、删库亏损、补发提醒与分段条件封号率 ----------
+  function _fmtRateCell(ratePct, banned, mature, immatureBanned, immatureTotal, ageMature) {
     if (!mature) {
-      return immatureBanned > 0
-        ? `<span style="color:var(--wz-muted);">未满期</span> <span class="wz-text-warn">(已封${immatureBanned})</span>`
-        : '<span style="color:var(--wz-muted);">未满期</span>';
+      if (immatureBanned > 0) {
+        return `<span style="color:var(--wz-muted);">未满期</span> <span class="wz-text-warn">(已封${immatureBanned})</span>`;
+      }
+      if (!immatureTotal && ageMature) {
+        return '<span style="color:var(--wz-muted);" title="前序阶段已全部封号，无存活样本进入本档">- (0/0)</span>';
+      }
+      return '<span style="color:var(--wz-muted);">未满期</span>';
     }
     const pct = Number(ratePct || 0).toFixed(1) + '%';
     const cls = Number(ratePct || 0) >= 30 ? 'wz-text-err' : (Number(ratePct || 0) >= 15 ? 'wz-text-warn' : 'wz-text-good');
-    return `<span class="${cls}">${pct}</span> <span style="font-size:11px;color:var(--wz-muted);">(${banned}/${mature})</span>`;
+    const immTag = immatureBanned > 0
+      ? ` <span class="wz-text-warn" style="font-size:11px;" title="该开通日尚有未满该档天数的账号已在本阶段封号">+未满期${immatureBanned}</span>`
+      : '';
+    return `<span class="${cls}">${pct}</span> <span style="font-size:11px;color:var(--wz-muted);">(${banned}/${mature})</span>${immTag}`;
   }
 
   async function _loadBanStatus() {
@@ -1552,15 +1573,23 @@
     const setTxt = (id, v) => { const n = byId(id); if (n) n.textContent = v; };
 
     const fmtSummary = w => {
-      if (!w || !w.mature_total) return '-';
-      return `${Number(w.rate_pct || 0).toFixed(1)}% (${w.banned_count}/${w.mature_total})`;
+      if (!w) return '-';
+      if (!w.mature_total) {
+        return Number(w.immature_banned || 0) > 0 ? `未满期(已封${w.immature_banned})` : '-';
+      }
+      const base = `${Number(w.rate_pct || 0).toFixed(1)}% (${w.banned_count}/${w.mature_total})`;
+      return Number(w.immature_banned || 0) > 0 ? `${base} +未满期${w.immature_banned}` : base;
     };
-    setTxt('wzypStripRate1d', fmtSummary(wins['1d']));
-    setTxt('wzypStripRate3d', fmtSummary(wins['3d']));
-    setTxt('wzypStripRate5d', fmtSummary(wins['5d']));
-
-    [['1d', 'wzypRate1dVal', 'wzypRate1dSub'], ['3d', 'wzypRate3dVal', 'wzypRate3dSub'], ['5d', 'wzypRate5dVal', 'wzypRate5dSub']].forEach(([k, vId, sId]) => {
+    const buckets = [
+      ['1d', 'wzypStripRate1d', 'wzypRate1dVal', 'wzypRate1dSub'],
+      ['2d', 'wzypStripRate2d', 'wzypRate2dVal', 'wzypRate2dSub'],
+      ['3d', 'wzypStripRate3d', 'wzypRate3dVal', 'wzypRate3dSub'],
+      ['4d', 'wzypStripRate4d', 'wzypRate4dVal', 'wzypRate4dSub'],
+      ['4d_plus', 'wzypStripRate4dPlus', 'wzypRate4dPlusVal', 'wzypRate4dPlusSub'],
+    ];
+    buckets.forEach(([k, stripId, vId, sId]) => {
       const w = wins[k] || {};
+      setTxt(stripId, fmtSummary(w));
       setTxt(vId, w.mature_total ? `${Number(w.rate_pct || 0).toFixed(1)}%` : '暂无满期样本');
       const sub = [`被封 ${w.banned_count || 0} / 满期 ${w.mature_total || 0}`];
       if (Number(w.immature_banned || 0) > 0) sub.push(`未满期已封 ${w.immature_banned}`);
@@ -1577,11 +1606,13 @@
           <td class="wz-mono"><strong>${_esc(r.paid_date)}</strong></td>
           <td class="wz-num">${_esc(r.total)}</td>
           <td class="wz-num">${_esc(r.banned_total)} (${Number(r.overall_ban_rate_pct || 0).toFixed(1)}%)</td>
-          <td class="wz-num">${_fmtRateCell(r.rate_1d_pct, r.banned_1d, r.mature_1d, r.immature_banned_1d)}</td>
-          <td class="wz-num">${_fmtRateCell(r.rate_3d_pct, r.banned_3d, r.mature_3d, r.immature_banned_3d)}</td>
-          <td class="wz-num">${_fmtRateCell(r.rate_5d_pct, r.banned_5d, r.mature_5d, r.immature_banned_5d)}</td>
+          <td class="wz-num">${_fmtRateCell(r.rate_1d_pct, r.banned_1d, r.mature_1d, r.immature_banned_1d, r.immature_total_1d, r.age_mature_1d)}</td>
+          <td class="wz-num">${_fmtRateCell(r.rate_2d_pct, r.banned_2d, r.mature_2d, r.immature_banned_2d, r.immature_total_2d, r.age_mature_2d)}</td>
+          <td class="wz-num">${_fmtRateCell(r.rate_3d_pct, r.banned_3d, r.mature_3d, r.immature_banned_3d, r.immature_total_3d, r.age_mature_3d)}</td>
+          <td class="wz-num">${_fmtRateCell(r.rate_4d_pct, r.banned_4d, r.mature_4d, r.immature_banned_4d, r.immature_total_4d, r.age_mature_4d)}</td>
+          <td class="wz-num">${_fmtRateCell(r.rate_4d_plus_pct, r.banned_4d_plus, r.mature_4d_plus, r.immature_banned_4d_plus, r.immature_total_4d_plus, r.age_mature_4d_plus)}</td>
         </tr>
-      `).join('') : '<tr><td colspan="6" style="text-align:center;color:var(--wz-muted);padding:20px;">暂无已开通 Plus 账号数据</td></tr>';
+      `).join('') : '<tr><td colspan="8" style="text-align:center;color:var(--wz-muted);padding:20px;">暂无已开通 Plus 账号数据</td></tr>';
     }
     return res;
   }

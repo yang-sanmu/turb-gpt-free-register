@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Cloud Mail 封号邮件监控、自动标废、小铺删库亏损、补发预警与 1/3/5 天封号率测试。"""
+"""Cloud Mail 封号邮件监控、自动标废、小铺删库亏损、补发预警与分段条件封号率测试。"""
 from __future__ import annotations
 
 from contextlib import closing
@@ -501,59 +501,104 @@ class BanMonitorExtTests(unittest.TestCase):
         self.assertEqual(r2["ban_emails_found"], 1)
         self.assertEqual(len(ban_ext.list_ban_events(db_module=db)), 2)
 
-    def test_cohort_ban_rates_1d_3d_5d_strict_maturity(self):
+    def test_cohort_ban_rates_5stage_conditional_no_leaks(self):
         ref_now = datetime(2026, 12, 21, 12, 0, 0)
-        d6 = ref_now - timedelta(days=6)   # 2026-12-15：满足 1d / 3d / 5d
-        d2 = ref_now - timedelta(days=2)   # 2026-12-19：仅满足 1d，不计入 3d / 5d 分母
-        d0 = ref_now - timedelta(hours=6)  # 2026-12-21：未满 1d
+        d6 = ref_now - timedelta(days=6)                  # 2026-12-15：满足全部 5 档满期
+        d5 = ref_now - timedelta(days=5)                  # 2026-12-16：全员 1 天内封，验证后续档位 0 存活分母
+        d3_6 = ref_now - timedelta(days=3, hours=14)      # 2026-12-17：满 1/2/3 天，未满 4 天
+        d1_5 = ref_now - timedelta(days=1, hours=12)      # 2026-12-20：仅满 1 天，未满 2 天
+        d0 = ref_now - timedelta(hours=6)                 # 2026-12-21：未满 1 天
 
-        # 6天前开通的 4 个 Plus（含 1 个已归档）
-        # - acc 101: 开通 12h 后封号 -> 计入 1d, 3d, 5d
+        # Cohort A (6天前, 7个 Plus, 含 1 个已归档)：逐档递减剔除前序已封 + 4+天覆盖 >5 天不漏算
+        # - acc 101: 12h 封 -> 仅 1d (0-1)
         self._insert_account(101, "p1@t.com", plan="plus", paid_at=d6.isoformat(timespec="seconds"), live_status="deactivated", live_checked_at=(d6 + timedelta(hours=12)).isoformat(timespec="seconds"), archived=1)
-        # - acc 102: 开通 2d 后封号 -> 计入 3d, 5d（不计入 1d）
-        self._insert_account(102, "p2@t.com", plan="plus", paid_at=d6.isoformat(timespec="seconds"), live_status="deactivated", live_checked_at=(d6 + timedelta(days=2)).isoformat(timespec="seconds"))
-        # - acc 103: 开通 4d 后封号 -> 仅计入 5d
-        self._insert_account(103, "p3@t.com", plan="plus", paid_at=d6.isoformat(timespec="seconds"), live_status="deactivated", live_checked_at=(d6 + timedelta(days=4)).isoformat(timespec="seconds"))
-        # - acc 104: 至今存活
-        self._insert_account(104, "p4@t.com", plan="plus", paid_at=d6.isoformat(timespec="seconds"), live_status="live")
+        # - acc 102: 1.5d 封 -> 仅 2d (1-2)
+        self._insert_account(102, "p2@t.com", plan="plus", paid_at=d6.isoformat(timespec="seconds"), live_status="deactivated", live_checked_at=(d6 + timedelta(days=1, hours=12)).isoformat(timespec="seconds"))
+        # - acc 103: 2.5d 封 -> 仅 3d (2-3)
+        self._insert_account(103, "p3@t.com", plan="plus", paid_at=d6.isoformat(timespec="seconds"), live_status="deactivated", live_checked_at=(d6 + timedelta(days=2, hours=12)).isoformat(timespec="seconds"))
+        # - acc 104: 3.5d 封 -> 仅 4d (3-4)
+        self._insert_account(104, "p4@t.com", plan="plus", paid_at=d6.isoformat(timespec="seconds"), live_status="deactivated", live_checked_at=(d6 + timedelta(days=3, hours=12)).isoformat(timespec="seconds"))
+        # - acc 105: 4.5d 封 -> 仅 4d_plus (>4)
+        self._insert_account(105, "p5@t.com", plan="plus", paid_at=d6.isoformat(timespec="seconds"), live_status="deactivated", live_checked_at=(d6 + timedelta(days=4, hours=12)).isoformat(timespec="seconds"))
+        # - acc 106: 5.6d 封 -> 仅 4d_plus (>4，验证 >5 天绝不漏算)
+        self._insert_account(106, "p6@t.com", plan="plus", paid_at=d6.isoformat(timespec="seconds"), live_status="deactivated", live_checked_at=(d6 + timedelta(days=5, hours=14)).isoformat(timespec="seconds"))
+        # - acc 107: 至今存活 -> 进入全部 5 档分母
+        self._insert_account(107, "p7@t.com", plan="plus", paid_at=d6.isoformat(timespec="seconds"), live_status="live")
 
-        # 2天前开通的 2 个 Plus（仅进 1d 分母；1 个 10h 封，1 个存活）
-        self._insert_account(201, "p5@t.com", plan="plus", paid_at=d2.isoformat(timespec="seconds"), live_status="deactivated", live_checked_at=(d2 + timedelta(hours=10)).isoformat(timespec="seconds"))
-        self._insert_account(202, "p6@t.com", plan="plus", paid_at=d2.isoformat(timespec="seconds"), live_status="live")
+        # Cohort E (5天前, 1个 Plus, 8h 已封 -> 后续 2d/3d/4d/4d_plus 分母均为 0 且 age_mature=True)
+        self._insert_account(501, "p8@t.com", plan="plus", paid_at=d5.isoformat(timespec="seconds"), live_status="deactivated", live_checked_at=(d5 + timedelta(hours=8)).isoformat(timespec="seconds"))
 
-        # 6小时前开通的 1 个 Plus（2h 已封 -> 计入未满期已封，不稀释满期分母）
-        self._insert_account(301, "p7@t.com", plan="plus", paid_at=d0.isoformat(timespec="seconds"), live_status="deactivated", live_checked_at=(d0 + timedelta(hours=2)).isoformat(timespec="seconds"))
+        # Cohort B (3.58天前, 2个 Plus): 1个在 3.4d 封(落入 4d 未满期已封，不稀释 4d 满期也不进 3d)，1个存活
+        self._insert_account(201, "p9@t.com", plan="plus", paid_at=d3_6.isoformat(timespec="seconds"), live_status="deactivated", live_checked_at=(d3_6 + timedelta(days=3, hours=10)).isoformat(timespec="seconds"))
+        self._insert_account(202, "p10@t.com", plan="plus", paid_at=d3_6.isoformat(timespec="seconds"), live_status="live")
+
+        # Cohort C (1.5天前, 2个 Plus): 仅满 1d（1个 10h 封，1个存活）
+        self._insert_account(301, "p11@t.com", plan="plus", paid_at=d1_5.isoformat(timespec="seconds"), live_status="deactivated", live_checked_at=(d1_5 + timedelta(hours=10)).isoformat(timespec="seconds"))
+        self._insert_account(302, "p12@t.com", plan="plus", paid_at=d1_5.isoformat(timespec="seconds"), live_status="live")
+
+        # Cohort D (6小时前, 1个 Plus, 2h 已封 -> 1d 未满期已封，不稀释 1d 满期分母)
+        self._insert_account(401, "p13@t.com", plan="plus", paid_at=d0.isoformat(timespec="seconds"), live_status="deactivated", live_checked_at=(d0 + timedelta(hours=2)).isoformat(timespec="seconds"))
 
         # Free 账号（无论是否封号，一律排除！）
-        self._insert_account(401, "free1@t.com", plan="free", paid_at=None, live_status="deactivated", live_checked_at=d6.isoformat(timespec="seconds"))
+        self._insert_account(901, "free1@t.com", plan="free", paid_at=None, live_status="deactivated", live_checked_at=d6.isoformat(timespec="seconds"))
 
         rates = ban_ext.get_ban_rate_stats(now_dt=ref_now, db_module=db)
-        self.assertEqual(rates["total_paid_accounts"], 7)
-        self.assertEqual(rates["total_banned_paid_accounts"], 5)
+        self.assertEqual(rates["mode"], "conditional_interval")
+        self.assertEqual(rates["bucket_keys"], ["1d", "2d", "3d", "4d", "4d_plus"])
+        self.assertEqual(rates["total_paid_accounts"], 13)
+        self.assertEqual(rates["total_banned_paid_accounts"], 10)
 
-        # 1d: 满期样本 = 4(d6) + 2(d2) = 6; 1天内封 = acc101 + acc201 = 2 -> 33.33%
+        # 守恒断言：所有档位（满期封 + 未满期封）之和严格等于总封号数，零重算、零漏算
+        total_partitioned = sum(w["banned_count"] + w["immature_banned"] for w in rates["windows"].values())
+        self.assertEqual(total_partitioned, rates["total_banned_paid_accounts"])
+
+        # 1d (0-1]: 满期 = A(7)+E(1)+B(2)+C(2) = 12; 被封 = acc101+acc501+acc301 = 3 -> 25.0%; 未满期封 = 1 (acc401)
         w1 = rates["windows"]["1d"]
-        self.assertEqual(w1["mature_total"], 6)
-        self.assertEqual(w1["banned_count"], 2)
-        self.assertAlmostEqual(w1["rate_pct"], 33.33, places=2)
+        self.assertEqual(w1["mature_total"], 12)
+        self.assertEqual(w1["banned_count"], 3)
+        self.assertAlmostEqual(w1["rate_pct"], 25.0, places=2)
         self.assertEqual(w1["immature_banned"], 1)
 
-        # 3d: 满期样本 = 4(d6); 3天内封 = acc101 + acc102 = 2 -> 50.0%
+        # 2d (1-2]: 剔除 <=1d 已封后，满期存活 = A(6)+E(0)+B(2) = 8; 被封 = acc102 = 1 -> 12.5%
+        w2 = rates["windows"]["2d"]
+        self.assertEqual(w2["mature_total"], 8)
+        self.assertEqual(w2["banned_count"], 1)
+        self.assertAlmostEqual(w2["rate_pct"], 12.5, places=2)
+        self.assertEqual(w2["immature_banned"], 0)
+
+        # 3d (2-3]: 剔除 <=2d 已封后，满期存活 = A(5)+B(2) = 7; 被封 = acc103 = 1 -> 14.29%
         w3 = rates["windows"]["3d"]
-        self.assertEqual(w3["mature_total"], 4)
-        self.assertEqual(w3["banned_count"], 2)
-        self.assertAlmostEqual(w3["rate_pct"], 50.0, places=2)
+        self.assertEqual(w3["mature_total"], 7)
+        self.assertEqual(w3["banned_count"], 1)
+        self.assertAlmostEqual(w3["rate_pct"], 14.29, places=2)
+        self.assertEqual(w3["immature_banned"], 0)
 
-        # 5d: 满期样本 = 4(d6); 5天内封 = acc101 + acc102 + acc103 = 3 -> 75.0%
-        w5 = rates["windows"]["5d"]
-        self.assertEqual(w5["mature_total"], 4)
-        self.assertEqual(w5["banned_count"], 3)
-        self.assertAlmostEqual(w5["rate_pct"], 75.0, places=2)
+        # 4d (3-4]: 剔除 <=3d 已封后，满期存活 = A(4); 被封 = acc104 = 1 -> 25.0%; 未满期封 = 1 (acc201)
+        w4 = rates["windows"]["4d"]
+        self.assertEqual(w4["mature_total"], 4)
+        self.assertEqual(w4["banned_count"], 1)
+        self.assertAlmostEqual(w4["rate_pct"], 25.0, places=2)
+        self.assertEqual(w4["immature_banned"], 1)
+        self.assertEqual(w4["immature_total"], 2)
 
-        # 按开通日期明细表应有 3 天，按日期倒序
-        self.assertEqual([r["paid_date"] for r in rates["by_paid_date"]], ["2026-12-21", "2026-12-19", "2026-12-15"])
-        self.assertIsNone(rates["by_paid_date"][1]["rate_3d_pct"])
-        self.assertAlmostEqual(rates["by_paid_date"][2]["rate_5d_pct"], 75.0, places=2)
+        # 4d_plus (>4): 剔除 <=4d 已封后，满4天存活 = A(3); 被封 = acc105(4.5d)+acc106(5.6d) = 2 -> 66.67%
+        w4p = rates["windows"]["4d_plus"]
+        self.assertEqual(w4p["mature_total"], 3)
+        self.assertEqual(w4p["banned_count"], 2)
+        self.assertAlmostEqual(w4p["rate_pct"], 66.67, places=2)
+        self.assertEqual(w4p["immature_banned"], 0)
+
+        # 按开通日期明细检查：倒序 5 天；2026-12-16 全员1d封 -> 2d mature=0 且 age_mature_2d=True
+        by_date = {r["paid_date"]: r for r in rates["by_paid_date"]}
+        self.assertEqual(
+            [r["paid_date"] for r in rates["by_paid_date"]],
+            ["2026-12-21", "2026-12-20", "2026-12-17", "2026-12-16", "2026-12-15"],
+        )
+        self.assertEqual(by_date["2026-12-16"]["mature_2d"], 0)
+        self.assertTrue(by_date["2026-12-16"]["age_mature_2d"])
+        self.assertEqual(by_date["2026-12-17"]["immature_banned_4d"], 1)
+        self.assertIsNone(by_date["2026-12-17"]["rate_4d_pct"])
+        self.assertAlmostEqual(by_date["2026-12-15"]["rate_4d_plus_pct"], 66.67, places=2)
 
     def test_batch_delete_fallback_to_single_delete_and_routes(self):
         self._insert_goods(1001, "Plus 商品 A", default_cost=3.0, stock_count=2)

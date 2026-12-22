@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Cloud Mail 封号邮件监控、小铺删库亏损、补发提醒与 1/3/5 天封号率独立 WebUI 路由模块（遵循 AGENTS.md）。
+"""Cloud Mail 封号邮件监控、小铺删库亏损、补发提醒与分段条件封号率独立 WebUI 路由模块（遵循 AGENTS.md）。
 
 通过 `core/db_perf_ext.py` -> `core/ban_monitor_ext.install_webui(app)` 自动挂载，无需修改上游 `webui/app.py`。
 
@@ -13,7 +13,7 @@
 - GET  /api/ban-monitor/reissues                查询需要补发的订单列表与明细（支持 `?status=pending|reissued|ignored|all`）
 - POST /api/ban-monitor/reissues/<id>/resolve   将单条补发提醒标记为已补发 / 忽略 / 恢复待补发
 - POST /api/ban-monitor/reissues/resolve-order  将整笔订单的所有补发提醒一键标记为已补发 / 忽略 / 恢复待补发
-- GET  /api/ban-monitor/rates                   查询已开通 Plus 账号 1天 / 3天 / 5天 封号率及按开通日期明细
+- GET  /api/ban-monitor/rates                   查询已开通 Plus 账号 1/2/3/4/4+天 分段条件封号率及按开通日期明细
 - GET  /api/ban-monitor/logs                    查询封号监控同步运行历史
 """
 from __future__ import annotations

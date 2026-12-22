@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Cloud Mail 封号邮件增量监控、自动标废、链动小铺未售删库、补发预警与 1/3/5 天封号率统计扩展模块。
+"""Cloud Mail 封号邮件增量监控、自动标废、链动小铺未售删库、补发预警与分段条件封号率统计扩展模块。
 
 遵循 AGENTS.md：独立模块、独立数据表，仅通过 `core/db_perf_ext.py` 与 `core/wzyp_shop_ext.py`
 挂载最小钩子，不修改上游 `accounts` 表结构与 `core/db.py` / `webui/app.py` 主逻辑。
@@ -26,9 +26,10 @@
    - 封号同步时核对最近订单，同时挂载到链动小铺订单入库钩子实现双向实时核对；
    - 命中 `ban_ts <= sold_ts + window_seconds`（仅已完成非退款单）写入 `ban_reissue_alerts`，
      支持按订单查看列表并标记「已补发」，标记后立即不再计入待补发数量且后续同步不会反复弹出。
-5. 已开通套餐账号 1天 / 3天 / 5天封号率（严谨留存口径）：
+5. 已开通套餐账号分段封号率（1天 / 2天 / 3天 / 4天 / 4+天，条件分段不漏号）：
    - 仅统计已开通 Plus 套餐账号（含已归档），起点复用 `paid_date_filter_ext.compute_account_paid_time`；
-   - 1/3/5 天分母分别仅统计已开通满 1/3/5 天的成熟样本，兼容历史已标 `deactivated` 的 Plus 账号，
+   - 分段区间互不重叠：`1天(0-1]`、`2天(1-2]`、`3天(2-3]`、`4天(3-4]`、`4+天(>4)`；
+   - 每档分母严格只取「已满该档天数且前序阶段未封」的存活样本（剔除更早阶段已封账号），
      并提供按开通日期分组明细表。
 """
 from __future__ import annotations
@@ -2033,7 +2034,17 @@ def compute_unsold_ban_loss_in_conn(
     }
 
 
-# ---------- 1天 / 3天 / 5天 封号率统计（仅已开通套餐，严谨留存口径） ----------
+# ---------- 分段封号率统计：1天(0-1) / 2天(1-2) / 3天(2-3) / 4天(3-4) / 4+天(>4) ----------
+# (key, label, min_days_exclusive_or_0, max_days_inclusive_or_None, mature_days_threshold)
+_BAN_RATE_BUCKETS: tuple[tuple[str, str, float, float | None, float], ...] = (
+    ("1d", "1天 (0-1)", 0.0, 1.0, 1.0),
+    ("2d", "2天 (1-2)", 1.0, 2.0, 2.0),
+    ("3d", "3天 (2-3)", 2.0, 3.0, 3.0),
+    ("4d", "4天 (3-4)", 3.0, 4.0, 4.0),
+    ("4d_plus", "4+天 (>4)", 4.0, None, 4.0),
+)
+
+
 def get_ban_rate_stats(
     *,
     paid_from: str = "",
@@ -2041,7 +2052,7 @@ def get_ban_rate_stats(
     now_dt: datetime | None = None,
     db_module=None,
 ) -> dict[str, Any]:
-    """统计已开通 Plus 套餐账号的 1天 / 3天 / 5天 封号率（严谨留存分母 + 按开通日期明细）。"""
+    """统计已开通 Plus 套餐账号的分段条件封号率（1天/2天/3天/4天/4+天，每档分母均剔除前序阶段已封账号）。"""
     d = db_module or _get_db()
     ensure_ban_schema(d)
     pf = _validate_yyyy_mm_dd(paid_from, "paid_from")
@@ -2086,10 +2097,19 @@ def get_ban_rate_stats(
             """
         ).fetchall()
 
-    windows_spec = ((1, "1d"), (3, "3d"), (5, "5d"))
-    win_acc: dict[str, dict[str, int]] = {
-        key: {"days": days, "mature_total": 0, "banned_count": 0, "immature_total": 0, "immature_banned": 0}
-        for days, key in windows_spec
+    win_acc: dict[str, dict[str, Any]] = {
+        key: {
+            "key": key,
+            "label": label,
+            "min_days": min_d,
+            "max_days": max_d,
+            "mature_days": mature_d,
+            "mature_total": 0,
+            "banned_count": 0,
+            "immature_total": 0,
+            "immature_banned": 0,
+        }
+        for key, label, min_d, max_d, mature_d in _BAN_RATE_BUCKETS
     }
     by_day: dict[str, dict[str, Any]] = {}
     seen_paid_emails: set[str] = set()
@@ -2146,48 +2166,63 @@ def get_ban_rate_stats(
         age_sec = max(0.0, (eff_now - paid_dt).total_seconds())
         survival_sec = max(0.0, (ban_dt - paid_dt).total_seconds()) if ban_dt is not None else None
 
-        day_rec = by_day.setdefault(
-            paid_day,
-            {
-                "paid_date": paid_day,
-                "total": 0,
-                "banned_total": 0,
-                "mature_1d": 0,
-                "banned_1d": 0,
-                "immature_banned_1d": 0,
-                "mature_3d": 0,
-                "banned_3d": 0,
-                "immature_banned_3d": 0,
-                "mature_5d": 0,
-                "banned_5d": 0,
-                "immature_banned_5d": 0,
-            },
-        )
+        day_rec = by_day.get(paid_day)
+        if day_rec is None:
+            day_rec = {"paid_date": paid_day, "total": 0, "banned_total": 0}
+            for key, _, _, _, _ in _BAN_RATE_BUCKETS:
+                day_rec[f"mature_{key}"] = 0
+                day_rec[f"banned_{key}"] = 0
+                day_rec[f"immature_total_{key}"] = 0
+                day_rec[f"immature_banned_{key}"] = 0
+                day_rec[f"age_mature_{key}"] = False
+            by_day[paid_day] = day_rec
+
         day_rec["total"] += 1
         if is_banned:
             day_rec["banned_total"] += 1
 
-        for days, key in windows_spec:
-            w_sec = days * 86400.0
-            is_mature = age_sec >= w_sec
-            hit_window = is_banned and survival_sec is not None and survival_sec <= w_sec
+        for key, _, min_d, max_d, mature_d in _BAN_RATE_BUCKETS:
+            min_sec = min_d * 86400.0
+            max_sec = max_d * 86400.0 if max_d is not None else None
+            mature_sec = mature_d * 86400.0
+            is_mature = age_sec >= mature_sec
+            if is_mature:
+                day_rec[f"age_mature_{key}"] = True
+
+            # 前序阶段已封号的账号一律剔除，绝不进入当前档位分母或分子
+            if min_d > 0 and is_banned and survival_sec is not None and survival_sec <= min_sec:
+                continue
+
+            if is_banned and survival_sec is not None:
+                if min_d == 0.0:
+                    hit_bucket = (max_sec is None) or (survival_sec <= max_sec)
+                elif max_sec is None:
+                    hit_bucket = survival_sec > min_sec
+                else:
+                    hit_bucket = (survival_sec > min_sec) and (survival_sec <= max_sec)
+            else:
+                hit_bucket = False
+
             if is_mature:
                 win_acc[key]["mature_total"] += 1
                 day_rec[f"mature_{key}"] += 1
-                if hit_window:
+                if hit_bucket:
                     win_acc[key]["banned_count"] += 1
                     day_rec[f"banned_{key}"] += 1
             else:
-                win_acc[key]["immature_total"] += 1
-                if hit_window:
+                # 尚未满该档天数，但已经进入该阶段观察期（age >= min_sec）
+                if age_sec >= min_sec:
+                    win_acc[key]["immature_total"] += 1
+                    day_rec[f"immature_total_{key}"] += 1
+                if hit_bucket:
                     win_acc[key]["immature_banned"] += 1
                     day_rec[f"immature_banned_{key}"] += 1
 
     windows_out: dict[str, dict[str, Any]] = {}
-    for days, key in windows_spec:
+    for key, _, _, _, _ in _BAN_RATE_BUCKETS:
         w = win_acc[key]
-        m_tot = w["mature_total"]
-        b_cnt = w["banned_count"]
+        m_tot = int(w["mature_total"])
+        b_cnt = int(w["banned_count"])
         windows_out[key] = {
             **w,
             "rate_pct": round((b_cnt / m_tot) * 100.0, 2) if m_tot > 0 else None,
@@ -2198,7 +2233,7 @@ def get_ban_rate_stats(
         row_out = dict(day_rec)
         tot = row_out["total"]
         row_out["overall_ban_rate_pct"] = round((row_out["banned_total"] / tot) * 100.0, 2) if tot > 0 else 0.0
-        for _, key in windows_spec:
+        for key, _, _, _, _ in _BAN_RATE_BUCKETS:
             mt = row_out[f"mature_{key}"]
             bc = row_out[f"banned_{key}"]
             row_out[f"rate_{key}_pct"] = round((bc / mt) * 100.0, 2) if mt > 0 else None
@@ -2207,6 +2242,8 @@ def get_ban_rate_stats(
     return {
         "as_of": eff_now.isoformat(timespec="seconds"),
         "range": {"paid_from": pf, "paid_to": pt},
+        "mode": "conditional_interval",
+        "bucket_keys": [b[0] for b in _BAN_RATE_BUCKETS],
         "total_paid_accounts": total_paid,
         "total_banned_paid_accounts": total_banned,
         "overall_ban_rate_pct": round((total_banned / total_paid) * 100.0, 2) if total_paid > 0 else 0.0,
