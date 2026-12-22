@@ -1,0 +1,1570 @@
+<!-- Cloud Mail / OTP Gateway（Cloudflare 免费额度）侧边栏常驻监控卡 + 详情配置弹窗（独立模板，遵循 AGENTS.md） -->
+<style>
+  /* ---- 侧边栏常驻用量卡 ---- */
+  .cmu-sidebar-wrap {
+    flex-shrink: 0;
+    padding: 0 10px 8px;
+  }
+  .cmu-sidebar-card {
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    background: #f8fafc;
+    padding: 9px 10px;
+    max-height: 240px;
+    overflow-y: auto;
+    cursor: pointer;
+    transition: border-color .18s ease, background .18s ease, box-shadow .18s ease;
+    user-select: none;
+  }
+  .cmu-sidebar-card:hover {
+    border-color: #cbd5e1;
+    background: #f1f5f9;
+  }
+  .cmu-sidebar-card[data-status="warn"] {
+    border-color: #f59e0b;
+    background: #fffbeb;
+    box-shadow: 0 0 0 1px rgba(245, 158, 11, .16);
+  }
+  .cmu-sidebar-card[data-status="warn"]:hover { background: #fef3c7; }
+  .cmu-sidebar-card[data-status="critical"],
+  .cmu-sidebar-card[data-status="exhausted"] {
+    border-color: #ef4444;
+    background: #fef2f2;
+    box-shadow: 0 0 0 2px rgba(239, 68, 68, .18);
+  }
+  .cmu-sidebar-card[data-status="critical"]:hover,
+  .cmu-sidebar-card[data-status="exhausted"]:hover { background: #fee2e2; }
+  .cmu-sidebar-card[data-status="error"] {
+    border-color: #fb923c;
+    background: #fff7ed;
+  }
+
+  .cmu-sb-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 7px;
+  }
+  .cmu-sb-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #0f172a;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .cmu-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    flex-shrink: 0;
+    background: #94a3b8;
+  }
+  .cmu-dot--ok { background: #16a34a; }
+  .cmu-dot--warn { background: #f59e0b; }
+  .cmu-dot--critical,
+  .cmu-dot--exhausted {
+    background: #dc2626;
+    animation: cmuPulse 1.4s infinite;
+  }
+  .cmu-dot--error { background: #ea580c; }
+  @keyframes cmuPulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, .55); }
+    50% { box-shadow: 0 0 0 5px rgba(220, 38, 38, 0); }
+  }
+
+  .cmu-sb-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .cmu-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1.4;
+    white-space: nowrap;
+    background: #e2e8f0;
+    color: #475569;
+  }
+  .cmu-pill--ok { background: #dcfce7; color: #166534; }
+  .cmu-pill--warn { background: #fef3c7; color: #b45309; }
+  .cmu-pill--critical { background: #fee2e2; color: #b91c1c; }
+  .cmu-pill--exhausted { background: #dc2626; color: #fff; }
+  .cmu-pill--error { background: #ffedd5; color: #c2410c; }
+
+  .cmu-sb-refresh {
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    background: transparent;
+    color: #64748b;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    line-height: 1;
+  }
+  .cmu-sb-refresh:hover { background: rgba(15, 23, 42, .06); color: #0f172a; }
+  .cmu-sb-refresh.is-spinning { animation: cmuSpin .8s linear infinite; }
+  @keyframes cmuSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+  .cmu-sb-rows {
+    display: grid;
+    gap: 5px;
+  }
+  .cmu-sb-row {
+    display: grid;
+    gap: 2px;
+  }
+  .cmu-sb-row-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 11px;
+    line-height: 1.25;
+  }
+  .cmu-sb-row-label {
+    color: #475569;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .cmu-sb-row-val {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    font-weight: 700;
+    color: #1e293b;
+    white-space: nowrap;
+  }
+  .cmu-sb-row-val--warn { color: #b45309; }
+  .cmu-sb-row-val--critical,
+  .cmu-sb-row-val--exhausted { color: #dc2626; }
+
+  .cmu-bar {
+    height: 4px;
+    border-radius: 999px;
+    background: #e2e8f0;
+    overflow: hidden;
+  }
+  .cmu-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: #22c55e;
+    transition: width .25s ease;
+  }
+  .cmu-bar-fill--warn { background: #f59e0b; }
+  .cmu-bar-fill--critical { background: #ef4444; }
+  .cmu-bar-fill--exhausted { background: #b91c1c; }
+
+  .cmu-sb-divider {
+    height: 1px;
+    background: #e2e8f0;
+    margin: 5px 0 4px;
+  }
+  .cmu-sb-sublabel {
+    font-size: 10px;
+    font-weight: 700;
+    color: #64748b;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    margin-bottom: 3px;
+  }
+  .cmu-sb-empty {
+    font-size: 11px;
+    color: #64748b;
+    line-height: 1.45;
+  }
+  .cmu-sb-err {
+    font-size: 11px;
+    color: #c2410c;
+    line-height: 1.4;
+    word-break: break-word;
+  }
+  .cmu-sb-foot {
+    margin-top: 6px;
+    padding-top: 5px;
+    border-top: 1px dashed #e2e8f0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    font-size: 10px;
+    color: #64748b;
+  }
+  .cmu-sb-foot-link {
+    color: #2563eb;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  /* ---- 主区顶部高危告警横幅（仅 >= 紧急阈值 / 已打穿时弹出） ---- */
+  .cmu-top-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    border-radius: 10px;
+    border: 1px solid #fca5a5;
+    background: linear-gradient(90deg, #fef2f2, #fff1f2);
+    color: #991b1b;
+    font-size: 13px;
+    font-weight: 600;
+    box-shadow: 0 4px 14px rgba(220, 38, 38, .10);
+  }
+  .cmu-top-banner[data-status="exhausted"] {
+    border-color: #dc2626;
+    background: linear-gradient(90deg, #fee2e2, #fecaca);
+    color: #7f1d1d;
+  }
+  .cmu-top-banner[hidden] { display: none !important; }
+  .cmu-top-banner-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  /* ---- 详情与配置弹窗 ---- */
+  .cmu-dialog {
+    width: min(980px, calc(100vw - 36px));
+    max-width: none;
+    max-height: 90vh;
+    max-height: 90dvh;
+    margin: auto;
+    padding: 0;
+    border: 1px solid var(--line, #d9e2ec);
+    border-radius: 16px;
+    background: var(--surface, #fff);
+    color: var(--text, #172033);
+    box-shadow: 0 24px 80px rgba(15, 23, 42, .24);
+    font: inherit;
+  }
+  .cmu-dialog::backdrop {
+    background: rgba(15, 23, 42, .45);
+    backdrop-filter: blur(3px);
+  }
+  .cmu-dialog[open] {
+    display: flex;
+    flex-direction: column;
+  }
+  .cmu-dialog [hidden] { display: none !important; }
+
+  .cmu-dlg-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 16px 22px;
+    border-bottom: 1px solid var(--line, #d9e2ec);
+    flex-shrink: 0;
+    flex-wrap: wrap;
+  }
+  .cmu-dlg-title-wrap { flex: 1; min-width: 200px; }
+  .cmu-dlg-title-wrap h3 {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 750;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .cmu-dlg-title-wrap p {
+    margin: 4px 0 0;
+    font-size: 12px;
+    color: var(--muted, #667085);
+  }
+  .cmu-dlg-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .cmu-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 34px;
+    padding: 0 13px;
+    border: 1px solid var(--line, #d9e2ec);
+    border-radius: 8px;
+    background: #fff;
+    color: var(--text, #172033);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .cmu-btn:hover:not(:disabled) { background: #f8fafc; border-color: #aebed0; }
+  .cmu-btn:disabled { opacity: .55; cursor: not-allowed; }
+  .cmu-btn--primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+  .cmu-btn--primary:hover:not(:disabled) { background: #1d4ed8; border-color: #1d4ed8; }
+  .cmu-btn--sm { min-height: 28px; padding: 0 10px; font-size: 12px; border-radius: 6px; }
+  .cmu-btn--close { width: 34px; padding: 0; font-size: 20px; font-weight: 400; color: #64748b; }
+
+  .cmu-tabs {
+    display: flex;
+    gap: 6px;
+    padding: 10px 22px 0;
+    border-bottom: 1px solid #eef2f6;
+    background: #fbfcfe;
+    flex-shrink: 0;
+  }
+  .cmu-tab {
+    padding: 8px 14px;
+    border: none;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: #64748b;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    margin-bottom: -1px;
+  }
+  .cmu-tab:hover { color: #0f172a; }
+  .cmu-tab.is-active {
+    color: #2563eb;
+    border-bottom-color: #2563eb;
+  }
+
+  .cmu-dlg-body {
+    padding: 18px 22px;
+    overflow: auto;
+    min-height: 0;
+    flex: 1;
+    display: grid;
+    gap: 16px;
+    align-content: start;
+  }
+
+  .cmu-notice {
+    padding: 10px 14px;
+    border: 1px solid #dbeafe;
+    border-radius: 10px;
+    background: #f4f8ff;
+    color: #1e3a8a;
+    font-size: 12px;
+    line-height: 1.6;
+  }
+  .cmu-notice--warn { border-color: #fed7aa; background: #fff7ed; color: #9a3412; }
+  .cmu-notice--err { border-color: #fecdd3; background: #fff1f2; color: #9f1239; }
+  .cmu-notice--good { border-color: #bbf7d0; background: #f0fdf4; color: #166534; }
+
+  .cmu-account-box {
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    background: #fff;
+    overflow: hidden;
+  }
+  .cmu-account-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 12px 16px;
+    background: #f8fafc;
+    border-bottom: 1px solid #e2e8f0;
+  }
+  .cmu-account-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 14px;
+    font-weight: 750;
+    color: #0f172a;
+  }
+  .cmu-account-meta {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: #64748b;
+  }
+  .cmu-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+  .cmu-account-body {
+    padding: 14px 16px;
+    display: grid;
+    gap: 14px;
+  }
+  .cmu-section-label {
+    font-size: 12px;
+    font-weight: 700;
+    color: #475569;
+    margin-bottom: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .cmu-metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .cmu-metrics-grid--4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .cmu-metric-card {
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 10px 12px;
+    background: #fbfcfe;
+    display: grid;
+    gap: 5px;
+  }
+  .cmu-metric-card[data-status="warn"] {
+    border-color: #f59e0b;
+    background: #fffbeb;
+  }
+  .cmu-metric-card[data-status="critical"],
+  .cmu-metric-card[data-status="exhausted"] {
+    border-color: #ef4444;
+    background: #fef2f2;
+  }
+  .cmu-mc-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12px;
+    color: #475569;
+    font-weight: 600;
+  }
+  .cmu-mc-pct {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-weight: 800;
+    font-size: 13px;
+    color: #166534;
+  }
+  .cmu-mc-pct--warn { color: #b45309; }
+  .cmu-mc-pct--critical,
+  .cmu-mc-pct--exhausted { color: #dc2626; }
+  .cmu-mc-val {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 14px;
+    font-weight: 750;
+    color: #0f172a;
+  }
+  .cmu-mc-sub {
+    font-size: 11px;
+    color: #64748b;
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .cmu-scripts-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .cmu-script-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 8px;
+    border: 1px solid #e2e8f0;
+    background: #f8fafc;
+    font-size: 12px;
+    color: #334155;
+  }
+
+  /* ---- 配置表单（显式覆写 index.html 全局 input 样式） ---- */
+  .cmu-cfg-section {
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 14px 16px;
+    background: #fbfcfe;
+    display: grid;
+    gap: 12px;
+  }
+  .cmu-cfg-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .cmu-cfg-section-head h4 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 750;
+    color: #0f172a;
+  }
+  .cmu-form-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 14px;
+  }
+  .cmu-form-grid--4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .cmu-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #334155;
+  }
+  .cmu-field--full { grid-column: 1 / -1; }
+  .cmu-hint {
+    font-size: 11px;
+    font-weight: 400;
+    color: #64748b;
+    line-height: 1.45;
+  }
+  .cmu-dialog input[type="text"],
+  .cmu-dialog input[type="password"],
+  .cmu-dialog input[type="number"] {
+    width: 100%;
+    min-height: 36px;
+    height: 36px;
+    margin-top: 0;
+    padding: 6px 10px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    background: #fff;
+    color: #0f172a;
+    font: inherit;
+    font-size: 13px;
+    box-sizing: border-box;
+  }
+  .cmu-dialog input[type="checkbox"] {
+    width: 15px;
+    height: 15px;
+    min-width: 15px;
+    min-height: 15px;
+    margin: 0;
+    padding: 0;
+    accent-color: #2563eb;
+    cursor: pointer;
+  }
+  .cmu-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    color: #64748b;
+    cursor: pointer;
+    margin-top: 2px;
+  }
+  .cmu-test-msg {
+    font-size: 12px;
+    line-height: 1.5;
+    padding: 8px 10px;
+    border-radius: 8px;
+  }
+  .cmu-test-msg--ok { background: #f0fdf4; color: #166534; border: 1px solid #bbf7d0; }
+  .cmu-test-msg--err { background: #fff1f2; color: #9f1239; border: 1px solid #fecdd3; }
+
+  .cmu-dlg-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 12px 22px;
+    border-top: 1px solid var(--line, #d9e2ec);
+    background: var(--soft, #f7f9fc);
+    font-size: 12px;
+    color: var(--muted, #667085);
+    flex-shrink: 0;
+  }
+
+  @media (max-width: 820px) {
+    .cmu-metrics-grid,
+    .cmu-metrics-grid--4,
+    .cmu-form-grid,
+    .cmu-form-grid--4 {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>
+
+<dialog id="cmUsageDialog" class="cmu-dialog" aria-labelledby="cmuDlgTitle">
+  <div class="cmu-dlg-head">
+    <div class="cmu-dlg-title-wrap">
+      <h3 id="cmuDlgTitle">
+        Cloud Mail 额度监控
+        <span class="cmu-pill" id="cmuDlgStatusPill">加载中…</span>
+      </h3>
+      <p id="cmuDlgSubTitle">直连 Cloudflare GraphQL Analytics API，0 消耗 Cloud Mail 自身 Worker / D1 额度</p>
+    </div>
+    <div class="cmu-dlg-actions">
+      <button type="button" class="cmu-btn cmu-btn--sm" id="cmuBtnForceRefresh">立即刷新</button>
+      <button type="button" class="cmu-btn cmu-btn--close" id="cmuBtnCloseDlg" aria-label="关闭">×</button>
+    </div>
+  </div>
+
+  <div class="cmu-tabs" role="tablist">
+    <button type="button" class="cmu-tab is-active" id="cmuTabBtnOverview" data-cmu-tab="overview">实时用量</button>
+    <button type="button" class="cmu-tab" id="cmuTabBtnConfig" data-cmu-tab="config">账号与告警配置</button>
+  </div>
+
+  <div class="cmu-dlg-body">
+    <!-- Tab 1: 实时用量看板 -->
+    <div id="cmuPanelOverview" style="display:grid;gap:14px;">
+      <div class="cmu-notice" id="cmuOverviewInfo">
+        每日免费额度按 <strong>UTC 00:00（北京时间每天 08:00）</strong> 重置；Cloudflare 分析统计通常有 1～5 分钟官方延迟。
+        默认 80% 橙色预警、90% 红色紧急告警、100% 标记已打穿。
+      </div>
+      <div id="cmuOverviewAccounts" style="display:grid;gap:14px;"></div>
+    </div>
+
+    <!-- Tab 2: 配置表单 -->
+    <div id="cmuPanelConfig" hidden style="display:grid;gap:14px;">
+      <div class="cmu-notice">
+        <strong>如何获取只读 API Token：</strong>
+        在对应 Cloudflare 账号后台进入 <code>My Profile → API Tokens → Create Token → Create Custom Token</code>，
+        仅添加 <strong>1 条最小只读权限</strong>：<code>Account → Account Analytics → Read</code>，Account Resources 选择对应账号即可。
+        Token 仅保存在本地 <code>.env</code>，绝不回显到浏览器。
+      </div>
+
+      <div id="cmuCfgFeedback" class="cmu-notice" hidden></div>
+
+      <!-- CF #1: Cloud Mail -->
+      <div class="cmu-cfg-section">
+        <div class="cmu-cfg-section-head">
+          <h4>CF 账号 #1：Cloud Mail 主站（D1 / Workers / KV / DO）</h4>
+          <button type="button" class="cmu-btn cmu-btn--sm" id="cmuBtnTestCloudmail">测试账号 #1 连接</button>
+        </div>
+        <div class="cmu-form-grid">
+          <label class="cmu-field">
+            Account ID（32 位十六进制）
+            <input type="text" id="cmuInCmAccountId" placeholder="例如 0123456789abcdef0123456789abcdef" autocomplete="off" spellcheck="false">
+            <span class="cmu-hint">可在 cloud-mail 的 <code>mail-worker/wrangler.toml</code> 中查看 <code>account_id</code></span>
+          </label>
+          <label class="cmu-field">
+            显示名称
+            <input type="text" id="cmuInCmLabel" placeholder="Cloud Mail" maxlength="32">
+          </label>
+          <label class="cmu-field cmu-field--full">
+            只读 API Token（Account Analytics: Read）
+            <input type="password" id="cmuInCmToken" placeholder="粘贴 Cloudflare 只读 API Token" autocomplete="new-password">
+            <label class="cmu-check" id="cmuWrapClearCmToken" hidden>
+              <input type="checkbox" id="cmuInClearCmToken">
+              清空已保存的账号 #1 Token
+            </label>
+          </label>
+        </div>
+        <div id="cmuTestMsgCloudmail" class="cmu-test-msg" hidden></div>
+      </div>
+
+      <!-- CF #2: OTP Gateway -->
+      <div class="cmu-cfg-section">
+        <div class="cmu-cfg-section-head">
+          <h4>CF 账号 #2：OTP Gateway 接码网关（可选，同屏监控 Workers 额度）</h4>
+          <button type="button" class="cmu-btn cmu-btn--sm" id="cmuBtnTestOtpGw">测试账号 #2 连接</button>
+        </div>
+        <div class="cmu-form-grid">
+          <label class="cmu-field">
+            Account ID（32 位十六进制，留空表示不监控）
+            <input type="text" id="cmuInGwAccountId" placeholder="例如 fedcba9876543210fedcba9876543210" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="cmu-field">
+            显示名称
+            <input type="text" id="cmuInGwLabel" placeholder="OTP Gateway" maxlength="32">
+          </label>
+          <label class="cmu-field cmu-field--full">
+            只读 API Token（Account Analytics: Read）
+            <input type="password" id="cmuInGwToken" placeholder="粘贴第二个 Cloudflare 账号的只读 API Token" autocomplete="new-password">
+            <label class="cmu-check" id="cmuWrapClearGwToken" hidden>
+              <input type="checkbox" id="cmuInClearGwToken">
+              清空已保存的账号 #2 Token
+            </label>
+          </label>
+        </div>
+        <div id="cmuTestMsgOtpGw" class="cmu-test-msg" hidden></div>
+      </div>
+
+      <!-- 通用告警与网络参数 -->
+      <div class="cmu-cfg-section">
+        <div class="cmu-cfg-section-head">
+          <h4>告警阈值与查询设置</h4>
+        </div>
+        <div class="cmu-form-grid cmu-form-grid--4">
+          <label class="cmu-field">
+            橙色预警阈值 (%)
+            <input type="number" id="cmuInWarnPct" min="10" max="99" value="80">
+          </label>
+          <label class="cmu-field">
+            红色紧急阈值 (%)
+            <input type="number" id="cmuInCritPct" min="10" max="100" value="90">
+          </label>
+          <label class="cmu-field">
+            缓存刷新间隔 (秒)
+            <input type="number" id="cmuInCacheSec" min="30" max="1800" value="180">
+          </label>
+          <label class="cmu-field">
+            请求超时 (秒)
+            <input type="number" id="cmuInTimeout" min="5" max="60" value="15">
+          </label>
+          <label class="cmu-field cmu-field--full">
+            可选代理地址（留空直连 api.cloudflare.com）
+            <input type="text" id="cmuInProxyUrl" placeholder="例如 http://127.0.0.1:7897 或 socks5h://127.0.0.1:7897" autocomplete="off" spellcheck="false">
+          </label>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="cmu-dlg-foot">
+    <span id="cmuDlgFootHint">每 3 分钟自动静默刷新一次</span>
+    <div class="cmu-dlg-actions">
+      <button type="button" class="cmu-btn cmu-btn--primary" id="cmuBtnSaveConfig" hidden>保存配置并刷新</button>
+      <button type="button" class="cmu-btn" id="cmuBtnCloseDlgFoot">关闭</button>
+    </div>
+  </div>
+</dialog>
+
+<script>
+(function () {
+  'use strict';
+
+  const POLL_INTERVAL_MS = 180000;
+  let _lastData = null;
+  let _inFlightPromise = null;
+  let _reqSeq = 0;
+  let _activeTab = 'overview';
+  let _configDirty = false;
+  let _dismissedBannerKey = '';
+  let _lastFetchMs = 0;
+
+  function escHtml(v) {
+    return String(v == null ? '' : v)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function formatCompactNumber(n) {
+    const num = Number(n || 0);
+    if (!Number.isFinite(num)) return '0';
+    if (num >= 1000000) return (num / 1000000).toFixed(num >= 10000000 ? 1 : 2).replace(/\.?0+$/, '') + 'M';
+    if (num >= 10000) return (num / 1000).toFixed(1).replace(/\.0$/, '') + 'k';
+    if (num >= 1000) return (num / 1000).toFixed(2).replace(/\.?0+$/, '') + 'k';
+    return String(Math.round(num));
+  }
+
+  function formatExactNumber(n) {
+    const num = Number(n || 0);
+    return Number.isFinite(num) ? Math.round(num).toLocaleString('en-US') : '0';
+  }
+
+  function formatBytes(bytes) {
+    const b = Number(bytes || 0);
+    if (!Number.isFinite(b) || b <= 0) return '0 B';
+    if (b >= 1e9) return (b / 1e9).toFixed(2) + ' GB';
+    if (b >= 1e6) return (b / 1e6).toFixed(2) + ' MB';
+    if (b >= 1e3) return (b / 1e3).toFixed(1) + ' KB';
+    return Math.round(b) + ' B';
+  }
+
+  function formatMetricPair(m, compact) {
+    if (!m) return '0 / 0';
+    if (m.unit === 'bytes') {
+      return `${formatBytes(m.used)} / ${formatBytes(m.limit)}`;
+    }
+    const fmt = compact ? formatCompactNumber : formatExactNumber;
+    return `${fmt(m.used)} / ${fmt(m.limit)}`;
+  }
+
+  function formatResetCountdown(seconds) {
+    const sec = Math.max(0, Number(seconds || 0));
+    if (sec === 0) return '即将重置';
+    if (sec < 60) return '<1m';
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    if (h > 0) return `${h}h ${m}m`;
+    return `${m}m`;
+  }
+
+  function shortAccountId(id) {
+    const s = String(id || '').trim();
+    if (s.length <= 12) return s;
+    return `${s.slice(0, 6)}…${s.slice(-6)}`;
+  }
+
+  function barWidth(pct) {
+    const n = Number(pct || 0);
+    if (!Number.isFinite(n) || n <= 0) return '0%';
+    return Math.min(100, Math.max(2, n)).toFixed(1) + '%';
+  }
+
+  function notifyToast(msg) {
+    if (typeof window.showToast === 'function') {
+      window.showToast(msg);
+    }
+  }
+
+  async function apiJson(url, opts) {
+    const resp = await fetch(url, Object.assign({ credentials: 'same-origin' }, opts || {}));
+    const data = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+    if (!resp.ok || data.ok === false) {
+      throw new Error(data.error || `HTTP ${resp.status}`);
+    }
+    return data;
+  }
+
+  // ---- 挂载侧边栏常驻卡与主区高危告警横幅（零侵入 index.html 主体结构） ----
+  function mountDomContainers() {
+    let card = document.getElementById('cmUsageSidebarCard');
+    if (!card) {
+      const sidebar = document.querySelector('aside.app-sidebar');
+      if (sidebar) {
+        const wrap = document.createElement('div');
+        wrap.className = 'cmu-sidebar-wrap';
+        wrap.id = 'cmUsageSidebarWrap';
+        wrap.innerHTML =
+          '<div id="cmUsageSidebarCard" class="cmu-sidebar-card" data-status="unconfigured" role="button" tabindex="0" title="点击查看 Cloud Mail 完整用量与配置">' +
+          '  <div class="cmu-sb-head">' +
+          '    <span class="cmu-sb-title"><span class="cmu-dot" id="cmuSbDot"></span><span id="cmuSbTitleText">Cloud Mail 额度</span></span>' +
+          '    <span class="cmu-sb-right">' +
+          '      <span class="cmu-pill" id="cmuSbPill">加载中</span>' +
+          '      <button type="button" class="cmu-sb-refresh" id="cmuSbRefreshBtn" title="立即刷新用量" aria-label="立即刷新用量">↻</button>' +
+          '    </span>' +
+          '  </div>' +
+          '  <div id="cmuSbBody" class="cmu-sb-empty">正在读取 Cloudflare 用量…</div>' +
+          '  <div class="cmu-sb-foot">' +
+          '    <span id="cmuSbResetText">08:00 重置</span>' +
+          '    <span class="cmu-sb-foot-link">详情/配置 ›</span>' +
+          '  </div>' +
+          '</div>';
+        const footer = sidebar.querySelector('.sidebar-footer');
+        if (footer) {
+          sidebar.insertBefore(wrap, footer);
+        } else {
+          sidebar.appendChild(wrap);
+        }
+        card = document.getElementById('cmUsageSidebarCard');
+      }
+    }
+
+    let banner = document.getElementById('cmUsageAlertBanner');
+    if (!banner) {
+      const mainEl = document.querySelector('main');
+      if (mainEl) {
+        banner = document.createElement('div');
+        banner.id = 'cmUsageAlertBanner';
+        banner.className = 'cmu-top-banner';
+        banner.hidden = true;
+        banner.innerHTML =
+          '<span id="cmuTopBannerText"></span>' +
+          '<span class="cmu-top-banner-actions">' +
+          '  <button type="button" class="cmu-btn cmu-btn--sm" id="cmuTopBannerDetailBtn">查看用量详情</button>' +
+          '  <button type="button" class="cmu-btn cmu-btn--sm" id="cmuTopBannerDismissBtn">暂忽略</button>' +
+          '</span>';
+        mainEl.insertBefore(banner, mainEl.firstChild);
+      }
+    }
+  }
+
+  function collectSidebarRowsForAccount(acc, warnPct) {
+    const list = Array.isArray(acc.highlights) ? acc.highlights.slice() : [];
+    const seen = new Set(list.map(m => m.key));
+    const allMetrics = acc.metrics ? Object.values(acc.metrics) : [];
+    // 若任意非默认摘要指标（如 KV 列/删、DO 写、D1 存储）达到预警线，也自动追加展示，绝不漏报
+    for (const m of allMetrics) {
+      if (!seen.has(m.key) && Number(m.percent || 0) >= warnPct) {
+        list.push(m);
+        seen.add(m.key);
+      }
+    }
+    return list;
+  }
+
+  function formatMetricUsedShort(m) {
+    if (!m) return '0';
+    return m.unit === 'bytes' ? formatBytes(m.used) : formatCompactNumber(m.used);
+  }
+
+  function renderSidebarRowHtml(m, prefix) {
+    const st = m.status || 'ok';
+    const pct = Number(m.percent || 0).toFixed(1) + '%';
+    const valCls = st === 'ok' ? '' : ` cmu-sb-row-val--${escHtml(st)}`;
+    const fillCls = st === 'ok' ? '' : ` cmu-bar-fill--${escHtml(st)}`;
+    const lbl = prefix ? `${prefix} · ${m.short_label || m.label}` : (m.short_label || m.label);
+    return (
+      `<div class="cmu-sb-row" title="${escHtml(m.label)}：${escHtml(formatMetricPair(m, false))}（${pct}）">` +
+      `  <div class="cmu-sb-row-top">` +
+      `    <span class="cmu-sb-row-label">${escHtml(lbl)}</span>` +
+      `    <span class="cmu-sb-row-val${valCls}">${pct} <span style="font-weight:500;color:#64748b;">(${escHtml(formatMetricUsedShort(m))})</span></span>` +
+      `  </div>` +
+      `  <div class="cmu-bar"><div class="cmu-bar-fill${fillCls}" style="width:${barWidth(m.percent)};"></div></div>` +
+      `</div>`
+    );
+  }
+
+  function renderSidebar(data) {
+    const card = document.getElementById('cmUsageSidebarCard');
+    if (!card) return;
+    const dot = document.getElementById('cmuSbDot');
+    const pill = document.getElementById('cmuSbPill');
+    const body = document.getElementById('cmuSbBody');
+    const resetText = document.getElementById('cmuSbResetText');
+
+    const status = data.overall_status || 'unconfigured';
+    const warnPct = Number((data.config && data.config.warn_percent) || 80);
+    card.dataset.status = status;
+    if (dot) dot.className = `cmu-dot cmu-dot--${status}`;
+    if (pill) {
+      pill.className = `cmu-pill${status !== 'unconfigured' ? ' cmu-pill--' + status : ''}`;
+      if (status === 'warn' || status === 'critical' || status === 'exhausted') {
+        pill.textContent = `${data.overall_status_label} ${Number(data.overall_peak_percent || 0).toFixed(0)}%`;
+      } else {
+        pill.textContent = data.overall_status_label || status;
+      }
+    }
+    if (resetText && data.clock) {
+      resetText.textContent = `08:00 重置 · 约 ${formatResetCountdown(data.clock.reset_in_seconds)}`;
+    }
+
+    if (!data.configured_any) {
+      if (body) {
+        body.className = 'cmu-sb-empty';
+        body.innerHTML = '未配置 CF 只读 Token<br>点击填入后即可实时防打穿';
+      }
+      renderTopBanner(data);
+      return;
+    }
+
+    const cm = data.accounts && data.accounts.cloudmail;
+    const gw = data.accounts && data.accounts.otp_gateway;
+    const parts = [];
+
+    if (cm && cm.configured) {
+      if (cm.metrics && Object.keys(cm.metrics).length) {
+        const rows = collectSidebarRowsForAccount(cm, warnPct);
+        parts.push(`<div class="cmu-sb-rows">${rows.map(m => renderSidebarRowHtml(m, '')).join('')}</div>`);
+        if (cm.stale && cm.error) {
+          parts.push(`<div class="cmu-sb-err" style="margin-top:4px;">刷新异常（显示缓存）：${escHtml(cm.error)}</div>`);
+        }
+      } else {
+        parts.push(`<div class="cmu-sb-err">${escHtml(cm.label || 'Cloud Mail')}：${escHtml(cm.error || '查询失败')}</div>`);
+      }
+    }
+
+    if (gw && gw.configured) {
+      if (parts.length) parts.push('<div class="cmu-sb-divider"></div>');
+      let gwPill = '';
+      if (gw.status && gw.status !== 'ok') {
+        gwPill = `<span class="cmu-pill cmu-pill--${escHtml(gw.status)}">${escHtml(gw.status_label)}</span>`;
+      } else if (gw.stale) {
+        gwPill = '<span class="cmu-pill cmu-pill--error">缓存/异常</span>';
+      }
+      parts.push(`<div class="cmu-sb-sublabel"><span>${escHtml(gw.label || 'OTP Gateway')}</span>${gwPill}</div>`);
+      if (gw.metrics && Object.keys(gw.metrics).length) {
+        const rows = collectSidebarRowsForAccount(gw, warnPct);
+        parts.push(`<div class="cmu-sb-rows">${rows.map(m => renderSidebarRowHtml(m, '')).join('')}</div>`);
+        if (gw.stale && gw.error) {
+          parts.push(`<div class="cmu-sb-err" style="margin-top:4px;">刷新异常：${escHtml(gw.error)}</div>`);
+        }
+      } else {
+        parts.push(`<div class="cmu-sb-err">${escHtml(gw.error || '查询失败')}</div>`);
+      }
+    }
+
+    if (body) {
+      body.className = '';
+      body.innerHTML = parts.join('');
+    }
+    renderTopBanner(data);
+  }
+
+  function renderTopBanner(data) {
+    const banner = document.getElementById('cmUsageAlertBanner');
+    const textEl = document.getElementById('cmuTopBannerText');
+    if (!banner || !textEl) return;
+    const st = data && data.overall_status;
+    if (st !== 'critical' && st !== 'exhausted') {
+      _dismissedBannerKey = '';
+      banner.hidden = true;
+      return;
+    }
+    const key = `${data.clock ? data.clock.utc_date : ''}:${st}:${data.alert_slot}:${data.alert_metric}`;
+    if (_dismissedBannerKey === key) {
+      banner.hidden = true;
+      return;
+    }
+    banner.dataset.status = st;
+    const pct = Number(data.overall_peak_percent || 0).toFixed(1);
+    const countdown = data.clock ? formatResetCountdown(data.clock.reset_in_seconds) : '';
+    const prefix = st === 'exhausted' ? '🚨 免费额度已打穿！' : '⚠️ 免费额度逼近上限！';
+    textEl.textContent = `${prefix} ${data.alert_slot}「${data.alert_metric}」当前已用 ${pct}%（距北京时间 08:00 重置还有 ${countdown}）`;
+    banner.hidden = false;
+  }
+
+  function renderMetricCard(m) {
+    if (!m) return '';
+    const st = m.status || 'ok';
+    const pct = Number(m.percent || 0).toFixed(1) + '%';
+    const pctCls = st === 'ok' ? '' : ` cmu-mc-pct--${escHtml(st)}`;
+    const fillCls = st === 'ok' ? '' : ` cmu-bar-fill--${escHtml(st)}`;
+    const remText = m.unit === 'bytes' ? `剩余 ${formatBytes(m.remaining)}` : `剩余 ${formatExactNumber(m.remaining)}`;
+    const extraParts = [];
+    if (typeof m.queries === 'number' && m.queries > 0) extraParts.push(`查询 ${formatExactNumber(m.queries)} 次`);
+    if (typeof m.subrequests === 'number' && m.subrequests > 0) extraParts.push(`子请求 ${formatExactNumber(m.subrequests)}`);
+    if (typeof m.errors === 'number' && m.errors > 0) extraParts.push(`错误 ${formatExactNumber(m.errors)}`);
+    return (
+      `<div class="cmu-metric-card" data-status="${escHtml(st)}">` +
+      `  <div class="cmu-mc-head"><span>${escHtml(m.label)}</span><span class="cmu-mc-pct${pctCls}">${pct}</span></div>` +
+      `  <div class="cmu-mc-val">${escHtml(formatMetricPair(m, false))}</div>` +
+      `  <div class="cmu-bar"><div class="cmu-bar-fill${fillCls}" style="width:${barWidth(m.percent)};"></div></div>` +
+      `  <div class="cmu-mc-sub"><span>${escHtml(remText)}</span><span>${escHtml(extraParts.join(' · '))}</span></div>` +
+      `</div>`
+    );
+  }
+
+  function renderAccountDetailCard(acc, slotTitle) {
+    if (!acc || !acc.configured) {
+      const hint = acc && acc.account_id
+        ? `已填写 Account ID（${shortAccountId(acc.account_id)}），还差只读 API Token`
+        : '尚未配置该 Cloudflare 账号的 Account ID 与只读 API Token';
+      return (
+        `<div class="cmu-account-box">` +
+        `  <div class="cmu-account-head">` +
+        `    <div class="cmu-account-title">${escHtml(slotTitle)} <span class="cmu-pill">未配置</span></div>` +
+        `    <button type="button" class="cmu-btn cmu-btn--sm" data-cmu-goto-config="1">去配置 ›</button>` +
+        `  </div>` +
+        `  <div class="cmu-account-body"><div class="cmu-hint">${escHtml(hint)}</div></div>` +
+        `</div>`
+      );
+    }
+
+    const st = acc.status || 'ok';
+    const metaParts = [];
+    if (acc.account_id) metaParts.push(`<span class="cmu-mono" title="${escHtml(acc.account_id)}">ID ${escHtml(shortAccountId(acc.account_id))}</span>`);
+    if (acc.fetched_at) metaParts.push(`更新于 ${escHtml(acc.fetched_at.slice(11))}`);
+    if (acc.cached && typeof acc.cache_age_seconds === 'number') {
+      metaParts.push(`缓存 ${acc.cache_age_seconds}s`);
+    } else if (typeof acc.latency_ms === 'number') {
+      metaParts.push(`实时 ${acc.latency_ms}ms`);
+    }
+
+    const bodyParts = [];
+    if (acc.error) {
+      const errPrefix = acc.stale ? '本次刷新失败（以下为当日较早缓存）：' : '查询失败：';
+      bodyParts.push(`<div class="cmu-notice cmu-notice--err">${escHtml(errPrefix + acc.error)}</div>`);
+    }
+    if (acc.warning) {
+      bodyParts.push(`<div class="cmu-notice cmu-notice--warn">${escHtml(acc.warning)}</div>`);
+    }
+
+    const m = acc.metrics || {};
+    if (Object.keys(m).length) {
+      const showD1 = acc.slot === 'cloudmail' || acc.has_d1_activity;
+      const showKv = acc.slot === 'cloudmail' || acc.has_kv_activity;
+      const showDo = acc.slot === 'cloudmail' || acc.has_do_activity;
+
+      if (showD1) {
+        bodyParts.push(
+          `<div>` +
+          `  <div class="cmu-section-label"><span>D1 数据库（写 10 万/天 · 读 500 万/天 · 存储 5 GB）</span></div>` +
+          `  <div class="cmu-metrics-grid">${['d1_rows_written', 'd1_rows_read', 'd1_storage_bytes'].filter(k => m[k]).map(k => renderMetricCard(m[k])).join('')}</div>` +
+          `</div>`
+        );
+      }
+
+      const scriptChips = (acc.scripts || []).map(sc => {
+        const errPart = sc.errors > 0 ? ` · <span style="color:#dc2626;">错误 ${formatExactNumber(sc.errors)}</span>` : '';
+        return `<span class="cmu-script-chip"><strong class="cmu-mono">${escHtml(sc.script_name)}</strong><span>请求 ${formatExactNumber(sc.requests)}</span><span>子请求 ${formatExactNumber(sc.subrequests)}${errPart}</span></span>`;
+      }).join('');
+      if (m.workers_requests) {
+        bodyParts.push(
+          `<div>` +
+          `  <div class="cmu-section-label"><span>Workers（10 万次/天，含 HTTP / 邮件收信 / Cron）</span></div>` +
+          `  <div class="cmu-metrics-grid">${renderMetricCard(m.workers_requests)}</div>` +
+          (scriptChips ? `<div class="cmu-scripts-list">${scriptChips}</div>` : '') +
+          `</div>`
+        );
+      }
+
+      if (showKv) {
+        bodyParts.push(
+          `<div>` +
+          `  <div class="cmu-section-label"><span>KV 存储（读 10 万/天 · 写/删/列各 1,000/天）</span></div>` +
+          `  <div class="cmu-metrics-grid cmu-metrics-grid--4">${['kv_reads', 'kv_writes', 'kv_deletes', 'kv_lists'].filter(k => m[k]).map(k => renderMetricCard(m[k])).join('')}</div>` +
+          `</div>`
+        );
+      }
+
+      if (showDo) {
+        bodyParts.push(
+          `<div>` +
+          `  <div class="cmu-section-label"><span>Durable Objects（MailHub：请求 10 万/天 · SQLite 读 500 万/写 10 万）</span></div>` +
+          `  <div class="cmu-metrics-grid cmu-metrics-grid--4">${['do_requests', 'do_rows_written', 'do_rows_read', 'do_storage_bytes'].filter(k => m[k]).map(k => renderMetricCard(m[k])).join('')}</div>` +
+          `</div>`
+        );
+      }
+    }
+
+    const headPillCls = acc.stale && st === 'ok' ? 'error' : st;
+    const headPillText = acc.stale && st === 'ok'
+      ? `缓存 · 刷新异常（峰值 ${Number(acc.peak_percent || 0).toFixed(1)}%）`
+      : `${acc.status_label || st} · 峰值 ${Number(acc.peak_percent || 0).toFixed(1)}%`;
+
+    return (
+      `<div class="cmu-account-box">` +
+      `  <div class="cmu-account-head">` +
+      `    <div class="cmu-account-title">${escHtml(acc.label || slotTitle)} <span class="cmu-pill cmu-pill--${escHtml(headPillCls)}">${escHtml(headPillText)}</span></div>` +
+      `    <div class="cmu-account-meta">${metaParts.join(' · ')}</div>` +
+      `  </div>` +
+      `  <div class="cmu-account-body">${bodyParts.join('')}</div>` +
+      `</div>`
+    );
+  }
+
+  function renderDialog(data, options) {
+    if (!data) return;
+    const opts = options || {};
+    const pill = document.getElementById('cmuDlgStatusPill');
+    const sub = document.getElementById('cmuDlgSubTitle');
+    const overviewEl = document.getElementById('cmuOverviewAccounts');
+    const infoEl = document.getElementById('cmuOverviewInfo');
+
+    const st = data.overall_status || 'unconfigured';
+    if (pill) {
+      pill.className = `cmu-pill${st !== 'unconfigured' ? ' cmu-pill--' + st : ''}`;
+      pill.textContent = data.overall_status_label || st;
+    }
+    if (sub && data.clock) {
+      sub.textContent = `统计日 UTC ${data.clock.utc_date} · 下次重置：北京时间 ${data.clock.reset_at_beijing}（约 ${formatResetCountdown(data.clock.reset_in_seconds)} 后）· 0 消耗 Cloud Mail 自身配额`;
+    }
+    if (infoEl && data.config) {
+      infoEl.innerHTML =
+        `每日免费额度按 <strong>UTC 00:00（北京时间每天 08:00）</strong> 重置；Cloudflare 分析统计通常有 1～5 分钟官方延迟。` +
+        ` 当前告警阈值：<strong>${escHtml(data.config.warn_percent)}%</strong> 橙色预警 / <strong>${escHtml(data.config.critical_percent)}%</strong> 红色紧急 / <strong>100%</strong> 已打穿。`;
+    }
+    if (overviewEl) {
+      const cm = data.accounts && data.accounts.cloudmail;
+      const gw = data.accounts && data.accounts.otp_gateway;
+      overviewEl.innerHTML =
+        renderAccountDetailCard(cm, 'CF 账号 #1：Cloud Mail 主站') +
+        renderAccountDetailCard(gw, 'CF 账号 #2：OTP Gateway 接码网关');
+    }
+
+    const footHint = document.getElementById('cmuDlgFootHint');
+    if (footHint && data.config) {
+      const sec = Number(data.config.cache_seconds || 180);
+      footHint.textContent = sec >= 60 && sec % 60 === 0
+        ? `每 ${sec / 60} 分钟自动静默刷新一次`
+        : `每 ${sec} 秒自动静默刷新一次`;
+    }
+
+    if (opts.syncConfigForm !== false && !_configDirty) {
+      populateConfigForm(data.config);
+    }
+  }
+
+  function populateConfigForm(cfg) {
+    if (!cfg) return;
+    const cm = cfg.cloudmail || {};
+    const gw = cfg.otp_gateway || {};
+
+    const cmAcc = document.getElementById('cmuInCmAccountId');
+    const cmLbl = document.getElementById('cmuInCmLabel');
+    const cmTok = document.getElementById('cmuInCmToken');
+    const cmClrWrap = document.getElementById('cmuWrapClearCmToken');
+    const cmClr = document.getElementById('cmuInClearCmToken');
+    if (cmAcc) cmAcc.value = cm.account_id || '';
+    if (cmLbl) cmLbl.value = cm.label || 'Cloud Mail';
+    if (cmTok) {
+      cmTok.value = '';
+      cmTok.placeholder = cm.has_token
+        ? `已保存只读 Token（长度 ${cm.token_length}），留空则保持不变`
+        : '粘贴 Cloudflare 只读 API Token（Account Analytics: Read）';
+    }
+    if (cmClrWrap) cmClrWrap.hidden = !cm.has_token;
+    if (cmClr) cmClr.checked = false;
+
+    const gwAcc = document.getElementById('cmuInGwAccountId');
+    const gwLbl = document.getElementById('cmuInGwLabel');
+    const gwTok = document.getElementById('cmuInGwToken');
+    const gwClrWrap = document.getElementById('cmuWrapClearGwToken');
+    const gwClr = document.getElementById('cmuInClearGwToken');
+    if (gwAcc) gwAcc.value = gw.account_id || '';
+    if (gwLbl) gwLbl.value = gw.label || 'OTP Gateway';
+    if (gwTok) {
+      gwTok.value = '';
+      gwTok.placeholder = gw.has_token
+        ? `已保存只读 Token（长度 ${gw.token_length}），留空则保持不变`
+        : '粘贴第二个 Cloudflare 账号的只读 API Token（可选）';
+    }
+    if (gwClrWrap) gwClrWrap.hidden = !gw.has_token;
+    if (gwClr) gwClr.checked = false;
+
+    const warnIn = document.getElementById('cmuInWarnPct');
+    const critIn = document.getElementById('cmuInCritPct');
+    const cacheIn = document.getElementById('cmuInCacheSec');
+    const toIn = document.getElementById('cmuInTimeout');
+    const proxyIn = document.getElementById('cmuInProxyUrl');
+    if (warnIn) warnIn.value = String(cfg.warn_percent || 80);
+    if (critIn) critIn.value = String(cfg.critical_percent || 90);
+    if (cacheIn) cacheIn.value = String(cfg.cache_seconds || 180);
+    if (toIn) toIn.value = String(cfg.timeout || 15);
+    if (proxyIn) proxyIn.value = cfg.proxy_url || '';
+  }
+
+  function setDialogTab(tab) {
+    _activeTab = tab === 'config' ? 'config' : 'overview';
+    const ovBtn = document.getElementById('cmuTabBtnOverview');
+    const cfgBtn = document.getElementById('cmuTabBtnConfig');
+    const ovPanel = document.getElementById('cmuPanelOverview');
+    const cfgPanel = document.getElementById('cmuPanelConfig');
+    const saveBtn = document.getElementById('cmuBtnSaveConfig');
+    if (ovBtn) ovBtn.classList.toggle('is-active', _activeTab === 'overview');
+    if (cfgBtn) cfgBtn.classList.toggle('is-active', _activeTab === 'config');
+    if (ovPanel) ovPanel.hidden = _activeTab !== 'overview';
+    if (cfgPanel) cfgPanel.hidden = _activeTab !== 'config';
+    if (saveBtn) saveBtn.hidden = _activeTab !== 'config';
+  }
+
+  async function refreshCloudmailUsage(force) {
+    if (!force && _inFlightPromise) return _inFlightPromise;
+    const seq = ++_reqSeq;
+    const sbBtn = document.getElementById('cmuSbRefreshBtn');
+    const dlgBtn = document.getElementById('cmuBtnForceRefresh');
+    if (sbBtn) sbBtn.classList.add('is-spinning');
+    if (dlgBtn) dlgBtn.disabled = true;
+    const job = (async () => {
+      try {
+        const url = force ? '/api/cloudmail-usage/status?force=1' : '/api/cloudmail-usage/status';
+        const data = await apiJson(url);
+        if (seq < _reqSeq) return _lastData || data;
+        _lastData = data;
+        _lastFetchMs = Date.now();
+        renderSidebar(data);
+        const dlg = document.getElementById('cmUsageDialog');
+        if (dlg && dlg.open) {
+          // 后台静默刷新或用户在编辑配置页时，不覆盖正在填写的表单内容
+          renderDialog(data, { syncConfigForm: !_configDirty && _activeTab !== 'config' });
+        }
+        if (force) notifyToast('Cloud Mail 用量已刷新');
+        return data;
+      } catch (err) {
+        if (seq < _reqSeq) return _lastData;
+        const body = document.getElementById('cmuSbBody');
+        const card = document.getElementById('cmUsageSidebarCard');
+        const pill = document.getElementById('cmuSbPill');
+        if (!_lastData) {
+          if (card) card.dataset.status = 'error';
+          if (pill) { pill.className = 'cmu-pill cmu-pill--error'; pill.textContent = '异常'; }
+          if (body) { body.className = 'cmu-sb-err'; body.textContent = err.message || '加载失败'; }
+        }
+        if (force) notifyToast('刷新失败：' + (err.message || '未知错误'));
+        return null;
+      } finally {
+        if (seq === _reqSeq) {
+          _inFlightPromise = null;
+          if (sbBtn) sbBtn.classList.remove('is-spinning');
+          if (dlgBtn) dlgBtn.disabled = false;
+        }
+      }
+    })();
+    _inFlightPromise = job;
+    return job;
+  }
+
+  function openCloudmailUsageDialog(preferredTab) {
+    const dlg = document.getElementById('cmUsageDialog');
+    if (!dlg) return;
+    const fb = document.getElementById('cmuCfgFeedback');
+    if (fb) fb.hidden = true;
+    ['cmuTestMsgCloudmail', 'cmuTestMsgOtpGw'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.hidden = true;
+    });
+    _configDirty = false;
+    const tab = preferredTab || (_lastData && !_lastData.configured_any ? 'config' : 'overview');
+    setDialogTab(tab);
+    if (_lastData) renderDialog(_lastData, { syncConfigForm: true });
+    if (!dlg.open) dlg.showModal();
+    if (!_lastData) void refreshCloudmailUsage(false);
+  }
+
+  async function testSlot(slot) {
+    const isCm = slot === 'cloudmail';
+    const btn = document.getElementById(isCm ? 'cmuBtnTestCloudmail' : 'cmuBtnTestOtpGw');
+    const msgEl = document.getElementById(isCm ? 'cmuTestMsgCloudmail' : 'cmuTestMsgOtpGw');
+    const accEl = document.getElementById(isCm ? 'cmuInCmAccountId' : 'cmuInGwAccountId');
+    const lblEl = document.getElementById(isCm ? 'cmuInCmLabel' : 'cmuInGwLabel');
+    const tokEl = document.getElementById(isCm ? 'cmuInCmToken' : 'cmuInGwToken');
+    const proxyEl = document.getElementById('cmuInProxyUrl');
+
+    if (btn) btn.disabled = true;
+    if (msgEl) {
+      msgEl.hidden = false;
+      msgEl.className = 'cmu-test-msg';
+      msgEl.textContent = '正在连接 Cloudflare Analytics API 测试…';
+    }
+    try {
+      const toEl = document.getElementById('cmuInTimeout');
+      const body = {
+        slot,
+        account_id: accEl ? accEl.value.trim() : '',
+        label: lblEl ? lblEl.value.trim() : '',
+        proxy_url: proxyEl ? proxyEl.value.trim() : '',
+      };
+      if (toEl && String(toEl.value || '').trim() !== '') {
+        body.timeout = Number(toEl.value);
+      }
+      const rawToken = tokEl ? tokEl.value.trim() : '';
+      if (rawToken) body.api_token = rawToken;
+
+      const res = await apiJson('/api/cloudmail-usage/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const acc = res.account || {};
+      const m = acc.metrics || {};
+      const summary = isCm
+        ? `D1写 ${formatExactNumber(m.d1_rows_written && m.d1_rows_written.used)}（${m.d1_rows_written ? m.d1_rows_written.percent : 0}%），D1读 ${formatExactNumber(m.d1_rows_read && m.d1_rows_read.used)}，Workers ${formatExactNumber(m.workers_requests && m.workers_requests.used)} 次，耗时 ${acc.latency_ms || 0}ms`
+        : `Workers 今日请求 ${formatExactNumber(m.workers_requests && m.workers_requests.used)} 次（${m.workers_requests ? m.workers_requests.percent : 0}%），耗时 ${acc.latency_ms || 0}ms`;
+      if (msgEl) {
+        msgEl.className = 'cmu-test-msg cmu-test-msg--ok';
+        msgEl.textContent = `✅ 连接成功：${summary}`;
+      }
+    } catch (err) {
+      if (msgEl) {
+        msgEl.className = 'cmu-test-msg cmu-test-msg--err';
+        msgEl.textContent = `❌ 测试失败：${err.message || '未知错误'}`;
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function saveConfig() {
+    const saveBtn = document.getElementById('cmuBtnSaveConfig');
+    const fb = document.getElementById('cmuCfgFeedback');
+    const payload = {
+      cloudmail_account_id: (document.getElementById('cmuInCmAccountId') || {}).value || '',
+      cloudmail_label: (document.getElementById('cmuInCmLabel') || {}).value || 'Cloud Mail',
+      cloudmail_api_token: (document.getElementById('cmuInCmToken') || {}).value || '',
+      clear_cloudmail_token: Boolean((document.getElementById('cmuInClearCmToken') || {}).checked),
+      otp_gateway_account_id: (document.getElementById('cmuInGwAccountId') || {}).value || '',
+      otp_gateway_label: (document.getElementById('cmuInGwLabel') || {}).value || 'OTP Gateway',
+      otp_gateway_api_token: (document.getElementById('cmuInGwToken') || {}).value || '',
+      clear_otp_gateway_token: Boolean((document.getElementById('cmuInClearGwToken') || {}).checked),
+      warn_percent: Number((document.getElementById('cmuInWarnPct') || {}).value || 80),
+      critical_percent: Number((document.getElementById('cmuInCritPct') || {}).value || 90),
+      cache_seconds: Number((document.getElementById('cmuInCacheSec') || {}).value || 180),
+      timeout: Number((document.getElementById('cmuInTimeout') || {}).value || 15),
+      proxy_url: (document.getElementById('cmuInProxyUrl') || {}).value || '',
+    };
+
+    if (saveBtn) saveBtn.disabled = true;
+    try {
+      const saveRes = await apiJson('/api/cloudmail-usage/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      _configDirty = false;
+      if (saveRes && saveRes.config) {
+        populateConfigForm(saveRes.config);
+      }
+      const fresh = await refreshCloudmailUsage(true);
+      if (fresh && fresh.config) {
+        populateConfigForm(fresh.config);
+      }
+      if (!fresh) {
+        if (fb) {
+          fb.hidden = false;
+          fb.className = 'cmu-notice cmu-notice--warn';
+          fb.textContent = '⚠️ 配置已保存到 .env，但立即拉取用量失败，请检查网络或点击「立即刷新」';
+        }
+      } else if (fresh.has_any_error) {
+        const failedMsgs = Object.values(fresh.accounts || {})
+          .filter(a => a && a.configured && !a.ok && a.error)
+          .map(a => `${a.label || a.slot}：${a.error}`);
+        if (fb) {
+          fb.hidden = false;
+          fb.className = 'cmu-notice cmu-notice--warn';
+          fb.textContent = `⚠️ 配置已保存，但有账号拉取失败（${failedMsgs.join('；') || '请检查凭据与网络'}）`;
+        }
+      } else {
+        if (fb) {
+          fb.hidden = false;
+          fb.className = 'cmu-notice cmu-notice--good';
+          fb.textContent = '✅ 配置已保存到 .env 并完成刷新';
+        }
+        if (fresh.configured_any) {
+          setDialogTab('overview');
+        }
+      }
+    } catch (err) {
+      if (fb) {
+        fb.hidden = false;
+        fb.className = 'cmu-notice cmu-notice--err';
+        fb.textContent = `❌ 保存失败：${err.message || '未知错误'}`;
+      }
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+    }
+  }
+
+  function bindEvents() {
+    const card = document.getElementById('cmUsageSidebarCard');
+    const sbRefresh = document.getElementById('cmuSbRefreshBtn');
+    const dlg = document.getElementById('cmUsageDialog');
+
+    if (card) {
+      card.addEventListener('click', (e) => {
+        if (e.target && e.target.closest('#cmuSbRefreshBtn')) return;
+        openCloudmailUsageDialog();
+      });
+      card.addEventListener('keydown', (e) => {
+        if (e.target && e.target.closest('#cmuSbRefreshBtn')) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openCloudmailUsageDialog();
+        }
+      });
+    }
+    if (sbRefresh) {
+      sbRefresh.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void refreshCloudmailUsage(true);
+      });
+    }
+
+    const bannerDetail = document.getElementById('cmuTopBannerDetailBtn');
+    const bannerDismiss = document.getElementById('cmuTopBannerDismissBtn');
+    if (bannerDetail) bannerDetail.addEventListener('click', () => openCloudmailUsageDialog('overview'));
+    if (bannerDismiss) {
+      bannerDismiss.addEventListener('click', () => {
+        if (_lastData) {
+          _dismissedBannerKey = `${_lastData.clock ? _lastData.clock.utc_date : ''}:${_lastData.overall_status}:${_lastData.alert_slot}:${_lastData.alert_metric}`;
+        }
+        const b = document.getElementById('cmUsageAlertBanner');
+        if (b) b.hidden = true;
+      });
+    }
+
+    const closeBtn = document.getElementById('cmuBtnCloseDlg');
+    const closeFoot = document.getElementById('cmuBtnCloseDlgFoot');
+    if (closeBtn && dlg) closeBtn.addEventListener('click', () => dlg.close());
+    if (closeFoot && dlg) closeFoot.addEventListener('click', () => dlg.close());
+    if (dlg) {
+      dlg.addEventListener('click', (e) => {
+        if (e.target === dlg) dlg.close();
+      });
+    }
+
+    const forceBtn = document.getElementById('cmuBtnForceRefresh');
+    if (forceBtn) forceBtn.addEventListener('click', () => void refreshCloudmailUsage(true));
+
+    const ovBtn = document.getElementById('cmuTabBtnOverview');
+    const cfgBtn = document.getElementById('cmuTabBtnConfig');
+    if (ovBtn) ovBtn.addEventListener('click', () => setDialogTab('overview'));
+    if (cfgBtn) cfgBtn.addEventListener('click', () => setDialogTab('config'));
+
+    const overviewAccounts = document.getElementById('cmuOverviewAccounts');
+    if (overviewAccounts) {
+      overviewAccounts.addEventListener('click', (e) => {
+        if (e.target && e.target.closest('[data-cmu-goto-config]')) {
+          setDialogTab('config');
+        }
+      });
+    }
+
+    const cfgPanel = document.getElementById('cmuPanelConfig');
+    if (cfgPanel) {
+      const markDirty = () => { _configDirty = true; };
+      cfgPanel.addEventListener('input', markDirty);
+      cfgPanel.addEventListener('change', markDirty);
+    }
+    const cmTokIn = document.getElementById('cmuInCmToken');
+    const cmClrIn = document.getElementById('cmuInClearCmToken');
+    if (cmTokIn && cmClrIn) {
+      cmTokIn.addEventListener('input', () => {
+        if (cmTokIn.value.trim()) cmClrIn.checked = false;
+      });
+    }
+    const gwTokIn = document.getElementById('cmuInGwToken');
+    const gwClrIn = document.getElementById('cmuInClearGwToken');
+    if (gwTokIn && gwClrIn) {
+      gwTokIn.addEventListener('input', () => {
+        if (gwTokIn.value.trim()) gwClrIn.checked = false;
+      });
+    }
+
+    const testCm = document.getElementById('cmuBtnTestCloudmail');
+    const testGw = document.getElementById('cmuBtnTestOtpGw');
+    const saveBtn = document.getElementById('cmuBtnSaveConfig');
+    if (testCm) testCm.addEventListener('click', () => void testSlot('cloudmail'));
+    if (testGw) testGw.addEventListener('click', () => void testSlot('otp_gateway'));
+    if (saveBtn) saveBtn.addEventListener('click', () => void saveConfig());
+  }
+
+  // 暴露少量方法供调试与前端单测使用
+  window.__cloudmailUsageWidget = {
+    refresh: refreshCloudmailUsage,
+    open: openCloudmailUsageDialog,
+    renderSidebar,
+    renderDialog,
+    setDialogTab,
+    formatCompactNumber,
+    formatBytes,
+    formatResetCountdown,
+    collectSidebarRowsForAccount,
+  };
+
+  function currentPollIntervalMs() {
+    const sec = Number((_lastData && _lastData.config && _lastData.config.cache_seconds) || 180);
+    return Math.max(30000, Number.isFinite(sec) ? sec * 1000 : POLL_INTERVAL_MS);
+  }
+
+  mountDomContainers();
+  bindEvents();
+  void refreshCloudmailUsage(false);
+
+  setInterval(() => {
+    if (document.visibilityState === 'visible' && Date.now() - _lastFetchMs >= currentPollIntervalMs()) {
+      void refreshCloudmailUsage(false);
+    }
+  }, 30000);
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && Date.now() - _lastFetchMs >= currentPollIntervalMs()) {
+      void refreshCloudmailUsage(false);
+    }
+  });
+})();
+</script>

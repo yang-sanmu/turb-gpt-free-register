@@ -429,3 +429,5 @@ def install_webui(app) -> None:
     batch_auto_list_ext.install_webui(app)
     from core import ban_monitor_ext
     ban_monitor_ext.install_webui(app)
+    from core import cloudmail_usage_ext
+    cloudmail_usage_ext.install_webui(app)
