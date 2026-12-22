@@ -440,8 +440,10 @@ def _run_registration(
         # 按服务端落点分流；已登录/已有账号不重复 user/register。
         signup_kind, initial_step = resolve_signup_step(session, email, authorize_final_url)
         if resume_registration and signup_kind == "new" and needs_email_otp(initial_step):
-            # 邮箱验证落点不能证明需要重新登录，保留当前 challenge。
-            signup_kind = "existing_otp"
+            from core.registration_resume_password_ext import should_keep_resume_password_signup
+            if not should_keep_resume_password_signup(session, initial_step):
+                # 邮箱验证落点不能证明需要重新登录，保留当前 challenge。
+                signup_kind = "existing_otp"
         page, next_url = step_info(initial_step)
         logger.info("[注册分流] resume=%s kind=%s page=%s path=%s",
                     resume_registration, signup_kind, page or "-",
@@ -589,6 +591,7 @@ def _run_registration(
         )
 
         # ==================== 阶段5/6: 完成注册或直接 OAuth 回调 ====================
+        did_create_account = False
         next_kind = landing_step(otp_continue_url) if otp_continue_url else "unknown"
         is_about_you = next_kind == "about_you" or (not otp_continue_url and page_type in ("about_you", "about-you"))
         if next_kind == "external_url" or (page_type == "external_url" and not is_about_you):
@@ -632,6 +635,7 @@ def _run_registration(
                 recovered_url = recover_registration_disallowed(session, email, create_exc)
                 create_result = {"continue_url": recovered_url}
             create_acknowledged = True
+            did_create_account = True
 
             logger.info(f"[注册] 资料/认证阶段已完成：{email}，继续完成 OAuth 回调")
             human_delay("post_auth")
@@ -654,10 +658,30 @@ def _run_registration(
                 )
             human_delay("post_auth")
 
+        # ==================== 阶段 6.5: 继续注册远端密码核验与原地补设 ====================
+        resume_password_extra = {}
+        password_confirmed_absent = False
+        if not password_saved and (resume_registration or did_create_account):
+            from core.registration_resume_password_ext import ensure_resumed_account_password
+            pw_guard = ensure_resumed_account_password(
+                session,
+                email=email,
+                access_token=access_token,
+                session_info=session_info,
+                registration_password=registration_password,
+                validate_result=validate_result,
+                did_create_account=did_create_account,
+            )
+            registration_password = pw_guard["password"]
+            password_confirmed_absent = bool(pw_guard.get("password_confirmed_absent"))
+            session_info = pw_guard["session_info"]
+            access_token = pw_guard["access_token"]
+            resume_password_extra = dict(pw_guard.get("extra_patch") or {})
+
         # ==================== 阶段7: 设置 2FA（受 config.ENABLE_2FA 控制）====================
         checkpoint = install_registration_checkpoint(session, email, session_info, access_token, registration_password)
         saved_password = getattr(session, "_registration_password", None)
-        if not registration_password and isinstance(saved_password, str):
+        if not password_confirmed_absent and not registration_password and isinstance(saved_password, str):
             registration_password = saved_password
         known_secret = getattr(session, "_registration_totp_secret", None)
         check_stop_requested()
@@ -766,6 +790,7 @@ def _run_registration(
                 # 激活结果不明确时保留恢复材料，不将未确认 secret 标成已启用。
                 "pending_totp_enrollment": pending_totp if isinstance(pending_totp, dict) else None,
                 "codex": codex_result,
+                **resume_password_extra,
             },
         )
 
