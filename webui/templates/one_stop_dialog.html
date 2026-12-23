@@ -372,9 +372,9 @@
         <button type="button" class="os-tab" data-os-tab="skipped_canceled" onclick="switchOneStopTab('skipped_canceled')">跳过 / 取消 / 待核对 (<span id="osTabCntOther">0</span>)</button>
       </div>
       <div class="os-subbar-actions">
-        <button type="button" class="os-btn os-btn--sm os-btn--good" id="osBtnInspectLive" onclick="startOneStopInspection('live')" disabled title="对当前页签范围一键查活刷新 AT + 查套餐（已开通套餐顺便刷新限额，支持 1–32 并发）">一键刷新AT</button>
-        <button type="button" class="os-btn os-btn--sm os-btn--primary" id="osBtnPlanCheck" onclick="startOneStopInspection('plan')" disabled title="对当前页签范围一键查套餐（使用现有 AT，支持 1–32 并发）">一键查套餐</button>
-        <button type="button" class="os-btn os-btn--sm os-btn--primary" id="osBtnQuotaCheck" onclick="startOneStopInspection('quota')" disabled title="对当前页签范围一键查限额（使用现有 AT，不自动查活，支持 1–32 并发）">一键查限额</button>
+        <button type="button" class="os-btn os-btn--sm os-btn--good" id="osBtnInspectLive" onclick="startOneStopInspection('live')" disabled title="对当前页签范围一键查活刷新 AT + 查套餐（已开通套餐顺便刷新限额，支持 1–100 并发）">一键刷新AT</button>
+        <button type="button" class="os-btn os-btn--sm os-btn--primary" id="osBtnPlanCheck" onclick="startOneStopInspection('plan')" disabled title="对当前页签范围一键查套餐（使用现有 AT，支持 1–100 并发）">一键查套餐</button>
+        <button type="button" class="os-btn os-btn--sm os-btn--primary" id="osBtnQuotaCheck" onclick="startOneStopInspection('quota')" disabled title="对当前页签范围一键查限额（使用现有 AT，不自动查活，支持 1–100 并发）">一键查限额</button>
         <button type="button" class="os-btn os-btn--sm os-btn--good" id="osBtnResumeRun" onclick="resumeCurrentOneStopRun()" hidden title="按当前渠道规则在当前窗口继续本任务（不重复导入已导入 AT，须保持同一 CDK 且有可用余额）">继续本任务</button>
         <button type="button" class="os-btn os-btn--sm os-btn--warn" id="osBtnSyncRun" onclick="syncCurrentOneStopRun()" hidden>核对最新结果</button>
         <button type="button" class="os-btn os-btn--sm os-btn--warn" id="osBtnRemotePause" onclick="triggerOneStopRemoteAction('pause')" hidden title="暂停远端批次并停止本地跟踪，后续可点击「继续本任务」调远端 /resume 恢复">暂停批次</button>

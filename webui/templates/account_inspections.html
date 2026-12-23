@@ -1,73 +1,132 @@
 <style>
   .inspection-dialog {
-    width: min(1240px, calc(100vw - 48px)); max-width: none; max-height: 88vh; max-height: 88dvh;
+    width: min(1140px, calc(100vw - 40px)); max-width: none; max-height: 88vh; max-height: 88dvh;
     margin: auto; padding: 0; border: 1px solid var(--line, #d9e2ec); border-radius: 16px;
     background: var(--surface, #fff); color: var(--text, #172033);
-    box-shadow: 0 24px 80px rgba(15, 23, 42, .2); font: inherit;
+    box-shadow: 0 24px 80px rgba(15, 23, 42, .2); font: inherit; overflow: hidden;
   }
   .inspection-dialog::backdrop { background: rgba(15, 23, 42, .38); backdrop-filter: blur(3px); }
   .inspection-dialog[open] { display: flex; flex-direction: column; }
-  .inspection-dialog--start { width: min(480px, calc(100vw - 32px)); }
-  .inspection-dialog form { margin: 0; overflow: auto; }
-  .inspection-dialog .inspection-header { display: flex; align-items: center; gap: 12px; padding: 22px 24px; border-bottom: 1px solid var(--line, #d9e2ec); }
+  .inspection-dialog--start { width: min(500px, calc(100vw - 32px)); }
+  .inspection-dialog form { margin: 0; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  .inspection-dialog .inspection-header { display: flex; align-items: center; gap: 12px; padding: 18px 22px; border-bottom: 1px solid var(--line, #d9e2ec); flex-shrink: 0; }
   .inspection-dialog .inspection-heading { flex: 1; min-width: 0; }
-  .inspection-dialog .inspection-heading h3 { margin: 0; font-size: 18px; font-weight: 750; line-height: 1.5; color: var(--text, #172033); }
+  .inspection-dialog .inspection-heading h3 { margin: 0; font-size: 17px; font-weight: 750; line-height: 1.4; color: var(--text, #172033); }
   .inspection-dialog .inspection-heading p { margin: 3px 0 0; font-size: 12px; line-height: 1.5; color: var(--muted, #667085); }
-  .inspection-icon { display: grid; place-items: center; flex: 0 0 40px; height: 40px; border-radius: 12px; background: #eff6ff; color: #2563eb; }
-  .inspection-dialog .inspection-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; padding: 0 14px; border: 1px solid var(--line, #d9e2ec); border-radius: 8px; background: var(--surface, #fff); color: var(--text, #172033); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+  .inspection-icon { display: grid; place-items: center; flex: 0 0 38px; height: 38px; border-radius: 11px; background: #eff6ff; color: #2563eb; }
+  .inspection-dialog .inspection-btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 34px; padding: 0 13px; border: 1px solid var(--line, #d9e2ec); border-radius: 8px; background: var(--surface, #fff); color: var(--text, #172033); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: background .14s, border-color .14s, color .14s; }
   .inspection-dialog .inspection-btn[hidden] { display: none; }
   .inspection-dialog .inspection-btn:hover:not(:disabled) { background: var(--soft, #f7f9fc); border-color: #aebed0; }
-  .inspection-dialog .inspection-btn:focus-visible, .inspection-dialog input:focus-visible, .inspection-dialog summary:focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
+  .inspection-dialog .inspection-btn:focus-visible, .inspection-dialog input:focus-visible, .inspection-dialog select:focus-visible, .inspection-dialog summary:focus-visible, .inspection-cat-chip:focus-visible, .inspection-cat-pill:focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
   .inspection-dialog .inspection-btn:disabled { background: #f8fafc; border-color: #e2e8f0; color: #98a2b3; cursor: not-allowed; }
   .inspection-dialog .inspection-btn--primary { background: var(--blue, #2563eb); border-color: var(--blue, #2563eb); color: #fff; }
   .inspection-dialog .inspection-btn--primary:hover:not(:disabled) { background: #1d4ed8; border-color: #1d4ed8; }
-  .inspection-dialog .inspection-close { width: 36px; padding: 0; color: var(--muted, #667085); font-size: 22px; font-weight: 400; }
-  .inspection-body { padding: 20px 24px; overflow: auto; min-height: 0; }
-  .inspection-notice { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 16px; padding: 12px 16px; border: 1px solid #dbeafe; border-radius: 10px; background: #f4f8ff; color: #475569; font-size: 12px; line-height: 1.7; margin-bottom: 18px; }
+  .inspection-dialog .inspection-btn--warn { background: #fffbeb; border-color: #fcd34d; color: #92400e; }
+  .inspection-dialog .inspection-btn--warn:hover:not(:disabled) { background: #fef3c7; border-color: #f59e0b; }
+  .inspection-dialog .inspection-btn--danger { background: #fff5f5; border-color: #fecaca; color: #b42318; }
+  .inspection-dialog .inspection-btn--danger:hover:not(:disabled) { background: #fee2e2; border-color: #f87171; }
+  .inspection-dialog .inspection-btn--sm { min-height: 28px; padding: 0 10px; font-size: 12px; border-radius: 7px; }
+  .inspection-dialog .inspection-close { width: 34px; padding: 0; color: var(--muted, #667085); font-size: 20px; font-weight: 400; }
+  .inspection-body { padding: 16px 22px; overflow-y: auto; overflow-x: hidden; min-height: 0; flex: 1; }
+  .inspection-notice { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; padding: 10px 14px; border: 1px solid #dbeafe; border-radius: 10px; background: #f4f8ff; color: #475569; font-size: 12px; line-height: 1.6; margin-bottom: 14px; }
   .inspection-notice strong { color: #1d4ed8; font-weight: 600; }
   .inspection-notice details { flex-basis: 100%; }
   .inspection-notice summary { cursor: pointer; color: #64748b; width: fit-content; }
   .inspection-notice details p { margin: 6px 0 0; }
-  .inspection-table-wrap { overflow-x: auto; border: 1px solid var(--line, #d9e2ec); border-radius: 10px; }
-  .inspection-dialog .inspection-table { width: 100%; min-width: 1050px; border-collapse: collapse; table-layout: auto; font-size: 13px; text-align: left; }
-  .inspection-dialog .inspection-table th { padding: 12px 14px; background: var(--soft, #f7f9fc); color: #64748b; font-weight: 600; font-size: 12px; white-space: nowrap; border-bottom: 1px solid var(--line, #d9e2ec); }
-  .inspection-dialog .inspection-table td { padding: 16px 14px; border-bottom: 1px solid #edf1f5; white-space: nowrap; color: var(--text, #172033); background: var(--surface, #fff); }
-  .inspection-dialog .inspection-table tbody tr:last-child td { border-bottom: 0; }
-  .inspection-dialog .inspection-table tbody tr:hover td { background: #fafcff; }
-  .inspection-dialog .inspection-sub { display: block; margin-top: 4px; color: #8492a6; font-size: 11px; }
-  .inspection-dialog .inspection-number { font-variant-numeric: tabular-nums; font-weight: 650; }
-  .inspection-dialog .inspection-pill { display: inline-flex; padding: 4px 9px; border-radius: 6px; background: #f1f5f9; color: #64748b; font-size: 12px; font-weight: 600; line-height: 1.4; }
+
+  /* 任务进度 / 历史：自适应卡片列表（无横向溢出，全部按钮常显） */
+  .inspection-card-list { display: flex; flex-direction: column; gap: 10px; }
+  .inspection-card { border: 1px solid var(--line, #d9e2ec); border-radius: 12px; background: var(--surface, #fff); overflow: hidden; transition: border-color .15s, box-shadow .15s; }
+  .inspection-card:hover { border-color: #bdd0e6; }
+  .inspection-card--active { border-color: #93c5fd; box-shadow: 0 4px 16px rgba(37, 99, 235, .08); }
+  .inspection-card-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; padding: 11px 15px; background: var(--soft, #f7f9fc); border-bottom: 1px solid #edf1f5; }
+  .inspection-card--active .inspection-card-head { background: linear-gradient(90deg, #eff6ff 0%, #f8fbff 100%); }
+  .inspection-card-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-width: 0; }
+  .inspection-card-id { font-size: 13.5px; font-weight: 750; color: var(--text, #172033); }
+  .inspection-card-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; font-size: 12px; color: #64748b; }
+  .inspection-card-time { font-variant-numeric: tabular-nums; }
+  .inspection-card-scope-text { font-size: 12px; color: #475569; font-weight: 500; overflow-wrap: anywhere; }
+  .inspection-card-tags { display: flex; flex-wrap: wrap; gap: 6px; padding: 7px 15px 0; }
+  .inspection-card-tag { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 6px; background: #f1f5f9; color: #475569; font-size: 11.5px; line-height: 1.45; max-width: 100%; overflow-wrap: anywhere; }
+  .inspection-card-body { display: flex; flex-wrap: wrap; align-items: stretch; gap: 10px 12px; padding: 12px 15px; }
+  .inspection-metric { display: flex; flex-direction: column; justify-content: center; gap: 4px; padding: 8px 12px; border: 1px solid #edf1f5; border-radius: 9px; background: #fafcff; min-width: 128px; flex: 0 1 auto; }
+  .inspection-metric--progress { flex: 1 1 230px; min-width: 210px; max-width: 340px; }
+  .inspection-metric--wide { flex: 1 1 240px; min-width: 200px; }
+  .inspection-metric-label { font-size: 11px; font-weight: 600; color: #64748b; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .inspection-metric-value { font-size: 13.5px; color: var(--text, #172033); display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 6px; line-height: 1.4; }
+  .inspection-metric-sub { font-size: 11.5px; color: #64748b; line-height: 1.45; overflow-wrap: anywhere; }
+  .inspection-cat-pills { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 3px; }
+  .inspection-cat-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; border: 1px solid transparent; font: inherit; font-size: 11.5px; font-weight: 600; line-height: 1.4; cursor: pointer; transition: filter .12s, border-color .12s; }
+  .inspection-cat-pill:hover { filter: brightness(0.96); }
+  .inspection-cat-pill--warn { background: #fff7ed; border-color: #fed7aa; color: #9a3412; }
+  .inspection-cat-pill--danger { background: #fff1f2; border-color: #fecdd3; color: #be123c; }
+  .inspection-cat-pill--muted { background: #f1f5f9; border-color: #e2e8f0; color: #475569; }
+  .inspection-promo-list { display: flex; flex-wrap: wrap; gap: 5px 10px; font-size: 12px; color: #334155; }
+  .inspection-promo-item { display: inline-flex; align-items: center; gap: 2px; padding: 2px 7px; border-radius: 6px; background: #eef6ff; color: #1e40af; font-size: 11.5px; }
+  .inspection-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 9px 15px 11px; border-top: 1px dashed #e6edf5; background: #fcfdff; }
+  .inspection-card-error { padding: 8px 15px; border-top: 1px solid #fde68a; background: #fffbeb; color: #92400e; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+
+  .inspection-dialog .inspection-sub { display: block; margin-top: 3px; color: #8492a6; font-size: 11px; }
+  .inspection-dialog .inspection-number { font-variant-numeric: tabular-nums; font-weight: 700; }
+  .inspection-dialog .inspection-pill { display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 6px; background: #f1f5f9; color: #64748b; font-size: 11.5px; font-weight: 600; line-height: 1.35; white-space: nowrap; }
   .inspection-dialog .inspection-pill--running, .inspection-dialog .inspection-pill--queued { background: #eff6ff; color: #2563eb; }
   .inspection-dialog .inspection-pill--completed { background: #edf9f0; color: #16803c; }
   .inspection-dialog .inspection-pill--failed { background: #fff1f2; color: #be123c; }
   .inspection-dialog .inspection-pill--interrupted, .inspection-dialog .inspection-pill--stopped { background: #fff7ed; color: #b45309; }
+  .inspection-dialog .inspection-pill--mode { background: #eef2ff; color: #3730a3; }
   .inspection-dialog .inspection-scope { background: #f5f3ff; color: #6d5ab1; }
   .inspection-dialog .inspection-success { color: #16803c; }
   .inspection-dialog .inspection-failure { color: #c2413a; }
-  .inspection-progress { width: 100px; height: 4px; margin-top: 8px; border-radius: 4px; overflow: hidden; background: #eaf0f6; }
-  .inspection-progress span { display: block; height: 100%; border-radius: inherit; background: #3b82f6; }
-  .inspection-dialog .inspection-table .inspection-error td { white-space: normal; overflow-wrap: anywhere; background: #fffbeb; color: #92400e; font-size: 12px; padding: 10px 14px; }
-  .inspection-dialog .inspection-failure-table { min-width: 760px; }
-  .inspection-dialog .inspection-failure-table .inspection-email { white-space: normal; overflow-wrap: anywhere; min-width: 160px; max-width: 240px; }
+  .inspection-progress { width: 100%; height: 5px; margin-top: 2px; border-radius: 999px; overflow: hidden; background: #e2e8f0; }
+  .inspection-progress span { display: block; height: 100%; border-radius: inherit; background: #3b82f6; transition: width .2s ease; }
+  .inspection-progress--completed span { background: #16a34a; }
+  .inspection-progress--stopped span, .inspection-progress--interrupted span { background: #d97706; }
+  .inspection-progress--failed span { background: #dc2626; }
+
+  /* 失败详情弹窗：分类筛选栏 + 清晰可滚表格（覆盖全局 th/td overflow:hidden） */
+  .inspection-cat-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 10px 12px; margin-bottom: 12px; border: 1px solid var(--line, #d9e2ec); border-radius: 10px; background: var(--soft, #f7f9fc); }
+  .inspection-cat-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .inspection-cat-chip { display: inline-flex; align-items: center; gap: 5px; padding: 5px 11px; border-radius: 999px; border: 1px solid var(--line, #d9e2ec); background: var(--surface, #fff); color: #334155; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+  .inspection-cat-chip:hover { border-color: #94a3b8; background: #f8fafc; }
+  .inspection-cat-chip.is-active { background: #eff6ff; border-color: #2563eb; color: #1d4ed8; }
+  .inspection-cat-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .inspection-cat-badge { display: inline-flex; align-items: center; margin-top: 4px; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+  .inspection-cat-badge--cooldown_24h, .inspection-cat-badge--at_invalid { background: #fff7ed; color: #9a3412; border: 1px solid #fed7aa; }
+  .inspection-cat-badge--other { background: #fff1f2; color: #be123c; border: 1px solid #fecdd3; }
+
+  .inspection-table-wrap { overflow-x: auto; max-width: 100%; border: 1px solid var(--line, #d9e2ec); border-radius: 10px; }
+  .inspection-dialog .inspection-table { width: 100%; border-collapse: collapse; table-layout: auto; font-size: 12.5px; text-align: left; }
+  .inspection-dialog .inspection-table th { padding: 10px 12px; background: var(--soft, #f7f9fc); color: #64748b; font-weight: 600; font-size: 12px; white-space: nowrap; border-bottom: 1px solid var(--line, #d9e2ec); overflow: visible; text-overflow: clip; }
+  .inspection-dialog .inspection-table td { padding: 11px 12px; border-bottom: 1px solid #edf1f5; white-space: nowrap; color: var(--text, #172033); background: var(--surface, #fff); vertical-align: top; overflow: visible; text-overflow: clip; }
+  .inspection-dialog .inspection-table tbody tr:last-child td { border-bottom: 0; }
+  .inspection-dialog .inspection-table tbody tr:hover td { background: #fafcff; }
+  .inspection-dialog .inspection-failure-table { min-width: 680px; }
+  .inspection-dialog .inspection-failure-table .inspection-email { white-space: normal; overflow-wrap: anywhere; min-width: 150px; max-width: 240px; }
   .inspection-scroll-hint { display: none; }
-  .inspection-dialog .inspection-failure-table .inspection-reason { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 240px; max-width: 520px; }
-  .inspection-dialog .inspection-detail-link { display: block; margin-top: 6px; min-height: 28px; padding: 2px 8px; color: #b42318; font-size: 12px; }
-  .inspection-empty { min-height: 190px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 28px 16px; text-align: center; color: #94a3b8; }
+  .inspection-dialog .inspection-failure-table .inspection-reason { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 220px; max-width: 520px; line-height: 1.5; }
+  .inspection-dialog .inspection-detail-link { color: #b42318; border-color: #fecaca; background: #fff7f7; }
+  .inspection-dialog .inspection-detail-link:hover:not(:disabled) { background: #fee2e2; border-color: #f87171; }
+
+  .inspection-empty { min-height: 180px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 28px 16px; text-align: center; color: #94a3b8; }
   .inspection-empty strong { color: #475569; font-size: 14px; font-weight: 600; }
   .inspection-empty p { margin: 0; font-size: 12px; line-height: 1.7; }
-  .inspection-dialog .inspection-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 24px; border-top: 1px solid var(--line, #d9e2ec); background: var(--soft, #f7f9fc); font-size: 12px; color: var(--muted, #667085); }
-  .inspection-footer-actions { display: flex; align-items: center; gap: 8px; }
+  .inspection-dialog .inspection-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 22px; border-top: 1px solid var(--line, #d9e2ec); background: var(--soft, #f7f9fc); font-size: 12px; color: var(--muted, #667085); flex-shrink: 0; }
+  .inspection-footer-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .inspection-dialog .inspection-field { display: block; font-size: 13px; font-weight: 600; margin-bottom: 8px; }
-  .inspection-dialog #inspectionWorkers { width: 100%; margin: 0; min-height: 42px; border: 1px solid var(--line, #d9e2ec); border-radius: 8px; background: var(--surface, #fff); color: var(--text, #172033); font: inherit; padding: 8px 12px; }
-  .inspection-hint { color: var(--muted, #667085); font-size: 12px; line-height: 1.7; margin: 8px 0 0; }
+  .inspection-dialog #inspectionWorkers { width: 100%; margin: 0; min-height: 40px; border: 1px solid var(--line, #d9e2ec); border-radius: 8px; background: var(--surface, #fff); color: var(--text, #172033); font: inherit; padding: 8px 12px; box-sizing: border-box; }
+  .inspection-hint { color: var(--muted, #667085); font-size: 12px; line-height: 1.65; margin: 8px 0 0; }
   @media (max-width: 640px) {
-    .inspection-dialog { width: calc(100vw - 24px); border-radius: 12px; max-height: 92vh; max-height: 92dvh; }
-    .inspection-dialog .inspection-header { padding: 16px; gap: 8px; }
+    .inspection-dialog { width: calc(100vw - 20px); border-radius: 12px; max-height: 92vh; max-height: 92dvh; }
+    .inspection-dialog .inspection-header { padding: 14px 16px; gap: 8px; }
     .inspection-icon { display: none; }
     .inspection-scroll-hint { display: block; margin: 0 0 10px; font-size: 12px; color: var(--muted, #667085); }
-    .inspection-dialog .inspection-heading h3 { font-size: 16px; }
-    .inspection-body { padding: 16px; }
-    .inspection-dialog .inspection-footer { padding: 12px 16px; flex-wrap: wrap; }
+    .inspection-dialog .inspection-heading h3 { font-size: 15.5px; }
+    .inspection-body { padding: 12px 14px; }
+    .inspection-card-head { padding: 10px 12px; }
+    .inspection-card-body { padding: 10px 12px; }
+    .inspection-metric { flex: 1 1 100%; max-width: none; min-width: 0; }
+    .inspection-card-actions { padding: 8px 12px 10px; }
+    .inspection-dialog .inspection-footer { padding: 12px 14px; flex-wrap: wrap; }
     .inspection-footer-actions { margin-left: auto; }
   }
 </style>
@@ -87,6 +146,10 @@
         <option value="failed" id="inspectionFailedOption">最近一次查询失败的账号</option>
         <option value="history_failed" id="inspectionHistoryFailedOption" hidden>指定历史任务的失败项</option>
       </select>
+      <div id="inspectionFailureCategoryWrap" hidden>
+        <label class="inspection-field" for="inspectionFailureCategory" style="margin-top:8px">失败分类筛选</label>
+        <select id="inspectionFailureCategory" onchange="changeInspectionSelection()" style="width:100%;padding:10px;margin-bottom:4px"></select>
+      </div>
       <div id="inspectionPlanOptions" hidden>
         <label style="display:flex;align-items:center;gap:8px;margin-top:14px;font-size:13px;font-weight:600;cursor:pointer">
           <input id="inspectionAutoLiveOnInvalid" type="checkbox" style="width:auto">AT 失效或 401 时自动查活刷新 AT
@@ -112,9 +175,9 @@
       <p id="inspectionSelectionHint" class="inspection-hint"></p>
       <p id="inspectionPreviewCount" role="status" class="inspection-hint">正在统计账号…</p>
       <button class="inspection-btn" type="button" onclick="previewInspectionSelection()">重新统计</button>
-      <label class="inspection-field" for="inspectionWorkers">并发线程数</label>
-      <input id="inspectionWorkers" name="workers" type="number" min="1" max="32" step="1" value="3" required aria-describedby="inspectionWorkersHint">
-      <p id="inspectionWorkersHint" class="inspection-hint">支持 1–32 个线程，默认 3 个。每个账号在本次任务中只执行一次；已有任务未结束时不能重复启动。</p>
+      <label class="inspection-field" for="inspectionWorkers" style="margin-top:12px">并发线程数</label>
+      <input id="inspectionWorkers" name="workers" type="number" min="1" max="100" step="1" value="3" required aria-describedby="inspectionWorkersHint">
+      <p id="inspectionWorkersHint" class="inspection-hint">支持 1–100 个线程，默认 3 个。每个账号在本次任务中只执行一次；已有任务未结束时不能重复启动。</p>
       <p id="inspectionModeHint" class="inspection-hint">已废账号直接跳过；AT 失效 → 自动查活 → 同会话查套餐</p>
     </div>
     <div class="inspection-footer"><span>关闭进度后仍在后台运行，可随时返回查看</span><div class="inspection-footer-actions">
@@ -125,16 +188,17 @@
 </dialog>
 <dialog id="inspectionHistoryDialog" class="inspection-dialog" aria-labelledby="inspectionHistoryTitle">
   <div class="inspection-header">
-    <span class="inspection-icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3"/><rect x="9" y="2" width="6" height="6" rx="2"/><path d="m8 14 3 3 5-6"/></svg></span>
+    <span class="inspection-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3"/><rect x="9" y="2" width="6" height="6" rx="2"/><path d="m8 14 3 3 5-6"/></svg></span>
     <div class="inspection-heading"><h3 id="inspectionHistoryTitle">账号任务进度 / 历史</h3><p>每 5 秒自动更新 · 关闭后后台继续运行，返回账号页自动恢复进度</p>
       <p id="inspectionRunningCount" role="status" hidden></p></div>
     <button class="inspection-btn" id="inspectionRefresh" type="button" onclick="refreshInspectionHistory()">刷新</button>
     <button class="inspection-btn inspection-close" type="button" aria-label="关闭任务进度" onclick="document.getElementById('inspectionHistoryDialog').close()">×</button>
   </div>
   <div class="inspection-body">
-    <div class="inspection-notice"><strong>一键查套餐 · 一键查限额 · 一键查活刷新 AT · 一键换绑邮箱 · 一键继续注册 · 一键设密码 · 一键开2FA · 巡检</strong><span>按启动时选择的范围执行；可从已结束的任务重试对应失败项。</span>
-      <span>换绑结果单独统计；换绑成功后自动查活刷新 AT，后续查活失败可从「一键查活刷新 AT」重试。因同域名排除的账号不进入执行总数。</span>
-      <details><summary>统计口径与执行规则</summary><p>一键查套餐默认使用现有 AT 查询，并按套餐及优惠力度汇总「无优惠资格」与「各优惠类型账号数」（同一账号有多种优惠分别计入，失败结果不计入）；也可在启动弹窗勾选「AT 失效或 401 时自动查活刷新 AT」一步到位。一键查活会重新登录并刷新 AT，成功后同会话查询套餐；巡检仅在本地判断 AT 失效后查活。进度按全部处理结束的账号计数，含跳过；已废或已删除账号跳过。缺少 AT、队列忙碌及查询错误计为对应失败，可查看详情。服务重启后任务标记为已中断，保留已有统计。</p></details>
+    <div class="inspection-notice">
+      <strong>一键查套餐 · 一键查限额 · 一键查活刷新 AT · 一键换绑邮箱 · 一键继续注册 · 一键设密码 · 一键开2FA · 巡检</strong>
+      <span>按任务类型紧凑展示结果与操作按钮；换绑失败区分「24小时限制 / 其他失败」，查套餐失败区分「AT 失效 / 其他失败」并支持单独刷新 AT。</span>
+      <details><summary>统计口径与执行规则</summary><p>一键查套餐默认使用现有 AT 查询，按套餐及优惠力度汇总「无优惠资格」与「各优惠类型账号数」（失败不计入），并将 AT 过期/401/缺失归为「AT 失效」，方便单独发起查活刷新 AT（同会话补查套餐）；也可启动时勾选「AT 失效或 401 时自动查活刷新 AT」。一键换绑邮箱自动区分 OpenAI 24 小时冷却限制（sensitive_action_cooldown / email_change_account_too_new）与其他失败，可直接一键重试非 24 小时限制的失败项；因同域名排除的账号不进入执行总数。进度按全部处理结束的账号计数，含跳过；服务重启后任务标记为已中断并保留已有统计。</p></details>
     </div>
     <div id="inspectionHistoryContent" aria-live="polite"><div class="inspection-empty"><strong>正在加载任务记录…</strong><p>请稍候</p></div></div>
   </div>
@@ -161,21 +225,86 @@ let inspectionArchived = '0';
 let inspectionMode = 'inspection';
 const inspectionModes = {
   inspection: {name:'账号巡检', button:'一键巡检', description:'本地检查 AT，按需查活并更新套餐（付费号顺便刷新限额）', hint:'已废账号直接跳过；AT 失效 → 自动查活 → 同会话查套餐（若已开通套餐则同会话顺便刷新限额）'},
-  plan: {name:'查套餐', button:'一键查套餐', description:'使用现有 AT 查询所选范围的套餐及优惠分布，可选 AT 失效自动查活', hint:'默认仅使用现有 AT 快速查套餐；可勾选上方开关在 AT 过期/401 时自动查活并同会话查套餐。'},
+  plan: {name:'查套餐', button:'一键查套餐', description:'使用现有 AT 查询所选范围的套餐及优惠分布，可选 AT 失效自动查活', hint:'默认仅使用现有 AT 快速查套餐；失败项会自动区分「AT 失效」与「其他失败」，可单独给 AT 失效账号刷新 AT 或仅重试其他失败。'},
   plan_check: {name:'查套餐', button:'一键查套餐', description:'查询所选范围的套餐及优惠分布，AT 失效自动查活', hint:'已废账号直接跳过；AT 失效或套餐接口返回 401 → 自动查活 → 同会话查套餐。'},
-  quota: {name:'查限额', button:'一键查限额', description:'使用现有 AT 通过代理池查询所选范围的限额类型', hint:'仅使用现有 AT，不自动查活；AT 过期或缺失将快速失败，请先执行「一键查活刷新 AT」（付费号刷新 AT 时会自动顺便查限额）。支持 1–32 并发、停止排队及重试失败项。'},
+  quota: {name:'查限额', button:'一键查限额', description:'使用现有 AT 通过代理池查询所选范围的限额类型', hint:'仅使用现有 AT，不自动查活；AT 过期或缺失将快速失败，请先执行「一键查活刷新 AT」（付费号刷新 AT 时会自动顺便查限额）。支持 1–100 并发、停止排队及重试失败项。'},
   live: {name:'查活刷新 AT', button:'一键查活刷新 AT', description:'重新登录所选范围的账号，刷新 AT、查套餐，付费号自动刷新限额', hint:'所选账号无论 AT 是否过期都会查活。成功后复用同一会话查套餐；若检测到已开通套餐，同会话顺便刷新限额（否则不查，限额失败不影响查活与套餐结果）。'},
-  email_change: {name:'换绑邮箱', button:'一键换绑邮箱', description:'从所选来源领取新邮箱，自动完成邮箱换绑', hint:'需要现有 AT；换绑成功后自动查活刷新 AT，原邮箱保留在账号记录中。进度仅统计换绑结果，后续查活结果见账号状态。'},
+  email_change: {name:'换绑邮箱', button:'一键换绑邮箱', description:'从所选来源领取新邮箱，自动完成邮箱换绑', hint:'需要现有 AT；换绑成功后自动查活刷新 AT，原邮箱保留在账号记录中。失败项会自动区分「24小时限制」与「其他失败」，方便单独重试。'},
   registration_resume: {name:'继续注册', button:'一键继续注册', description:'仅针对无 Token 的待完成账号，使用原邮箱和已保存密码继续完成注册', hint:'仅选择无 Token 且处于“注册未完成（已设密码）”的账号；不会领取新邮箱，可实时查看进度、停止排队并重试失败项。'},
   password_setup: {name:'设置密码', button:'一键设密码', description:'仅针对库里无密码记录的账号，纯协议设置并保存强密码', hint:'自动排除库里已有密码和已废账号；需开启 USE_EMAIL_SERVICE 自动收码，支持 2FA 账号；可选「若存在密码则重设密码」处理服务端已有密码但库里无记录的情况。'},
   totp_setup: {name:'开启2FA', button:'一键开2FA', description:'仅针对未开启 2FA 且有 Token 的账号，自动重认证并开启 TOTP 写回密钥', hint:'自动排除已开启 2FA、无 Token、已废和忙碌账号；需开启 USE_EMAIL_SERVICE 自动收码，支持实时查看进度、停止排队并重试失败项。'},
 };
 const inspectionSelectionNames = {all:'全部账号', filtered:'当前筛选结果', selected:'已勾选账号', failed:'最近一次失败', history_failed:'历史失败重试'};
-let inspectionFilters = {}, inspectionSelected = [], inspectionSourceId = null, inspectionPresetLabel = '';
+const inspectionFailureCategoryNames = {
+  cooldown_24h: '仅 24 小时限制',
+  at_invalid: '仅 AT 失效',
+  plan_at_invalid: '最近一次查套餐 AT 失效',
+  other: '仅其他失败',
+};
+let inspectionFilters = {}, inspectionSelected = [], inspectionSourceId = null, inspectionSourceMode = '', inspectionInitialFailureCategory = '', inspectionPresetLabel = '';
 let inspectionPreviewReady = false, inspectionPreviewCount = 0, inspectionPreviewVersion = 0;
 let inspectionEmailSources = [], inspectionEmailReady = false, inspectionEmailVersion = 0;
 const inspectionTaskSelections = new Map();
 function inspectionStageName(mode) { return mode === 'totp_setup' ? '开启2FA' : mode === 'password_setup' ? '设置密码' : mode === 'registration_resume' ? '继续注册' : mode === 'email_change' ? '邮箱换绑' : mode === 'quota' ? '限额查询' : (mode === 'plan' || mode === 'plan_check') ? '套餐查询' : '查活'; }
+function inspectionCategoryOptionsFor(mode, scope) {
+  if (mode === 'email_change' && (scope === 'failed' || scope === 'history_failed')) {
+    return [
+      {value: '', label: '全部换绑失败'},
+      {value: 'other', label: '仅其他失败（排除 24 小时限制）'},
+      {value: 'cooldown_24h', label: '仅 24 小时限制'},
+    ];
+  }
+  if ((mode === 'plan' || mode === 'plan_check') && (scope === 'failed' || scope === 'history_failed')) {
+    return [
+      {value: '', label: '全部套餐失败'},
+      {value: 'other', label: '仅其他失败（排除 AT 失效）'},
+      {value: 'at_invalid', label: '仅 AT 失效'},
+    ];
+  }
+  if (mode === 'live' && scope === 'history_failed' && (
+    inspectionSourceMode === 'plan' || inspectionSourceMode === 'plan_check'
+    || inspectionInitialFailureCategory === 'at_invalid' || inspectionInitialFailureCategory === 'other'
+  )) {
+    return [
+      {value: 'at_invalid', label: '仅查套餐 AT 失效（刷新 AT 并同会话补查套餐）'},
+      {value: 'other', label: '仅查套餐其他失败'},
+    ];
+  }
+  if (mode === 'live' && scope === 'failed') {
+    return [
+      {value: '', label: '最近一次查活失败'},
+      {value: 'plan_at_invalid', label: '最近一次查套餐 AT 失效（单独刷新 AT）'},
+    ];
+  }
+  return [];
+}
+function syncInspectionFailureCategoryUi(preferredValue = null) {
+  const wrap = document.getElementById('inspectionFailureCategoryWrap');
+  const select = document.getElementById('inspectionFailureCategory');
+  if (!wrap || !select) return;
+  const scope = document.getElementById('inspectionSelectionScope').value;
+  const options = inspectionCategoryOptionsFor(inspectionMode, scope);
+  if (!options.length) {
+    wrap.hidden = true;
+    select.innerHTML = '';
+    select.value = '';
+    return;
+  }
+  const allowedValues = options.map(item => item.value);
+  const candidate = preferredValue !== null ? String(preferredValue) : String(select.value || '');
+  const nextValue = allowedValues.includes(candidate) ? candidate : options[0].value;
+  select.innerHTML = options.map(item => `<option value="${esc(item.value)}">${esc(item.label)}</option>`).join('');
+  select.value = nextValue;
+  wrap.hidden = false;
+}
+function currentInspectionFailureCategory() {
+  const wrap = document.getElementById('inspectionFailureCategoryWrap');
+  const select = document.getElementById('inspectionFailureCategory');
+  if (!wrap || wrap.hidden || !select) return '';
+  const value = String(select.value || '').trim();
+  const options = inspectionCategoryOptionsFor(inspectionMode, document.getElementById('inspectionSelectionScope').value);
+  return options.some(item => item.value === value) ? value : '';
+}
 async function loadInspectionEmailOptions(selection = null) {
   const version = ++inspectionEmailVersion;
   inspectionEmailReady = false;
@@ -210,6 +339,8 @@ function inspectionSelectionOptions() {
   if (scope === 'filtered') options.filters = {...inspectionFilters};
   if (scope === 'selected') options.account_ids = [...inspectionSelected];
   if (scope === 'history_failed') options.source_inspection_id = inspectionSourceId;
+  const failureCategory = currentInspectionFailureCategory();
+  if (failureCategory) options.failure_category = failureCategory;
   if (inspectionMode === 'plan' && document.getElementById('inspectionAutoLiveOnInvalid')?.checked) {
     options.auto_live_on_invalid = true;
   }
@@ -223,13 +354,24 @@ function inspectionSelectionOptions() {
   }
   return options;
 }
-function changeInspectionSelection() {
+function updateInspectionSelectionHint() {
   const scope = document.getElementById('inspectionSelectionScope').value;
+  const failureCategory = currentInspectionFailureCategory();
+  const catLabel = inspectionFailureCategoryNames[failureCategory] || '';
   document.getElementById('inspectionSelectionHint').textContent = scope === 'history_failed'
-    ? `来源任务 #${inspectionSourceId}；后来已成功、已换邮箱及已删除的账号不再重试。`
-    : scope === 'failed' ? `按账号最近一次${inspectionStageName(inspectionMode)}结果选择失败项。`
+    ? (inspectionMode === 'live' && failureCategory === 'at_invalid'
+        ? `来源查套餐任务 #${inspectionSourceId}（仅 AT 失效）；将重新登录刷新 AT 并在同会话自动补查套餐，后来已刷新、已查套餐成功、已换邮箱及已删除的账号自动排除。`
+        : `来源任务 #${inspectionSourceId}${catLabel ? ' · ' + catLabel : ''}；后来已成功、已换邮箱及已删除的账号不再重试。`)
+    : scope === 'failed'
+      ? (inspectionMode === 'live' && failureCategory === 'plan_at_invalid'
+          ? '按账号最近一次套餐查询失败且原因为 AT 失效选择，将重新登录刷新 AT 并同会话自动补查套餐。'
+          : `按账号最近一次${inspectionStageName(inspectionMode)}结果选择失败项${catLabel ? '（' + catLabel + '）' : ''}。`)
     : scope === 'filtered' ? '使用打开弹窗时的搜索、套餐、Codex、2FA 和日期条件，包含所有分页。'
     : scope === 'selected' ? (inspectionPresetLabel ? `已自动选中：${inspectionPresetLabel}（共 ${inspectionSelected.length} 个账号）。` : `打开弹窗时共勾选 ${inspectionSelected.length} 个账号。`) : '不受搜索及其他列表筛选条件影响。';
+}
+function changeInspectionSelection(preferredCategory = null) {
+  syncInspectionFailureCategoryUi(preferredCategory);
+  updateInspectionSelectionHint();
   void previewInspectionSelection();
 }
 async function previewInspectionSelection() {
@@ -253,12 +395,22 @@ async function previewInspectionSelection() {
     if (version === inspectionPreviewVersion) inspectionButtonState();
   }
 }
-function retryInspectionFailures(taskId, mode, archived) {
+function retryInspectionFailures(taskId, mode, archived, failureCategory = '', sourceMode = '') {
   if (!Number.isSafeInteger(taskId) || taskId <= 0 || !['live','plan','quota','email_change','registration_resume','password_setup','totp_setup'].includes(mode)) return;
-  if (inspectionActive || inspectionStarting || inspectionUncertain) { openInspectionHistory(); return; }
+  if (inspectionActive || inspectionStarting || inspectionUncertain) {
+    showToast('当前有未完成的账号任务，请等待结束后再重试');
+    openInspectionHistory();
+    return;
+  }
   document.getElementById('inspectionFailuresDialog').close();
   document.getElementById('inspectionHistoryDialog').close();
-  startAccountInspection(mode, {taskId, archived, selection:inspectionTaskSelections.get(taskId)});
+  startAccountInspection(mode, {
+    taskId,
+    archived,
+    selection: inspectionTaskSelections.get(taskId),
+    failureCategory: String(failureCategory || '').trim(),
+    sourceMode: String(sourceMode || '').trim(),
+  });
 }
 function inspectionModeInfo(mode) { return Object.prototype.hasOwnProperty.call(inspectionModes, mode) ? inspectionModes[mode] : inspectionModes.inspection; }
 function inspectionRetryButton(run, mode) {
@@ -267,7 +419,7 @@ function inspectionRetryButton(run, mode) {
       || !run.failure_details_available || !inspectionCount(run[mode + '_failed_count'])) return '';
   const archived = ['0','only','all'].includes(run.archived) ? run.archived : '0';
   const label = mode === 'totp_setup' ? '2FA' : mode === 'password_setup' ? '设密' : mode === 'registration_resume' ? '续注册' : mode === 'email_change' ? '换绑' : mode === 'quota' ? '限额' : mode === 'plan' ? '套餐' : '查活';
-  return `<button class="inspection-btn inspection-detail-link" type="button" onclick="retryInspectionFailures(${id}, '${mode}', '${archived}')">重试${label}失败项</button>`;
+  return `<button class="inspection-btn inspection-btn--sm" type="button" onclick="retryInspectionFailures(${id}, '${mode}', '${archived}')">重试${label}失败项</button>`;
 }
 function inspectionScopeName(archived) {
   return archived === 'only' ? '已归档' : (archived === 'all' ? '全部账号' : '未归档');
@@ -286,7 +438,6 @@ async function deleteDeactivatedAccounts() {
     const result = await inspectionRequest('/api/accounts/delete-deactivated', {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({archived}),
     });
-    // 清理选择，避免跨页选择残留已删除的账号 ID。
     ACCOUNT_SELECTED.clear();
     loadAccounts(); loadSummary();
     if (typeof loadAccountEmailSuffixes === 'function') loadAccountEmailSuffixes();
@@ -317,10 +468,10 @@ function rememberAccountTaskProgress(value) {
   try {
     if (value) localStorage.setItem('gpt_console_account_task_resume', '1');
     else localStorage.removeItem('gpt_console_account_task_resume');
-  } catch (_) {} // 禁用本地存储时，运行中的任务仍从服务端恢复。
+  } catch (_) {}
 }
 function restoreAccountTaskProgress() {
-  inspectionStateVersion++; // 进入页面前发出的读取不能消耗本次恢复请求。
+  inspectionStateVersion++;
   inspectionRestoreRequested = true;
   inspectionPage = 1;
   refreshInspectionHistory();
@@ -376,6 +527,8 @@ function startAccountInspection(mode = 'inspection', retry = null) {
   const isHistoryRetry = !!(retry && !isPresetSelected && retry.taskId);
   inspectionArchived = isPresetSelected ? (retry.archived || 'all') : (isHistoryRetry ? retry.archived : (SHOW_ARCHIVED_ACCOUNTS ? 'only' : '0'));
   inspectionSourceId = isHistoryRetry ? retry.taskId : null;
+  inspectionSourceMode = isHistoryRetry ? String(retry.sourceMode || '') : '';
+  inspectionInitialFailureCategory = isHistoryRetry ? String(retry.failureCategory || '') : String(retry?.failureCategory || '');
   inspectionPresetLabel = isPresetSelected ? String(retry.label || '').trim() : '';
   inspectionSelected = isPresetSelected
     ? Array.from(new Set((retry.accountIds || []).map(Number).filter(n => Number.isInteger(n) && n > 0)))
@@ -418,25 +571,27 @@ function startAccountInspection(mode = 'inspection', retry = null) {
   document.getElementById('inspectionHistoryFailedOption').hidden = !isHistoryRetry;
   document.getElementById('inspectionSelectionScope').value = isHistoryRetry ? 'history_failed' : (isPresetSelected ? 'selected' : 'all');
   document.getElementById('inspectionScopeLabel').textContent = inspectionScopeName(inspectionArchived);
+  syncInspectionFailureCategoryUi(inspectionInitialFailureCategory);
+  updateInspectionSelectionHint();
   document.getElementById('inspectionStartDialog').showModal();
   if (mode === 'email_change') { void loadInspectionEmailOptions(retry?.selection); return; }
-  changeInspectionSelection();
+  changeInspectionSelection(inspectionInitialFailureCategory);
 }
 async function submitAccountInspection(event) {
   event.preventDefault();
   if (inspectionStarting || inspectionActive || inspectionUncertain) return;
   if (!inspectionPreviewReady || inspectionPreviewCount < 1) { showToast('请先确认范围内有可执行账号'); return; }
   const workers = Number(document.getElementById('inspectionWorkers').value);
-  if (!Number.isInteger(workers) || workers < 1 || workers > 32) {
-    showToast('线程数必须为 1–32 的整数');
+  if (!Number.isInteger(workers) || workers < 1 || workers > 100) {
+    showToast('线程数必须为 1–100 的整数');
     return;
   }
-  inspectionStateVersion++; // 丢弃启动前发出的旧轮询结果，避免错误解锁按钮。
+  inspectionStateVersion++;
   inspectionStarting = true;
   inspectionButtonState();
   try {
     await inspectionRequest('/api/accounts/inspections', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({workers, ...inspectionSelectionOptions()})});
-    inspectionStateVersion++; // 启动期间发出的 GET 也可能尚未看到新任务。
+    inspectionStateVersion++;
     document.getElementById('inspectionStartDialog').close();
     inspectionActive = true;
     rememberAccountTaskProgress(true);
@@ -445,14 +600,13 @@ async function submitAccountInspection(event) {
     document.getElementById('inspectionHistoryDialog').showModal();
     showToast(inspectionModeInfo(inspectionMode).name + '已启动');
   } catch (e) {
-    // 请求超时/断连不代表服务端没有创建任务；先查明状态，不能盲目再次提交。
     inspectionUncertain = true;
     inspectionRestoreRequested = true;
     inspectionPage = 1;
     showToast('未能确认启动结果：' + e.message + '。正在查询任务状态。');
   }
   finally {
-    inspectionStateVersion++; // 成功或失败都作废提交期间的旧读取快照。
+    inspectionStateVersion++;
     inspectionStarting = false;
     inspectionButtonState();
     refreshInspectionHistory();
@@ -501,9 +655,21 @@ function inspectionTime(value) {
   const parts = String(value).replace('T', ' ').split(' ');
   return `${esc(parts[0])}<span class="inspection-sub">${esc(parts.slice(1).join(' '))}</span>`;
 }
+function inspectionTimeRange(createdAt, finishedAt) {
+  const start = createdAt ? String(createdAt).replace('T', ' ') : '—';
+  if (!finishedAt) return esc(start) + ' → 进行中 / 未结束';
+  const end = String(finishedAt).replace('T', ' ');
+  const startDay = start.split(' ')[0];
+  const endParts = end.split(' ');
+  const endShort = (endParts[0] === startDay && endParts.length > 1) ? endParts.slice(1).join(' ') : end;
+  return `${esc(start)} → ${esc(endShort)}`;
+}
 function inspectionResultCounts(success, failed) {
   const good = inspectionCount(success), bad = inspectionCount(failed);
-  return `<span class="inspection-number inspection-success">${good}</span> / <span class="inspection-number ${bad ? 'inspection-failure' : ''}">${bad}</span><span class="inspection-sub">成功 / 失败</span>`;
+  return `<span class="inspection-number inspection-success">${good}</span><span style="color:#94a3b8">/</span><span class="inspection-number ${bad ? 'inspection-failure' : ''}">${bad}</span><span class="inspection-metric-sub">成功 / 失败</span>`;
+}
+function inspectionMetricBox(label, valueHtml, extraHtml = '', cls = '') {
+  return `<div class="inspection-metric${cls ? ' ' + cls : ''}"><div class="inspection-metric-label">${label}</div><div class="inspection-metric-value">${valueHtml}</div>${extraHtml}</div>`;
 }
 // 同页刷新保留阅读位置，内容未变化时不重建 DOM；翻页则回到起点。
 const inspectionRenderedViews = new WeakMap();
@@ -524,6 +690,163 @@ function renderInspectionContent(content, markup, viewKey) {
   body.scrollTop = top;
   inspectionRenderedViews.set(content, viewKey);
 }
+function renderInspectionCard(r, names) {
+  const id = Number(r.id);
+  const validId = Number.isSafeInteger(id) && id > 0;
+  const mode = r.mode || 'inspection';
+  const archived = ['0','only','all'].includes(r.archived) ? r.archived : '0';
+  const isTerminal = ['completed','failed','interrupted','stopped'].includes(r.status);
+  const isActive = r.status === 'running' || r.status === 'queued';
+  const checked = inspectionCount(r.checked_count), total = inspectionCount(r.total_count), skipped = inspectionCount(r.skipped_count);
+  const processed = r.processed_count == null ? checked + skipped : inspectionCount(r.processed_count);
+  const progress = total ? Math.min(100, Math.floor(processed / total * 100)) : (r.status === 'completed' ? 100 : 0);
+  const failures = r.failure_count == null ? inspectionCount(r.live_failed_count) + inspectionCount(r.deactivated_skipped_count) + inspectionCount(r.plan_failure_details_count) : inspectionCount(r.failure_count);
+  const isPlanTask = mode === 'plan' || mode === 'plan_check';
+  const hasPlanLive = mode === 'plan_check' || (mode === 'plan' && (!!r.selection?.auto_live_on_invalid || inspectionCount(r.invalid_count) > 0 || inspectionCount(r.live_success_count) > 0 || inspectionCount(r.live_failed_count) > 0));
+  const cancelled = inspectionCount(r.cancelled_count);
+  const statusClass = Object.prototype.hasOwnProperty.call(names, r.status) ? r.status : 'unknown';
+  const catCounts = r.failure_category_counts && typeof r.failure_category_counts === 'object' ? r.failure_category_counts : null;
+
+  const scopeParts = [inspectionSelectionNames[r.selection?.scope] || '全部账号'];
+  if (r.selection?.source_inspection_id) scopeParts.push('来源 #' + r.selection.source_inspection_id);
+  if (r.selection?.failure_category && inspectionFailureCategoryNames[r.selection.failure_category]) {
+    scopeParts.push(inspectionFailureCategoryNames[r.selection.failure_category]);
+  }
+
+  const tags = [];
+  if (r.date_from || r.date_to) tags.push(`创建日期：${esc(r.date_from || '不限')} ～ ${esc(r.date_to || '不限')}`);
+  if (mode === 'plan' && r.selection?.auto_live_on_invalid) tags.push('AT 失效自动查活');
+  if (mode === 'email_change') {
+    tags.push(`来源：${esc(r.selection?.email_source || '—')}`);
+    if (r.selection?.skip_same_domain) tags.push(`排除域名：${esc((r.selection.email_domains || []).join(', '))}`);
+  }
+  if (mode === 'password_setup' && r.selection?.reset_if_exists) tags.push('若存在密码则重设');
+
+  const progressSub = [
+    `跳过 ${skipped} 个（已废 ${inspectionCount(r.deactivated_skipped_count)}）`,
+    mode === 'email_change' ? `同域名排除 ${inspectionCount(r.same_domain_excluded_count)} 个` : '',
+    cancelled ? `退出排队 ${cancelled} 个` : '',
+  ].filter(Boolean).join(' · ');
+
+  const metrics = [
+    `<div class="inspection-metric inspection-metric--progress">` +
+      `<div class="inspection-metric-label"><span>处理进度</span><span class="inspection-number">${processed} / ${total} · ${progress}%</span></div>` +
+      `<div class="inspection-progress inspection-progress--${statusClass}" role="progressbar" aria-label="账号处理进度" aria-valuenow="${progress}" aria-valuemin="0" aria-valuemax="100"><span style="width:${progress}%"></span></div>` +
+      `<div class="inspection-metric-sub">${progressSub}</div>` +
+    `</div>`,
+  ];
+
+  const actions = [];
+  if (failures && validId) {
+    actions.push(`<button class="inspection-btn inspection-btn--sm inspection-detail-link" type="button" onclick="openInspectionFailures(${id})">失败详情（${failures}）</button>`);
+  }
+
+  if (mode === 'email_change') {
+    const failed = inspectionCount(r.email_change_failed_count);
+    let catHtml = '';
+    if (catCounts && failed > 0 && validId) {
+      const cool = inspectionCount(catCounts.cooldown_24h);
+      const other = inspectionCount(catCounts.other);
+      const pills = [];
+      if (cool > 0) pills.push(`<button type="button" class="inspection-cat-pill inspection-cat-pill--warn" onclick="openInspectionFailures(${id}, 'cooldown_24h')">24小时限制 <strong>${cool}</strong></button>`);
+      if (other > 0) pills.push(`<button type="button" class="inspection-cat-pill inspection-cat-pill--danger" onclick="openInspectionFailures(${id}, 'other')">其他失败 <strong>${other}</strong></button>`);
+      if (pills.length) catHtml = `<div class="inspection-cat-pills">${pills.join('')}</div>`;
+      if (isTerminal && r.failure_details_available) {
+        if (other > 0) actions.push(`<button class="inspection-btn inspection-btn--sm inspection-btn--primary" type="button" onclick="retryInspectionFailures(${id}, 'email_change', '${archived}', 'other', 'email_change')">重试其他失败（${other}）</button>`);
+        if (cool > 0) actions.push(`<button class="inspection-btn inspection-btn--sm inspection-btn--warn" type="button" onclick="retryInspectionFailures(${id}, 'email_change', '${archived}', 'cooldown_24h', 'email_change')">重试24h限制（${cool}）</button>`);
+        if ((other > 0 && cool > 0) || (other === 0 && cool === 0)) {
+          actions.push(inspectionRetryButton(r, 'email_change'));
+        }
+      }
+    } else if (failed > 0) {
+      const btn = inspectionRetryButton(r, 'email_change');
+      if (btn) actions.push(btn);
+    }
+    metrics.push(inspectionMetricBox('换绑结果', inspectionResultCounts(r.email_change_success_count, r.email_change_failed_count), catHtml, catHtml ? 'inspection-metric--wide' : ''));
+  } else if (isPlanTask) {
+    if (hasPlanLive) {
+      metrics.push(inspectionMetricBox('AT 失效', `<span class="inspection-number ${inspectionCount(r.invalid_count) ? 'inspection-failure' : ''}">${inspectionCount(r.invalid_count)}</span>`));
+      metrics.push(inspectionMetricBox('查活结果', inspectionResultCounts(r.live_success_count, r.live_failed_count)));
+      const liveBtn = inspectionRetryButton(r, 'live');
+      if (liveBtn) actions.push(liveBtn);
+    }
+    const planFailed = inspectionCount(r.plan_failed_count);
+    let catHtml = '';
+    if (catCounts && planFailed > 0 && validId) {
+      const atInv = inspectionCount(catCounts.at_invalid);
+      const other = inspectionCount(catCounts.other);
+      const pills = [];
+      if (atInv > 0) pills.push(`<button type="button" class="inspection-cat-pill inspection-cat-pill--warn" onclick="openInspectionFailures(${id}, 'at_invalid')">AT 失效 <strong>${atInv}</strong></button>`);
+      if (other > 0) pills.push(`<button type="button" class="inspection-cat-pill inspection-cat-pill--danger" onclick="openInspectionFailures(${id}, 'other')">其他失败 <strong>${other}</strong></button>`);
+      if (pills.length) catHtml = `<div class="inspection-cat-pills">${pills.join('')}</div>`;
+      if (isTerminal && r.failure_details_available) {
+        if (atInv > 0) actions.push(`<button class="inspection-btn inspection-btn--sm inspection-btn--primary" type="button" onclick="retryInspectionFailures(${id}, 'live', '${archived}', 'at_invalid', '${mode}')">刷新失效AT（${atInv}）</button>`);
+        if (other > 0) actions.push(`<button class="inspection-btn inspection-btn--sm" type="button" onclick="retryInspectionFailures(${id}, 'plan', '${archived}', 'other', '${mode}')">重试其他失败（${other}）</button>`);
+        if ((atInv > 0 && other > 0) || (atInv === 0 && other === 0)) {
+          actions.push(inspectionRetryButton(r, 'plan'));
+        }
+      }
+    } else if (planFailed > 0) {
+      const planBtn = inspectionRetryButton(r, 'plan');
+      if (planBtn) actions.push(planBtn);
+    }
+    metrics.push(inspectionMetricBox('套餐结果', inspectionResultCounts(r.plan_success_count, r.plan_failed_count), catHtml, catHtml ? 'inspection-metric--wide' : ''));
+    metrics.push(inspectionMetricBox('无优惠资格', `<span class="inspection-number">${inspectionCount(r.no_promo_count)}</span>`));
+    const promoHtml = r.promo_type_counts
+      ? (Object.entries(r.promo_type_counts).sort(([a], [b]) => a.localeCompare(b)).map(([type, count]) => `<span class="inspection-promo-item">${esc(type)}：<strong class="inspection-number">${inspectionCount(count)}</strong></span>`).join('') || '<span class="inspection-metric-sub">暂无已确认优惠</span>')
+      : '<span class="inspection-metric-sub">旧任务未统计</span>';
+    metrics.push(inspectionMetricBox('各优惠类型账号数', `<div class="inspection-promo-list">${promoHtml}</div>`, '', 'inspection-metric--wide'));
+  } else if (mode === 'quota') {
+    metrics.push(inspectionMetricBox('限额结果', inspectionResultCounts(r.quota_success_count, r.quota_failed_count)));
+    const btn = inspectionRetryButton(r, 'quota');
+    if (btn) actions.push(btn);
+  } else if (mode === 'registration_resume') {
+    metrics.push(inspectionMetricBox('续注册结果', inspectionResultCounts(r.registration_resume_success_count, r.registration_resume_failed_count)));
+    const btn = inspectionRetryButton(r, 'registration_resume');
+    if (btn) actions.push(btn);
+  } else if (mode === 'password_setup') {
+    metrics.push(inspectionMetricBox('设密结果', inspectionResultCounts(r.password_setup_success_count, r.password_setup_failed_count)));
+    const btn = inspectionRetryButton(r, 'password_setup');
+    if (btn) actions.push(btn);
+  } else if (mode === 'totp_setup') {
+    metrics.push(inspectionMetricBox('2FA结果', inspectionResultCounts(r.totp_setup_success_count, r.totp_setup_failed_count)));
+    const btn = inspectionRetryButton(r, 'totp_setup');
+    if (btn) actions.push(btn);
+  } else {
+    if (mode === 'inspection') {
+      metrics.push(inspectionMetricBox('AT 失效', `<span class="inspection-number ${inspectionCount(r.invalid_count) ? 'inspection-failure' : ''}">${inspectionCount(r.invalid_count)}</span>`));
+    }
+    metrics.push(inspectionMetricBox('查活结果', inspectionResultCounts(r.live_success_count, r.live_failed_count)));
+    metrics.push(inspectionMetricBox('套餐结果', inspectionResultCounts(r.plan_success_count, r.plan_failed_count)));
+    if (inspectionCount(r.quota_success_count) > 0 || inspectionCount(r.quota_failed_count) > 0) {
+      metrics.push(inspectionMetricBox('限额结果', inspectionResultCounts(r.quota_success_count, r.quota_failed_count)));
+    }
+    const liveBtn = inspectionRetryButton(r, 'live');
+    const planBtn = inspectionRetryButton(r, 'plan');
+    if (liveBtn) actions.push(liveBtn);
+    if (planBtn) actions.push(planBtn);
+  }
+
+  return `<article class="inspection-card${isActive ? ' inspection-card--active' : ''}" data-inspection-id="${esc(r.id)}">` +
+    `<div class="inspection-card-head">` +
+      `<div class="inspection-card-title">` +
+        `<span class="inspection-card-id inspection-number">#${esc(r.id)}</span>` +
+        `<span class="inspection-pill inspection-pill--mode">${esc(inspectionModeInfo(mode).name)}</span>` +
+        `<span class="inspection-pill inspection-pill--${statusClass}">${esc(names[r.status] || r.status)}</span>` +
+        `<span class="inspection-pill inspection-scope">${inspectionScopeName(archived)}</span>` +
+        `<span class="inspection-card-scope-text">${esc(scopeParts.join(' · '))}</span>` +
+      `</div>` +
+      `<div class="inspection-card-meta">` +
+        `<span><strong class="inspection-number">${inspectionCount(r.workers) || 1}</strong> 线程</span>` +
+        `<span class="inspection-card-time">${inspectionTimeRange(r.created_at, r.finished_at)}</span>` +
+      `</div>` +
+    `</div>` +
+    (tags.length ? `<div class="inspection-card-tags">${tags.map(t => `<span class="inspection-card-tag">${t}</span>`).join('')}</div>` : '') +
+    `<div class="inspection-card-body">${metrics.join('')}</div>` +
+    (actions.length ? `<div class="inspection-card-actions">${actions.join('')}</div>` : '') +
+    (r.error ? `<div class="inspection-card-error">任务提示：${esc(r.error)}</div>` : '') +
+  `</article>`;
+}
 async function refreshInspectionHistory() {
   if (inspectionLoading) { inspectionRefreshPending = true; return; }
   inspectionLoading = true;
@@ -540,7 +863,6 @@ async function refreshInspectionHistory() {
     inspectionActive = !!inspectionActiveTask;
     inspectionUncertain = false;
     if (inspectionActive) rememberAccountTaskProgress(true);
-    // 仅进入账号页时恢复，关闭弹窗后的常规轮询不会再次抢焦点。
     const accountsVisible = !document.getElementById('tab-accounts').classList.contains('hidden');
     if (inspectionRestoreRequested && accountsVisible && !inspectionStarting) {
       inspectionRestoreRequested = false;
@@ -553,66 +875,12 @@ async function refreshInspectionHistory() {
     inspectionButtonState();
     if (wasActive && !inspectionActive) { loadAccounts(); loadSummary(); }
     const names = {queued:'排队中',running:'进行中',completed:'已完成',failed:'失败',interrupted:'已中断',stopped:'已停止排队'};
-    const hasPlanPromoTasks = data.items.some(r => r.mode === 'plan' || r.mode === 'plan_check');
-    const hasQuotaTasks = data.items.some(r => r.mode === 'quota' || inspectionCount(r.quota_success_count) > 0 || inspectionCount(r.quota_failed_count) > 0);
-    const hasEmailTasks = data.items.some(r => r.mode === 'email_change');
-    const hasResumeTasks = data.items.some(r => r.mode === 'registration_resume');
-    const hasPasswordTasks = data.items.some(r => r.mode === 'password_setup');
-    const hasTotpTasks = data.items.some(r => r.mode === 'totp_setup');
-    const heads = ['任务', '账号范围', '开始 / 结束时间', '状态', '线程', '处理进度', 'AT 失效', '查活结果', '套餐结果'];
-    if (hasPlanPromoTasks) heads.push('无优惠资格', '各优惠类型账号数');
-    if (hasQuotaTasks) heads.push('限额结果');
-    if (hasEmailTasks) heads.push('换绑结果');
-    if (hasResumeTasks) heads.push('续注册结果');
-    if (hasPasswordTasks) heads.push('设密结果');
-    if (hasTotpTasks) heads.push('2FA结果');
-    const rows = data.items.map(r => {
+    const cards = data.items.map(r => {
       inspectionTaskSelections.set(Number(r.id), r.selection);
-      const checked = inspectionCount(r.checked_count), total = inspectionCount(r.total_count), skipped = inspectionCount(r.skipped_count);
-      const processed = r.processed_count == null ? checked + skipped : inspectionCount(r.processed_count);
-      const progress = total ? Math.min(100, Math.floor(processed / total * 100)) : (r.status === 'completed' ? 100 : 0);
-      const failures = r.failure_count == null ? inspectionCount(r.live_failed_count) + inspectionCount(r.deactivated_skipped_count) + inspectionCount(r.plan_failure_details_count) : inspectionCount(r.failure_count);
-      const mode = r.mode || 'inspection';
-      const isPlanTask = mode === 'plan' || mode === 'plan_check';
-      const hasPlanLive = mode === 'plan_check' || (mode === 'plan' && (!!r.selection?.auto_live_on_invalid || inspectionCount(r.invalid_count) > 0 || inspectionCount(r.live_success_count) > 0 || inspectionCount(r.live_failed_count) > 0));
-      const cancelled = inspectionCount(r.cancelled_count);
-      const statusClass = Object.prototype.hasOwnProperty.call(names, r.status) ? r.status : 'unknown';
-      const cells = [
-        `<span class="inspection-number">#${esc(r.id)}</span><span class="inspection-sub">${esc(inspectionModeInfo(mode).name)}</span>` +
-          (failures && Number.isSafeInteger(Number(r.id)) && Number(r.id) > 0
-            ? `<button class="inspection-btn inspection-detail-link" type="button" onclick="openInspectionFailures(${Number(r.id)})">失败详情（${failures}）</button>` : ''),
-        `<span class="inspection-pill inspection-scope">${inspectionScopeName(r.archived || '0')}</span><span class="inspection-sub">${esc(inspectionSelectionNames[r.selection?.scope] || '全部账号')}${r.selection?.source_inspection_id ? ' · 来源 #' + esc(r.selection.source_inspection_id) : ''}</span>` +
-          (r.date_from || r.date_to ? `<span class="inspection-sub">创建日期：${esc(r.date_from || '不限')} ～ ${esc(r.date_to || '不限')}</span>` : '') +
-          (mode === 'plan' && r.selection?.auto_live_on_invalid ? '<span class="inspection-sub">AT 失效自动查活</span>' : '') +
-          (mode === 'email_change' ? `<span class="inspection-sub">来源：${esc(r.selection?.email_source || '—')}${r.selection?.skip_same_domain ? '<br>排除域名：' + esc((r.selection.email_domains || []).join(', ')) : ''}</span>` : '') +
-          (mode === 'password_setup' && r.selection?.reset_if_exists ? '<span class="inspection-sub">若存在密码则重设</span>' : ''),
-        `${inspectionTime(r.created_at)}<span class="inspection-sub">结束：${esc(r.finished_at ? String(r.finished_at).replace('T', ' ') : '—')}</span>`,
-        `<span class="inspection-pill inspection-pill--${statusClass}">${esc(names[r.status] || r.status)}</span>`,
-        `<span class="inspection-number">${inspectionCount(r.workers) || 1}</span>`,
-        `<span class="inspection-number">${processed} / ${total} · ${progress}%</span><div class="inspection-progress" role="progressbar" aria-label="账号处理进度" aria-valuenow="${progress}" aria-valuemin="0" aria-valuemax="100"><span style="width:${progress}%"></span></div><span class="inspection-sub">跳过 ${skipped} 个（已废 ${inspectionCount(r.deactivated_skipped_count)}）${mode === 'email_change' ? '<br>同域名排除 ' + inspectionCount(r.same_domain_excluded_count) + ' 个' : ''}${cancelled ? '<br>退出排队 ' + cancelled + ' 个' : ''}</span>`,
-        (mode === 'inspection' || hasPlanLive) ? `<span class="inspection-number ${inspectionCount(r.invalid_count) ? 'inspection-failure' : ''}">${inspectionCount(r.invalid_count)}</span>` : '—',
-        (['quota','email_change','registration_resume','password_setup','totp_setup'].includes(mode) || (mode === 'plan' && !hasPlanLive)) ? '—' : inspectionResultCounts(r.live_success_count, r.live_failed_count) + inspectionRetryButton(r, 'live'),
-        ['quota','email_change','registration_resume','password_setup','totp_setup'].includes(mode) ? '—' : inspectionResultCounts(r.plan_success_count, r.plan_failed_count) + inspectionRetryButton(r, 'plan'),
-      ];
-      if (hasPlanPromoTasks) {
-        cells.push(isPlanTask ? `<span class="inspection-number">${inspectionCount(r.no_promo_count)}</span>` : '—');
-        cells.push(isPlanTask ? (r.promo_type_counts
-          ? (Object.entries(r.promo_type_counts).sort(([a], [b]) => a.localeCompare(b)).map(([type, count]) => `<span class="inspection-sub">${esc(type)}：<strong class="inspection-number">${inspectionCount(count)}</strong></span>`).join('') || '暂无已确认优惠')
-          : '旧任务未统计') : '—');
-      }
-      if (hasQuotaTasks) {
-        const showQuota = mode === 'quota' || inspectionCount(r.quota_success_count) > 0 || inspectionCount(r.quota_failed_count) > 0;
-        cells.push(showQuota ? inspectionResultCounts(r.quota_success_count, r.quota_failed_count) + (mode === 'quota' ? inspectionRetryButton(r, 'quota') : '') : '—');
-      }
-      if (hasEmailTasks) cells.push(mode === 'email_change' ? inspectionResultCounts(r.email_change_success_count, r.email_change_failed_count) + inspectionRetryButton(r, 'email_change') : '—');
-      if (hasResumeTasks) cells.push(mode === 'registration_resume' ? inspectionResultCounts(r.registration_resume_success_count, r.registration_resume_failed_count) + inspectionRetryButton(r, 'registration_resume') : '—');
-      if (hasPasswordTasks) cells.push(mode === 'password_setup' ? inspectionResultCounts(r.password_setup_success_count, r.password_setup_failed_count) + inspectionRetryButton(r, 'password_setup') : '—');
-      if (hasTotpTasks) cells.push(mode === 'totp_setup' ? inspectionResultCounts(r.totp_setup_success_count, r.totp_setup_failed_count) + inspectionRetryButton(r, 'totp_setup') : '—');
-      return `<tr>${cells.map(c => `<td>${c}</td>`).join('')}</tr>` +
-        (r.error ? `<tr class="inspection-error"><td colspan="${heads.length}">任务提示：${esc(r.error)}</td></tr>` : '');
+      return renderInspectionCard(r, names);
     }).join('');
-    renderInspectionContent(document.getElementById('inspectionHistoryContent'), rows
-      ? `<div class="inspection-table-wrap"><table class="inspection-table"><caption style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)">账号任务记录及各阶段统计</caption><thead><tr>${heads.map(h=>`<th scope="col">${h}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`
+    renderInspectionContent(document.getElementById('inspectionHistoryContent'), cards
+      ? `<div class="inspection-card-list" role="region" aria-label="账号任务记录列表">${cards}</div>`
       : '<div class="inspection-empty"><svg aria-hidden="true" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="3"/><path d="M9 8h6M9 12h6M9 16h3"/></svg><strong>暂无任务记录</strong><p>在账号列表点击「一键查套餐」「一键查活刷新 AT」「一键换绑邮箱」「一键开2FA」或「一键巡检」后，可在这里查看进度与结果。</p></div>', `history:${page}`);
     inspectionHasHistory = true;
     document.getElementById('inspectionPageLabel').textContent = `共 ${data.total} 条记录 · 第 ${inspectionPage} / ${Math.max(1, Math.ceil(data.total / 20))} 页`;
@@ -640,14 +908,16 @@ async function refreshInspectionHistory() {
 }
 let inspectionFailuresTask = null;
 let inspectionFailuresPage = 1;
+let inspectionFailuresCategory = 'all';
 let inspectionFailuresTotal = 0;
 let inspectionFailuresLoading = false;
 let inspectionFailuresPending = false;
 let inspectionFailuresVersion = 0;
-function openInspectionFailures(taskId) {
+function openInspectionFailures(taskId, initialCategory = 'all') {
   if (!Number.isSafeInteger(taskId) || taskId <= 0) return;
   inspectionFailuresTask = taskId;
   inspectionFailuresPage = 1;
+  inspectionFailuresCategory = ['cooldown_24h', 'at_invalid', 'other'].includes(initialCategory) ? initialCategory : 'all';
   inspectionFailuresTotal = 0;
   inspectionFailuresVersion++;
   document.getElementById('inspectionFailuresSubtitle').textContent = '按任务保存，不受后续查询和账号删除影响';
@@ -659,41 +929,91 @@ function openInspectionFailures(taskId) {
   document.getElementById('inspectionFailuresDialog').showModal();
   refreshInspectionFailures();
 }
+function selectInspectionFailuresCategory(category) {
+  const next = ['cooldown_24h', 'at_invalid', 'other'].includes(category) ? category : 'all';
+  if (next === inspectionFailuresCategory) return;
+  inspectionFailuresCategory = next;
+  inspectionFailuresPage = 1;
+  inspectionFailuresVersion++;
+  refreshInspectionFailures();
+}
 function changeInspectionFailuresPage(delta) {
   if (inspectionFailuresLoading) return;
   inspectionFailuresPage = Math.max(1, inspectionFailuresPage + delta);
   refreshInspectionFailures();
 }
+function renderInspectionFailureCategoryBar(data, taskId) {
+  const counts = (Array.isArray(data.category_counts) ? data.category_counts : []).filter(
+    c => c && ['cooldown_24h', 'at_invalid', 'other'].includes(c.key)
+  );
+  if (!data.details_available || !counts.length) return '';
+  if (inspectionFailuresCategory === 'all' && !counts.some(c => inspectionCount(c.count) > 0)) return '';
+  const task = data.task || {};
+  const mode = task.mode || '';
+  const archived = ['0','only','all'].includes(task.archived) ? task.archived : '0';
+  const isTerminal = ['completed','failed','interrupted','stopped'].includes(task.status);
+  const unfilteredTotal = data.unfiltered_total == null ? inspectionCount(data.total) : inspectionCount(data.unfiltered_total);
+  const activeCat = inspectionFailuresCategory;
+  const chips = [
+    `<button type="button" class="inspection-cat-chip${activeCat === 'all' ? ' is-active' : ''}" onclick="selectInspectionFailuresCategory('all')">全部 (${unfilteredTotal})</button>`,
+    ...counts.map(c => `<button type="button" class="inspection-cat-chip${activeCat === c.key ? ' is-active' : ''}" onclick="selectInspectionFailuresCategory('${c.key}')">${esc(c.label)} (${inspectionCount(c.count)})</button>`),
+  ];
+  const actions = [];
+  if (isTerminal && !inspectionActive && !inspectionStarting && !inspectionUncertain) {
+    const countOf = key => inspectionCount(counts.find(c => c.key === key)?.count);
+    if (mode === 'email_change') {
+      const other = countOf('other'), cool = countOf('cooldown_24h');
+      if (other > 0) actions.push(`<button type="button" class="inspection-btn inspection-btn--sm inspection-btn--primary" onclick="retryInspectionFailures(${taskId}, 'email_change', '${archived}', 'other', 'email_change')">重试其他失败 (${other})</button>`);
+      if (cool > 0) actions.push(`<button type="button" class="inspection-btn inspection-btn--sm inspection-btn--warn" onclick="retryInspectionFailures(${taskId}, 'email_change', '${archived}', 'cooldown_24h', 'email_change')">重试24h限制 (${cool})</button>`);
+    } else if (mode === 'plan' || mode === 'plan_check') {
+      const atInv = countOf('at_invalid'), other = countOf('other');
+      if (atInv > 0) actions.push(`<button type="button" class="inspection-btn inspection-btn--sm inspection-btn--primary" onclick="retryInspectionFailures(${taskId}, 'live', '${archived}', 'at_invalid', '${mode}')">单独刷新 AT (${atInv})</button>`);
+      if (other > 0) actions.push(`<button type="button" class="inspection-btn inspection-btn--sm" onclick="retryInspectionFailures(${taskId}, 'plan', '${archived}', 'other', '${mode}')">重试其他失败 (${other})</button>`);
+    }
+  }
+  return `<div class="inspection-cat-bar"><div class="inspection-cat-chips">${chips.join('')}</div>${actions.length ? `<div class="inspection-cat-actions">${actions.join('')}</div>` : ''}</div>`;
+}
 async function refreshInspectionFailures() {
   if (inspectionFailuresTask === null) return;
   if (inspectionFailuresLoading) { inspectionFailuresPending = true; return; }
   inspectionFailuresLoading = true;
-  const taskId = inspectionFailuresTask, page = inspectionFailuresPage, version = inspectionFailuresVersion;
+  const taskId = inspectionFailuresTask, page = inspectionFailuresPage, category = inspectionFailuresCategory, version = inspectionFailuresVersion;
   const refresh = document.getElementById('inspectionFailuresRefresh');
   refresh.disabled = true;
   document.getElementById('inspectionFailuresPrev').disabled = true;
   document.getElementById('inspectionFailuresNext').disabled = true;
   try {
-    const data = await inspectionRequest(`/api/accounts/inspections/${taskId}/failures?page=${page}`);
-    if (version !== inspectionFailuresVersion || taskId !== inspectionFailuresTask || page !== inspectionFailuresPage) return;
+    const query = category && category !== 'all' ? `?page=${page}&category=${encodeURIComponent(category)}` : `?page=${page}`;
+    const data = await inspectionRequest(`/api/accounts/inspections/${taskId}/failures${query}`);
+    if (version !== inspectionFailuresVersion || taskId !== inspectionFailuresTask || page !== inspectionFailuresPage || category !== inspectionFailuresCategory) return;
+    if (data.task?.selection) inspectionTaskSelections.set(Number(taskId), data.task.selection);
     const content = document.getElementById('inspectionFailuresContent');
     inspectionFailuresTotal = inspectionCount(data.total);
     document.getElementById('inspectionFailuresTitle').textContent = `${inspectionModeInfo(data.task.mode).name} #${taskId} · 失败 / 跳过详情`;
     document.getElementById('inspectionFailuresSubtitle').textContent = `${inspectionScopeName(data.task.archived || '0')} · 含已废跳过，原因按本次任务保存，每 5 秒自动更新`;
+    const catBar = renderInspectionFailureCategoryBar(data, taskId);
     let markup;
     if (!data.details_available) {
       markup = '<div class="inspection-empty"><strong>该历史任务未保存失败明细</strong><p>旧任务仅保留汇总，无法还原当时的失败原因。新增任务会保存失败详情。</p></div>';
     } else if (!data.items.length) {
-      markup = '<div class="inspection-empty"><strong>暂无失败或已废跳过记录</strong><p>任务执行期间，失败记录将在处理完成后显示。</p></div>';
+      markup = catBar + (category !== 'all'
+        ? '<div class="inspection-empty"><strong>当前分类暂无失败记录</strong><p>可切换其他分类或查看全部记录。</p></div>'
+        : '<div class="inspection-empty"><strong>暂无失败或已废跳过记录</strong><p>任务执行期间，失败记录将在处理完成后显示。</p></div>');
     } else {
       const statuses = {deactivated_skipped:'已废跳过', email_change_failed:'邮箱换绑失败', registration_resume_failed:'继续注册失败', password_setup_failed:'设置密码失败', password_already_set:'已有密码跳过', totp_setup_failed:'开启2FA失败', quota_failed:'限额查询失败', plan_failed:'套餐查询失败', plan_check_failed:'套餐查询失败', failed:'查活失败', deactivated:'账号已废', rejected:'未能入队', error:'执行异常'};
-      const rows = data.items.map(r => `<tr><td>#${esc(r.account_id)}</td><td class="inspection-email">${esc(r.email)}</td><td>${esc(statuses[r.status] || r.status)}</td><td>${inspectionTime(r.failed_at)}</td><td class="inspection-reason">${esc(r.error)}</td></tr>`).join('');
-      markup = `<p class="inspection-scroll-hint">左右滑动表格查看完整失败原因</p><div class="inspection-table-wrap" tabindex="0" role="region" aria-label="任务失败明细，可左右滚动"><table class="inspection-table inspection-failure-table"><thead><tr><th scope="col">账号 ID</th><th scope="col">账号邮箱</th><th scope="col">失败类型</th><th scope="col">记录时间</th><th scope="col">失败原因</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+      const rows = data.items.map(r => {
+        const safeCat = ['cooldown_24h', 'at_invalid', 'other'].includes(r.failure_category) ? r.failure_category : '';
+        const badge = safeCat
+          ? `<br><span class="inspection-cat-badge inspection-cat-badge--${safeCat}">${esc(r.failure_category_label || safeCat)}</span>`
+          : '';
+        return `<tr><td>#${esc(r.account_id)}</td><td class="inspection-email">${esc(r.email)}</td><td>${esc(statuses[r.status] || r.status)}${badge}</td><td>${inspectionTime(r.failed_at)}</td><td class="inspection-reason">${esc(r.error)}</td></tr>`;
+      }).join('');
+      markup = catBar + `<p class="inspection-scroll-hint">左右滑动表格查看完整失败原因</p><div class="inspection-table-wrap" tabindex="0" role="region" aria-label="任务失败明细，可左右滚动"><table class="inspection-table inspection-failure-table"><thead><tr><th scope="col">账号 ID</th><th scope="col">账号邮箱</th><th scope="col">失败类型</th><th scope="col">记录时间</th><th scope="col">失败原因</th></tr></thead><tbody>${rows}</tbody></table></div>`;
     }
-    renderInspectionContent(content, markup, `failures:${taskId}:${page}`);
+    renderInspectionContent(content, markup, `failures:${taskId}:${category}:${page}`);
     document.getElementById('inspectionFailuresPageLabel').textContent = `共 ${inspectionFailuresTotal} 条失败记录 · 第 ${page} / ${Math.max(1, Math.ceil(inspectionFailuresTotal / 20))} 页`;
   } catch (error) {
-    if (version !== inspectionFailuresVersion || taskId !== inspectionFailuresTask || page !== inspectionFailuresPage) return;
+    if (version !== inspectionFailuresVersion || taskId !== inspectionFailuresTask || page !== inspectionFailuresPage || category !== inspectionFailuresCategory) return;
     document.getElementById('inspectionFailuresContent').innerHTML = '<div class="inspection-empty"><strong>暂时无法读取失败详情</strong><p>请点击刷新重试。</p></div>';
     document.getElementById('inspectionFailuresPageLabel').textContent = '读取失败';
     if (document.getElementById('inspectionFailuresDialog').open) showToast('读取失败详情失败：' + error.message);

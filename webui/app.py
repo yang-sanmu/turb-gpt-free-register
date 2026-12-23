@@ -1043,7 +1043,13 @@ def create_app(auth_code: str | None = None) -> Flask:
                 raise ValueError("page 超出范围")
         except (ValueError, TypeError):
             return jsonify({"ok": False, "error": "page 必须为正整数且不能超出范围"}), 400
-        result = db.list_account_inspection_failures(inspection_id, limit=20, offset=(page - 1) * 20)
+        raw_category = request.args.get("category")
+        try:
+            result = db.list_account_inspection_failures(
+                inspection_id, limit=20, offset=(page - 1) * 20, category=raw_category,
+            )
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
         if result is None:
             return jsonify({"ok": False, "error": "巡检任务不存在"}), 404
         return jsonify({"ok": True, **result})
@@ -1056,7 +1062,7 @@ def create_app(auth_code: str | None = None) -> Flask:
     def inspection_request_options(data):
         allowed = {"workers", "archived", "mode", "scope", "account_ids", "filters", "source_inspection_id",
                    "email_source", "skip_same_domain", "email_domains", "reset_if_exists",
-                   "auto_live_on_invalid", "date_from", "date_to"}
+                   "auto_live_on_invalid", "failure_category", "date_from", "date_to"}
         if set(data) - allowed:
             raise ValueError("请求含未知任务参数")
         return data

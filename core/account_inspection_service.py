@@ -19,7 +19,7 @@ from core.chatgpt_plan import decode_jwt_payload_unverified, normalize_token
 
 logger = logging.getLogger(__name__)
 DEFAULT_WORKERS = 3
-MAX_WORKERS = 32
+MAX_WORKERS = 100
 _EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="account-inspection")
 _CLAIM_LOCK = threading.Lock()
 
@@ -613,7 +613,7 @@ def _validate_selection(*, workers=DEFAULT_WORKERS, archived="0", mode="inspecti
                         account_ids=None, filters=None, source_inspection_id=None,
                         email_source=None, skip_same_domain=False, email_domains=None,
                         reset_if_exists=False, auto_live_on_invalid=False,
-                        date_from=None, date_to=None):
+                        failure_category=None, date_from=None, date_to=None):
     workers = validate_workers(workers)
     if not isinstance(mode, str) or mode not in ("inspection", "plan", "plan_check", "quota", "live", "email_change", "registration_resume", "password_setup", "totp_setup"):
         raise ValueError("任务类型必须为 inspection（巡检）、plan（查套餐）、plan_check（兼容查套餐）、quota（查限额）、live（查活刷新 AT）、email_change（换绑邮箱）、registration_resume（继续注册）、password_setup（设置密码）或 totp_setup（开启 2FA）")
@@ -677,6 +677,12 @@ def _validate_selection(*, workers=DEFAULT_WORKERS, archived="0", mode="inspecti
         selection["source_inspection_id"] = source_inspection_id
     elif source_inspection_id is not None:
         raise ValueError("只有历史失败重试可以指定来源任务")
+    from core import account_inspection_ext
+    clean_failure_category = account_inspection_ext.validate_failure_category(
+        mode=mode, scope=scope, failure_category=failure_category,
+    )
+    if clean_failure_category is not None:
+        selection["failure_category"] = clean_failure_category
     return workers, archived, mode, selection
 
 
@@ -688,14 +694,14 @@ def preview_inspection(**options):
 def start_inspection(workers: int = DEFAULT_WORKERS, archived: str | bool = "0", mode: str = "inspection", *,
                      scope="all", account_ids=None, filters=None, source_inspection_id=None,
                      email_source=None, skip_same_domain=False, email_domains=None,
-                     reset_if_exists=False, auto_live_on_invalid=False,
+                     reset_if_exists=False, auto_live_on_invalid=False, failure_category=None,
                      date_from: str | None = None, date_to: str | None = None) -> tuple[dict, bool]:
     workers, archived, mode, selection = _validate_selection(
         workers=workers, archived=archived, mode=mode, scope=scope, account_ids=account_ids,
         filters=filters, source_inspection_id=source_inspection_id,
         email_source=email_source, skip_same_domain=skip_same_domain, email_domains=email_domains,
         reset_if_exists=reset_if_exists, auto_live_on_invalid=auto_live_on_invalid,
-        date_from=date_from, date_to=date_to)
+        failure_category=failure_category, date_from=date_from, date_to=date_to)
     if mode == "totp_setup":
         from config import email as _email_cfg
         if not bool(getattr(_email_cfg, "USE_EMAIL_SERVICE", False)):

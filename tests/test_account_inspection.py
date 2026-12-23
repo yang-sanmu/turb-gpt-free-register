@@ -1135,7 +1135,7 @@ class AccountInspectionTests(unittest.TestCase):
         client = app.test_client()
         headers = {'X-Auth-Code': 'inspection-test'}
         with patch.object(service._EXECUTOR, 'submit') as submit:
-            for workers in (0, -1, 33, True, 2.5, '4', None):
+            for workers in (0, -1, 101, True, 2.5, '4', None):
                 with self.subTest(workers=workers):
                     self.assertEqual(client.post('/api/accounts/inspections', json={'workers': workers}, headers=headers).status_code, 400)
             self.assertEqual(client.post('/api/accounts/inspections', json=[4], headers=headers).status_code, 400)

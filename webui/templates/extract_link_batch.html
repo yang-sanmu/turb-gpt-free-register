@@ -370,9 +370,9 @@
         <button type="button" class="eb-tab" data-eb-tab="history" onclick="switchBatchExtractTab('history')">历史任务</button>
       </div>
       <div class="eb-subbar-actions" id="ebInspectBar" hidden>
-        <button class="eb-btn eb-btn--sm eb-btn--good" type="button" id="ebBtnInspectLive" onclick="startBatchExtractInspection('live')" disabled title="对当前页签范围一键查活刷新 AT + 查套餐（已开通套餐顺便刷新限额，支持 1–32 并发）">一键刷新AT</button>
-        <button class="eb-btn eb-btn--sm eb-btn--primary" type="button" id="ebBtnInspectPlan" onclick="startBatchExtractInspection('plan')" disabled title="对当前页签范围一键查套餐（使用现有 AT，支持 1–32 并发）">一键查套餐</button>
-        <button class="eb-btn eb-btn--sm eb-btn--primary" type="button" id="ebBtnCheckAllQuota" onclick="startBatchExtractInspection('quota')" disabled title="对当前页签范围一键查限额（使用现有 AT，不自动查活，支持 1–32 并发）">一键查限额</button>
+        <button class="eb-btn eb-btn--sm eb-btn--good" type="button" id="ebBtnInspectLive" onclick="startBatchExtractInspection('live')" disabled title="对当前页签范围一键查活刷新 AT + 查套餐（已开通套餐顺便刷新限额，支持 1–100 并发）">一键刷新AT</button>
+        <button class="eb-btn eb-btn--sm eb-btn--primary" type="button" id="ebBtnInspectPlan" onclick="startBatchExtractInspection('plan')" disabled title="对当前页签范围一键查套餐（使用现有 AT，支持 1–100 并发）">一键查套餐</button>
+        <button class="eb-btn eb-btn--sm eb-btn--primary" type="button" id="ebBtnCheckAllQuota" onclick="startBatchExtractInspection('quota')" disabled title="对当前页签范围一键查限额（使用现有 AT，不自动查活，支持 1–100 并发）">一键查限额</button>
       </div>
     </div>
 
@@ -457,7 +457,7 @@
     <div class="eb-body">
       <div id="ebRefreshAtTargetBox" class="eb-notice"></div>
       <label class="eb-field" for="ebRefreshAtWorkers">查活并发线程数</label>
-      <input id="ebRefreshAtWorkers" class="eb-input" type="number" min="1" max="32" step="1" value="3" required>
+      <input id="ebRefreshAtWorkers" class="eb-input" type="number" min="1" max="100" step="1" value="3" required>
       <label style="display:flex;align-items:center;gap:8px;margin-top:12px;font-size:13px;cursor:pointer">
         <input id="ebRefreshAtSkipSucceeded" type="checkbox" checked style="width:auto" onchange="previewBatchExtractRefreshAt()">
         <span>跳过后来已提链成功的账号</span>
@@ -2256,7 +2256,7 @@
     ebRefreshAtEligibleCount = 0;
 
     const existingWorkers = Number(document.getElementById('inspectionWorkers')?.value || 3);
-    const defaultWorkers = Number.isInteger(existingWorkers) && existingWorkers >= 1 && existingWorkers <= 32 ? existingWorkers : 3;
+    const defaultWorkers = Number.isInteger(existingWorkers) && existingWorkers >= 1 && existingWorkers <= 100 ? existingWorkers : 3;
     const workersEl = document.getElementById('ebRefreshAtWorkers');
     if (workersEl) workersEl.value = String(defaultWorkers);
     const skipEl = document.getElementById('ebRefreshAtSkipSucceeded');
@@ -2312,8 +2312,8 @@
     event.preventDefault();
     if (ebRefreshAtSubmitting || !ebRefreshAtRunId || ebRefreshAtEligibleCount < 1) return;
     const workers = Number(document.getElementById('ebRefreshAtWorkers')?.value || 3);
-    if (!Number.isInteger(workers) || workers < 1 || workers > 32) {
-      ebFlashNotice('查活并发线程数必须为 1–32 的整数');
+    if (!Number.isInteger(workers) || workers < 1 || workers > 100) {
+      ebFlashNotice('查活并发线程数必须为 1–100 的整数');
       return;
     }
     const skipSucceeded = !!document.getElementById('ebRefreshAtSkipSucceeded')?.checked;

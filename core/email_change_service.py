@@ -23,7 +23,7 @@ from core.session import BrowserSession, close_browser_session
 
 logger = logging.getLogger(__name__)
 _EXECUTOR = ThreadPoolExecutor(max_workers=3, thread_name_prefix="email-change")
-_SLOTS = threading.BoundedSemaphore(100)
+_SLOTS = threading.BoundedSemaphore(500)
 _RUNNING: set[int] = set()
 _LOCK = threading.Lock()
 _LOG_DIR = Path(__file__).resolve().parent.parent / "注册日志"

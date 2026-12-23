@@ -1175,7 +1175,7 @@ class BatchExtractLinkTests(unittest.TestCase):
             self.assertFalse(conflict.get_json()["ok"])
 
         # 非法参数与不存在任务
-        bad_workers = client.post("/api/accounts/extract-link-batch/101/refresh-failed-at", json={"workers": 99})
+        bad_workers = client.post("/api/accounts/extract-link-batch/101/refresh-failed-at", json={"workers": 101})
         self.assertEqual(bad_workers.status_code, 400)
         not_found = client.post("/api/accounts/extract-link-batch/99999/refresh-failed-at", json={})
         self.assertEqual(not_found.status_code, 404)
