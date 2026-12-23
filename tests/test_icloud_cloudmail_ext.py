@@ -214,6 +214,137 @@ class ICloudCloudMailExtTests(unittest.TestCase):
         self.assertEqual(writer.call_args.args[0]["ICLOUD_INBOX_BACKEND"], "cloudmail")
         self.assertEqual(writer.call_args.args[0]["ICLOUD_CLOUDMAIL_TO_PATTERN"], "icloud-%@zhiaojiyun.com")
 
+    def test_incremental_after_email_id_polling_and_gap_fill_never_misses_otp(self):
+        # First poll returns emailId=10 (bare), second poll after TTL expires sends afterEmailId=10
+        # and returns a burst (size=2) with IDs [14, 13] leaving a gap (11, 12); gap-fill fetches asc [11, 12]
+        # where 12 is the target +suffix OTP!
+        m10 = _sample_mail(email_id=10, code="111111", create_time="2026-12-11 06:30:05", headers=REAL_BARE_HEADERS)
+        m11 = _sample_mail(email_id=11, code="222222", create_time="2026-12-11 06:30:06", headers=REAL_BARE_HEADERS)
+        m12 = _sample_mail(email_id=12, code="778899", create_time="2026-12-11 06:30:07", headers=REAL_PLUS_HEADERS)
+        m13 = _sample_mail(email_id=13, code="333333", create_time="2026-12-11 06:30:08", headers=REAL_BARE_HEADERS)
+        m14 = _sample_mail(email_id=14, code="444444", create_time="2026-12-11 06:30:09", headers=REAL_BARE_HEADERS)
+
+        calls = []
+
+        def fake_request(path, body):
+            calls.append(dict(body))
+            if len(calls) == 1:
+                return [m10]
+            if len(calls) == 2:
+                # desc burst truncated at size=2 -> missing 11, 12
+                return [m14, m13]
+            if len(calls) == 3:
+                # asc gap fill from afterEmailId=10
+                return [m11, m12]
+            return []
+
+        fake_now = [100.0]
+
+        with patch.multiple(
+            email_cfg,
+            CLOUDMAIL_API_BASE="https://mail.zhiaojiyun.com",
+            CLOUDMAIL_AUTH_TOKEN="tok-test",
+        ), patch.object(cloudmail_client, "_request", side_effect=fake_request), patch.object(
+            ext.time, "monotonic", side_effect=lambda: fake_now[0]
+        ):
+            r1 = ext._fetch_mails_for_pattern(
+                "icloud-%@zhiaojiyun.com",
+                start_time="2026-12-11 06:29:00",
+                size=2,
+                cache_ttl=2.0,
+            )
+            self.assertEqual([m["emailId"] for m in r1], [10])
+            self.assertNotIn("afterEmailId", calls[0])
+
+            fake_now[0] = 103.0
+            r2 = ext._fetch_mails_for_pattern(
+                "icloud-%@zhiaojiyun.com",
+                start_time="2026-12-11 06:29:00",
+                size=2,
+                cache_ttl=2.0,
+            )
+            self.assertEqual(calls[1]["afterEmailId"], 10)
+            self.assertEqual(calls[1]["timeSort"], "desc")
+            self.assertEqual(calls[2]["afterEmailId"], 10)
+            self.assertEqual(calls[2]["timeSort"], "asc")
+            self.assertEqual(sorted(m["emailId"] for m in r2), [10, 11, 12, 13, 14])
+
+    def test_incremental_fallback_safe_when_legacy_worker_ignores_after_email_id(self):
+        # Legacy worker ignores afterEmailId and returns all recent rows including <= last_id
+        m10 = _sample_mail(email_id=10, code="111111", create_time="2026-12-11 06:30:05", headers=REAL_BARE_HEADERS)
+        m11 = _sample_mail(email_id=11, code="654321", create_time="2026-12-11 06:30:10", headers=REAL_PLUS_HEADERS)
+        calls = []
+
+        def legacy_request(path, body):
+            calls.append(dict(body))
+            if len(calls) == 1:
+                return [m10]
+            # Legacy ignores afterEmailId and returns both m11 and m10 (size=2)
+            return [m11, m10]
+
+        fake_now = [100.0]
+        with patch.multiple(
+            email_cfg,
+            CLOUDMAIL_API_BASE="https://mail.zhiaojiyun.com",
+            CLOUDMAIL_AUTH_TOKEN="tok-test",
+        ), patch.object(cloudmail_client, "_request", side_effect=legacy_request), patch.object(
+            ext.time, "monotonic", side_effect=lambda: fake_now[0]
+        ):
+            ext._fetch_mails_for_pattern(
+                "icloud-%@zhiaojiyun.com",
+                start_time="2026-12-11 06:29:00",
+                size=2,
+                cache_ttl=2.0,
+            )
+            fake_now[0] = 103.0
+            r2 = ext._fetch_mails_for_pattern(
+                "icloud-%@zhiaojiyun.com",
+                start_time="2026-12-11 06:29:00",
+                size=2,
+                cache_ttl=2.0,
+            )
+        # Should NOT loop gap-fill when legacy worker returns ID <= prev_last_id
+        self.assertEqual(len(calls), 2)
+        self.assertIn("startTime", calls[1])
+        self.assertEqual(sorted(m["emailId"] for m in r2), [10, 11])
+
+    def test_buffer_eviction_advances_covered_start_so_older_queries_refetch(self):
+        m1 = _sample_mail(email_id=1, code="111111", create_time="2026-12-11 06:30:01", headers=REAL_BARE_HEADERS)
+        m2 = _sample_mail(email_id=2, code="222222", create_time="2026-12-11 06:30:05", headers=REAL_BARE_HEADERS)
+        m3 = _sample_mail(email_id=3, code="333333", create_time="2026-12-11 06:30:10", headers=REAL_PLUS_HEADERS)
+        calls = []
+
+        def fake_request(path, body):
+            calls.append(dict(body))
+            if len(calls) == 1:
+                return [m2, m1]
+            if len(calls) == 2:
+                return [m3]
+            return [m3, m2, m1]
+
+        fake_now = [100.0]
+        with patch.multiple(
+            email_cfg,
+            CLOUDMAIL_API_BASE="https://mail.zhiaojiyun.com",
+            CLOUDMAIL_AUTH_TOKEN="tok-test",
+        ), patch.object(ext, "_MAX_BUFFER_MAILS", 2), patch.object(
+            cloudmail_client, "_request", side_effect=fake_request
+        ), patch.object(ext.time, "monotonic", side_effect=lambda: fake_now[0]):
+            ext._fetch_mails_for_pattern(
+                "icloud-%@zhiaojiyun.com", start_time="2026-12-11 06:29:00", size=50, cache_ttl=2.0
+            )
+            fake_now[0] = 103.0
+            # Adding m3 evicts m1 (06:30:01) -> covered_start advances to 06:30:05
+            ext._fetch_mails_for_pattern(
+                "icloud-%@zhiaojiyun.com", start_time="2026-12-11 06:29:00", size=50, cache_ttl=2.0
+            )
+            # Immediate query asking for 06:30:00 (< 06:30:05) must NOT blindly trust evicted buffer
+            ext._fetch_mails_for_pattern(
+                "icloud-%@zhiaojiyun.com", start_time="2026-12-11 06:30:00", size=50, cache_ttl=2.0
+            )
+        self.assertEqual(len(calls), 3)
+        self.assertNotIn("afterEmailId", calls[2])
+
 
 if __name__ == "__main__":
     unittest.main()

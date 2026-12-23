@@ -30,10 +30,20 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_PAGE_SIZE = 50
 _MAX_CACHE_TTL = 2.0
+_MAX_BUFFER_MAILS = 300
+_MAX_INCREMENTAL_AGE_SEC = 600.0
+_MAX_GAP_FILL_PAGES = 4
 
 _CACHE_LOCK = threading.Lock()
 _INFLIGHT_LOCKS: dict[tuple[str, str, str, int], threading.Lock] = {}
-_CACHE: dict[tuple[str, str, str, int], tuple[float, str, list[dict[str, Any]]]] = {}
+# cache_key -> {
+#   "fetched_mono": float,
+#   "covered_start": str,   # 覆盖到的最早 startTime（"" 表示无下界）
+#   "last_id": int,         # 缓冲区内最大数值 emailId
+#   "last_utc": str,        # 最大 emailId 对应的 UTC createTime（供旧版 Worker 回退边界）
+#   "mails": list[dict],    # 按最新优先去重合并后的窗口邮件缓存
+# }
+_CACHE: dict[tuple[str, str, str, int], dict[str, Any]] = {}
 
 
 def clear_cache() -> None:
@@ -127,6 +137,78 @@ def _get_key_lock(cache_key: tuple[str, str, str, int]) -> threading.Lock:
         return lock
 
 
+def _safe_int_id(mail: dict[str, Any]) -> int:
+    raw_id = mail.get("emailId") or mail.get("id")
+    if raw_id is None or raw_id == "":
+        return 0
+    try:
+        val = int(raw_id)
+    except (TypeError, ValueError):
+        return 0
+    return val if val > 0 else 0
+
+
+def _shift_utc_seconds(utc_str: str, delta_seconds: int) -> str:
+    if not utc_str:
+        return ""
+    ts = cloudmail_client._parse_time(utc_str)
+    if ts is None:
+        return ""
+    shifted = max(0.0, ts + float(delta_seconds))
+    return datetime.fromtimestamp(shifted, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _merge_buffer_mails(
+    existing: list[dict[str, Any]],
+    incoming: list[dict[str, Any]],
+    *,
+    limit: int | None = None,
+) -> tuple[list[dict[str, Any]], int, str, bool, str]:
+    """合并去重邮件并保留最新 limit 封，返回 `(merged, highest_id, highest_utc, evicted, oldest_utc)`。"""
+    eff_limit = _MAX_BUFFER_MAILS if limit is None else int(limit)
+    by_id: dict[Any, dict[str, Any]] = {}
+    anonymous: list[dict[str, Any]] = []
+    for mail in (*existing, *incoming):
+        if not isinstance(mail, dict):
+            continue
+        raw_id = mail.get("emailId") or mail.get("id")
+        if raw_id is not None and raw_id != "":
+            by_id[str(raw_id)] = mail
+        else:
+            anonymous.append(mail)
+    merged = list(by_id.values()) + anonymous
+    merged.sort(key=_mail_sort_key, reverse=True)
+    evicted = False
+    if eff_limit > 0 and len(merged) > eff_limit:
+        merged = merged[:eff_limit]
+        evicted = True
+
+    highest_id = 0
+    highest_utc = ""
+    oldest_utc = ""
+    for mail in merged:
+        mid = _safe_int_id(mail)
+        ts = cloudmail_client._parse_time(mail.get("createTime"))
+        utc_str = (
+            datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            if ts is not None
+            else ""
+        )
+        if mid > highest_id:
+            highest_id = mid
+            highest_utc = utc_str
+        if utc_str and (not oldest_utc or utc_str < oldest_utc):
+            oldest_utc = utc_str
+    return merged, highest_id, highest_utc, evicted, oldest_utc
+
+
+def _request_email_list(body: dict[str, Any]) -> list[dict[str, Any]]:
+    mails = cloudmail_client._request("/api/public/emailList", body)
+    if not isinstance(mails, list):
+        raise cloudmail_client.CloudMailError("CloudMail 邮件查询响应 data 不是数组")
+    return [m for m in mails if isinstance(m, dict)]
+
+
 def _fetch_mails_for_pattern(
     to_pattern: str | None,
     *,
@@ -136,48 +218,141 @@ def _fetch_mails_for_pattern(
 ) -> list[dict[str, Any]]:
     api_base = cloudmail_client._base_url()
     token = cloudmail_client._token()
-    cache_key = (api_base, token, to_pattern or "", int(size))
+    size_int = int(size)
+    cache_key = (api_base, token, to_pattern or "", size_int)
 
-    def read_cache() -> list[dict[str, Any]] | None:
+    def read_fresh_cache() -> list[dict[str, Any]] | None:
         if cache_ttl <= 0:
             return None
         with _CACHE_LOCK:
-            cached = _CACHE.get(cache_key)
+            entry = _CACHE.get(cache_key)
         # 只复用覆盖当前起点的窗口。时间不放入锁键，避免每次轮询新增一把锁。
-        if cached is None or time.monotonic() - cached[0] >= cache_ttl or cached[1] > start_time:
+        if (
+            entry is None
+            or time.monotonic() - entry["fetched_mono"] >= cache_ttl
+            or entry["covered_start"] > start_time
+        ):
             return None
-        return list(cached[2])
+        return list(entry["mails"])
 
-    rows = read_cache()
+    rows = read_fresh_cache()
     if rows is not None:
         return rows
 
     key_lock = _get_key_lock(cache_key)
     with key_lock:
-        rows = read_cache()
+        rows = read_fresh_cache()
         if rows is not None:
             return rows
 
-        body: dict[str, Any] = {
+        with _CACHE_LOCK:
+            prev_entry = _CACHE.get(cache_key)
+
+        now_mono = time.monotonic()
+        can_incremental = (
+            cache_ttl > 0
+            and prev_entry is not None
+            and bool(start_time)
+            and prev_entry["last_id"] > 0
+            and prev_entry["covered_start"] <= start_time
+            and (now_mono - prev_entry["fetched_mono"]) < _MAX_INCREMENTAL_AGE_SEC
+        )
+
+        if can_incremental:
+            prev_last_id = int(prev_entry["last_id"])
+            inc_start = _shift_utc_seconds(prev_entry["last_utc"], -60) or start_time
+            body: dict[str, Any] = {
+                "timeSort": "desc",
+                "type": 0,
+                "isDel": 0,
+                "num": 1,
+                "size": size_int,
+                "afterEmailId": prev_last_id,
+            }
+            if to_pattern:
+                body["toEmail"] = to_pattern
+            if inc_start:
+                body["startTime"] = inc_start
+
+            fetched = _request_email_list(body)
+            # 极端突发防漏码：若 3 秒内新增 >= size 封且服务端确实支持 afterEmailId，
+            # 说明 desc 页与 prev_last_id 之间可能存在缺口，顺着 asc 补齐缺口，确保 0 漏码。
+            returned_ids = [_safe_int_id(m) for m in fetched if _safe_int_id(m) > 0]
+            if (
+                len(fetched) >= size_int
+                and returned_ids
+                and min(returned_ids) > prev_last_id + 1
+            ):
+                gap_ceiling = min(returned_ids)
+                cursor_id = prev_last_id
+                for _ in range(_MAX_GAP_FILL_PAGES):
+                    gap_body: dict[str, Any] = {
+                        "timeSort": "asc",
+                        "type": 0,
+                        "isDel": 0,
+                        "num": 1,
+                        "size": size_int,
+                        "afterEmailId": cursor_id,
+                    }
+                    if to_pattern:
+                        gap_body["toEmail"] = to_pattern
+                    if inc_start:
+                        gap_body["startTime"] = inc_start
+                    gap_rows = _request_email_list(gap_body)
+                    if not gap_rows:
+                        break
+                    gap_ids = [_safe_int_id(m) for m in gap_rows if _safe_int_id(m) > 0]
+                    # 若旧版 Worker 忽略 afterEmailId 返回了 <= cursor_id 的行，立即停止补洞避免死循环
+                    if not gap_ids or min(gap_ids) <= cursor_id:
+                        break
+                    fetched.extend(gap_rows)
+                    cursor_id = max(gap_ids)
+                    if cursor_id >= gap_ceiling or len(gap_rows) < size_int:
+                        break
+
+            merged, highest_id, highest_utc, evicted, oldest_utc = _merge_buffer_mails(
+                prev_entry["mails"], fetched
+            )
+            next_covered = prev_entry["covered_start"]
+            if evicted and oldest_utc and oldest_utc > next_covered:
+                next_covered = oldest_utc
+            with _CACHE_LOCK:
+                _CACHE[cache_key] = {
+                    "fetched_mono": time.monotonic(),
+                    "covered_start": next_covered,
+                    "last_id": max(prev_last_id, highest_id),
+                    "last_utc": highest_utc or prev_entry["last_utc"],
+                    "mails": merged,
+                }
+            return list(merged)
+
+        body = {
             "timeSort": "desc",
             "type": 0,
             "isDel": 0,
             "num": 1,
-            "size": int(size),
+            "size": size_int,
         }
         if to_pattern:
             body["toEmail"] = to_pattern
         if start_time:
             body["startTime"] = start_time
 
-        mails = cloudmail_client._request("/api/public/emailList", body)
-        if not isinstance(mails, list):
-            raise cloudmail_client.CloudMailError("CloudMail 邮件查询响应 data 不是数组")
-        clean_mails = [m for m in mails if isinstance(m, dict)]
-
+        clean_mails = _request_email_list(body)
         if cache_ttl > 0:
+            merged, highest_id, highest_utc, evicted, oldest_utc = _merge_buffer_mails([], clean_mails)
+            covered_start = start_time
+            if evicted and oldest_utc and oldest_utc > covered_start:
+                covered_start = oldest_utc
             with _CACHE_LOCK:
-                _CACHE[cache_key] = (time.monotonic(), start_time, clean_mails)
+                _CACHE[cache_key] = {
+                    "fetched_mono": time.monotonic(),
+                    "covered_start": covered_start,
+                    "last_id": highest_id,
+                    "last_utc": highest_utc,
+                    "mails": merged,
+                }
+            return list(merged)
         return list(clean_mails)
 
 
