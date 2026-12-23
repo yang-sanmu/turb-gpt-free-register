@@ -1093,6 +1093,7 @@
         document.getElementById('ebLumenPromoCode').value = o.promo_code || '';
         document.getElementById('ebLumenMaxAmountCents').value = o.max_amount_cents ?? 0;
         ebRenderServiceStatusBox();
+        ebSyncAutoListBoxVisibility();
       } else if (!document.getElementById('ebGenericWorkersBox').hidden && retry.workers) {
         document.getElementById('ebGenericWorkers').value = retry.workers;
       }
@@ -1735,10 +1736,12 @@
         : '';
       const copyExtra = copyPasteExtra ? ebCopyBtn('复制码', copyPasteExtra) : '';
       const qrBtn = qr ? `<button type="button" class="eb-btn eb-btn--sm" data-eb-qr="${ebEsc(qr)}" data-eb-qr-email="${ebEsc(it.email || '')}">二维码</button>` : '';
+      const isPixRun = String(ebCurrentDetail?.run?.link_type || '').trim().toLowerCase() === 'pix';
       const wzypCell = typeof window.renderBatchAutoListCellHtml === 'function'
         ? window.renderBatchAutoListCellHtml(it, wzypJob, {
             sourceType: 'extract_link',
             sourceRunId: Number(ebCurrentRunId || 0),
+            sourceIsPix: isPixRun,
             refreshFnName: 'refreshBatchExtractView',
           })
         : '—';
@@ -2106,7 +2109,9 @@
       // 快速切换任务或切换失败分类时丢弃旧 runId、过期版本或旧分类筛选的迟到响应
       const curCatKey = Array.from(ebSelectedFailureCategories).sort().join(',');
       if (reqVersion !== ebDetailVersion || targetRunId !== Number(ebCurrentRunId) || curCatKey !== reqCatKey) return;
+      const prevWzypListed = Number(ebCurrentDetail?.wzyp_list_job?.listed_count || 0);
       ebCurrentDetail = detail;
+      const curWzypListed = Number(detail?.wzyp_list_job?.listed_count || 0);
       ebQuotaHadActive = ebHasActiveQuotaChecks();
       if (detail.run) ebRunsById.set(Number(detail.run.id), detail.run);
       ebRenderRunHeader(detail);
@@ -2118,7 +2123,7 @@
       const succNow = Number(detail.succeeded_total || 0);
       const nowMs = Date.now();
       const finishedNow = wasActive && !ebActiveRun;
-      if ((succNow > ebLastSucceededTotalForAccountsRefresh && nowMs - ebLastAccountsRefreshAt > 4000) || finishedNow) {
+      if ((succNow > ebLastSucceededTotalForAccountsRefresh && nowMs - ebLastAccountsRefreshAt > 4000) || finishedNow || curWzypListed > prevWzypListed) {
         ebLastSucceededTotalForAccountsRefresh = succNow;
         ebLastAccountsRefreshAt = nowMs;
         if (typeof loadAccounts === 'function') loadAccounts();

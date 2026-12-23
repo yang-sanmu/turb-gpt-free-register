@@ -53,6 +53,11 @@ _OPENAI_NOREPLY_HDR_RE = re.compile(
     re.IGNORECASE,
 )
 _PLAN_SUBJECT_RE = re.compile(r"^chatgpt\s*[-–—:：]\s*\S", re.IGNORECASE)
+_NEGATIVE_PLAN_SUBJECT_RE = re.compile(
+    r"(?:\b(?:cancel[a-z\u00c0-\u024f]*|refund[a-z]*|declined?|failed|payment\s+issue|past\s+due|expired?|suspend[a-z\u00c0-\u024f]*|deactivat[a-z]*|terminat[a-z]*|ended|reembols[a-z\u00c0-\u024f]*|annul[a-z\u00c0-\u024f]*|rembours[a-z\u00c0-\u024f]*|stornier[a-z\u00c0-\u024f]*|r[uü]ckerstatt[a-z\u00c0-\u024f]*)\b"
+    r"|取消|退款|失败|过期|停用|封禁|キャンセル|返金|취소|환불|إلغاء|استرداد)",
+    re.IGNORECASE,
+)
 _OTP_SIX_DIGIT_RE = re.compile(r"(?<!\d)\d{6}(?!\d)")
 _CASE_ID_RE = re.compile(r"\[C-[A-Za-z0-9_-]{4,}\]", re.IGNORECASE)
 _PLUS_SUB_TEXT_RE = re.compile(r"chatgpt\s+plus\s+subscription", re.IGNORECASE)
@@ -203,6 +208,15 @@ def extract_account_uuid(acc: dict[str, Any] | None) -> str:
     return ""
 
 
+def _safe_email_id(mail: dict[str, Any] | None) -> int:
+    if not isinstance(mail, dict):
+        return 0
+    try:
+        return max(0, int(mail.get("emailId") or mail.get("id") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _is_openai_noreply_sender(mail: dict[str, Any]) -> bool:
     send_email = str(mail.get("sendEmail") or mail.get("send_email") or "").strip().lower()
     headers = str(mail.get("recipientHeaders") or mail.get("recipient_headers") or "")
@@ -223,6 +237,8 @@ def is_plan_confirm_email_candidate(mail: dict[str, Any] | None) -> bool:
         return False
     if "[task update]" in subj_lower or _CASE_ID_RE.search(subject) or _OTP_SIX_DIGIT_RE.search(subject):
         return False
+    if _NEGATIVE_PLAN_SUBJECT_RE.search(subject):
+        return False
     if not _is_openai_noreply_sender(mail):
         return False
 
@@ -242,6 +258,9 @@ def is_plan_confirm_email_candidate(mail: dict[str, Any] | None) -> bool:
 def parse_plan_confirm_email_body(mail: dict[str, Any] | None) -> dict[str, Any] | None:
     """基于正文语言无关硬特征核验是否为 ChatGPT Plus 新开通确认邮件，并提取 UUID/订阅号。"""
     if not isinstance(mail, dict):
+        return None
+    subject = str(mail.get("subject") or "").strip()
+    if subject and _NEGATIVE_PLAN_SUBJECT_RE.search(subject):
         return None
     text = str(mail.get("text") or "")
     html = str(mail.get("content") or mail.get("html") or "")
@@ -335,9 +354,10 @@ def _fetch_bodies_for_metadata_candidates(
                 "timeSort": "asc",
                 "num": 1,
                 "size": max(5, len(chunk) + 5),
-                "afterEmailId": max(0, first_id - 1),
                 "includeBody": True,
             }
+            if first_id > 1:
+                body["afterEmailId"] = first_id - 1
             if to_em:
                 body["toEmail"] = to_em
             try:
@@ -364,9 +384,10 @@ def _fetch_bodies_for_metadata_candidates(
                     "timeSort": "asc",
                     "num": 1,
                     "size": 3,
-                    "afterEmailId": max(0, cid - 1),
                     "includeBody": True,
                 }
+                if cid > 1:
+                    single_body["afterEmailId"] = cid - 1
                 if to_em:
                     single_body["toEmail"] = to_em
                 try:
@@ -526,7 +547,7 @@ def sync_plan_confirm_emails(
                     return rows
                 return [
                     m for m in rows
-                    if int(m.get("emailId") or m.get("id") or 0) < first_seen_email_id
+                    if 0 < _safe_email_id(m) < first_seen_email_id
                 ]
 
             bf_res = ban_monitor_ext._fetch_incremental_cloudmail_emails(
@@ -542,13 +563,14 @@ def sync_plan_confirm_emails(
                 new_meta_mode = str(bf_res["meta_mode"])
             bf_verified, bf_min_fail = _ingest_emails_batch(bf_mails, meta_mode=new_meta_mode, fetcher=fetcher)
             all_verified.extend(bf_verified)
-            if bf_min_fail is not None:
+            if bf_min_fail is not None or bf_res.get("truncated"):
                 backfill_failed = True
             else:
                 new_floor_ts = clamped_floor
-                if bf_mails:
-                    bf_min_id = min(int(m.get("emailId") or m.get("id") or 0) for m in bf_mails if int(m.get("emailId") or m.get("id") or 0) > 0)
-                    if bf_min_id > 0 and (new_first_id <= 0 or bf_min_id < new_first_id):
+                bf_ids = [_safe_email_id(m) for m in bf_mails if _safe_email_id(m) > 0]
+                if bf_ids:
+                    bf_min_id = min(bf_ids)
+                    if new_first_id <= 0 or bf_min_id < new_first_id:
                         new_first_id = bf_min_id
 
         # 2) 主增量推进：首次初始化按 floor_utc 起步，之后纯水位增量推进
@@ -581,9 +603,9 @@ def sync_plan_confirm_emails(
                 new_last_utc = inc_highest_utc
 
         if last_email_id == 0:
-            if not backfill_failed and inc_min_fail is None:
+            if not backfill_failed and inc_min_fail is None and not inc_res.get("truncated"):
                 new_floor_ts = clamped_floor
-            valid_ids = [int(m.get("emailId") or m.get("id") or 0) for m in inc_mails if int(m.get("emailId") or m.get("id") or 0) > 0]
+            valid_ids = [_safe_email_id(m) for m in inc_mails if _safe_email_id(m) > 0]
             if valid_ids:
                 new_first_id = min(valid_ids)
             elif new_last_id > 0:

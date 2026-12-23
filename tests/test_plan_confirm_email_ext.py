@@ -203,6 +203,19 @@ class PlanConfirmEmailExtTests(unittest.TestCase):
         no_sub["content"] = no_sub["content"].replace("sub_1TTestPlusSub123456", "inv_999")
         self.assertIsNone(pce.parse_plan_confirm_email_body(no_sub))
 
+        # 取消/退款/扣款失败/过期类邮件即使正文含 ChatGPT Plus Subscription + sub_ 也必须拒绝
+        for idx, bad_subj in enumerate([
+            "ChatGPT - Your subscription has been canceled",
+            "ChatGPT - Refund confirmation",
+            "ChatGPT - Payment failed",
+            "ChatGPT: tu suscripción ha sido cancelada",
+            "ChatGPT - 订阅已取消",
+            "ChatGPT - サブスクリプションのキャンセル",
+        ], start=10):
+            bad_mail = _make_plus_mail(idx, subject=bad_subj, include_body=True)
+            self.assertFalse(pce.is_plan_confirm_email_candidate(bad_mail), f"should reject negative subject: {bad_subj}")
+            self.assertIsNone(pce.parse_plan_confirm_email_body(bad_mail), f"body parse should reject negative subject: {bad_subj}")
+
     def test_icloud_plus_suffix_disambiguated_by_account_uuid_and_jwt_fallback(self):
         """iCloud 转发剥离 +后缀时，通过正文 account_id UUID 精准一对一匹配，绝不串号。"""
         now_ts = int(time.time())

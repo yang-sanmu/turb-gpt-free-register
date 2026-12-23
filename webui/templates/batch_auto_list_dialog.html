@@ -254,6 +254,14 @@
     'weekly': '周限',
     '5w': '5周限',
   };
+  const balBarQuotaOverrides = new Map();
+
+  window.onBatchAutoListBarQuotaChange = function onBatchAutoListBarQuotaChange(jobId, value) {
+    const jid = Number(jobId || 0);
+    const clean = BAL_VALID_QUOTAS.has(String(value || '')) ? String(value || '') : '';
+    if (jid > 0) balBarQuotaOverrides.set(jid, clean);
+    window.saveWzypAutoListPrefs({ preset_quota_type: clean });
+  };
 
   window.getWzypAutoListPrefs = function getWzypAutoListPrefs() {
     const defaults = {
@@ -590,6 +598,13 @@
           await _runPreview(false);
           return;
         }
+      } else if (applyExistingConfig && !res.existing_job && balState.sourceType === 'extract_link' && !balState.sourceIsPix && _getVerifyMode() !== 'refresh_at') {
+        // 非 PIX 提链首次打开弹窗时自动回退到刷新 AT 模式（不覆写用户 localStorage 偏好）
+        const vmEl = document.getElementById('balVerifyMode');
+        if (vmEl) vmEl.value = 'refresh_at';
+        _syncVerifyModeUi();
+        await _runPreview(false);
+        return;
       }
 
       const vmNow = _getVerifyMode();
@@ -780,7 +795,7 @@
     await window.batchAutoListAction(jid, 'confirm-plus', payload, refreshFnName);
   };
 
-  window.triggerBatchAutoListSingle = async function triggerBatchAutoListSingle(sourceType, sourceRunId, accountId, jobId, refreshFnName = '', overrideVerifyMode = '') {
+  window.triggerBatchAutoListSingle = async function triggerBatchAutoListSingle(sourceType, sourceRunId, accountId, jobId, refreshFnName = '', overrideVerifyMode = '', sourceIsPix = undefined) {
     const aid = Number(accountId || 0);
     const jid = Number(jobId || 0);
     if (!aid) return;
@@ -793,14 +808,16 @@
       await window.batchAutoListAction(jid, 'retry-failed', payload, refreshFnName);
       return;
     }
-    await window.openBatchAutoListDialog({
+    const dlgOpts = {
       sourceType,
       sourceRunId,
       accountIds: [aid],
       mode: 'manual',
       label: `单账号 #${aid}`,
       onUpdated,
-    });
+    };
+    if (sourceIsPix !== undefined) dlgOpts.sourceIsPix = Boolean(sourceIsPix);
+    await window.openBatchAutoListDialog(dlgOpts);
   };
 
   window.renderBatchAutoListBarHtml = function renderBatchAutoListBarHtml(job, opts = {}) {
@@ -830,7 +847,9 @@
     const srcType = _esc(opts.sourceType || job.source_type || '');
     const srcRunId = Number(opts.sourceRunId || job.source_run_id || 0);
     const jid = Number(job.id);
-    const defaultQuotaSel = pquota || window.getWzypAutoListPrefs().preset_quota_type || '';
+    const defaultQuotaSel = balBarQuotaOverrides.has(jid)
+      ? balBarQuotaOverrides.get(jid)
+      : (pquota || window.getWzypAutoListPrefs().preset_quota_type || '');
 
     const actions = [];
     if (confirmablePlus > 0) {
@@ -840,7 +859,7 @@
         ['weekly', '限额: 周限'],
         ['5w', '限额: 5周限'],
       ].map(([val, lbl]) => `<option value="${val}" ${val === defaultQuotaSel ? 'selected' : ''}>${lbl}</option>`).join('');
-      actions.push(`<select id="balBarQuota_${jid}" class="bal-bar-select" title="手动「确认Plus上架」时写入账号的预选限额类型" onchange="window.saveWzypAutoListPrefs({ preset_quota_type: this.value })">${qOpts}</select>`);
+      actions.push(`<select id="balBarQuota_${jid}" class="bal-bar-select" title="手动「确认Plus上架」时写入账号的预选限额类型" onchange="onBatchAutoListBarQuotaChange(${jid}, this.value)">${qOpts}</select>`);
       if (st === 'paused') {
         actions.push(`<button type="button" class="bal-btn bal-btn--sm bal-btn--primary" disabled title="当前任务已暂停，请先点击「继续上架」恢复后再操作">确认Plus上架 (${confirmablePlus})</button>`);
       } else {
@@ -855,7 +874,7 @@
       }
     }
     if (emailFailed > 0 && st !== 'paused') {
-      actions.push(`<button type="button" class="bal-btn bal-btn--sm" onclick="batchAutoListAction(${jid}, 'retry-failed', { override_verify_mode: 'refresh_at' }, '${refreshFn}')" title="对邮箱确认超时的失败项改走刷新AT验活上架">转刷AT上架 (${emailFailed})</button>`);
+      actions.push(`<button type="button" class="bal-btn bal-btn--sm" onclick="batchAutoListAction(${jid}, 'retry-failed', { override_verify_mode: 'refresh_at', only_email_failed: true }, '${refreshFn}')" title="仅对邮箱确认超时的失败项改走刷新AT验活上架">转刷AT上架 (${emailFailed})</button>`);
     }
     if (st === 'active') {
       actions.push(`<button type="button" class="bal-btn bal-btn--sm bal-btn--warn" onclick="batchAutoListAction(${jid}, 'pause', {}, '${refreshFn}')">暂停</button>`);
@@ -890,15 +909,24 @@
     const lItem = row?.wzyp_list_item || null;
     const saleSt = String(row?.sale_status || '').toLowerCase();
     const jid = Number(job?.id || 0);
+    const jobPaused = String(job?.status || '') === 'paused';
     const srcType = _esc(opts.sourceType || '');
     const srcRunId = Number(opts.sourceRunId || 0);
     const refreshFn = _esc(opts.refreshFnName || '');
+    const pixLiteral = opts.sourceIsPix === undefined ? 'undefined' : (opts.sourceIsPix ? 'true' : 'false');
 
-    const retryBtn = (label, overrideVm = '', title = '重新执行上架') =>
-      `<button type="button" class="bal-btn bal-btn--sm bal-btn--good" onclick="triggerBatchAutoListSingle('${srcType}', ${srcRunId}, ${aid}, ${jid}, '${refreshFn}', '${_esc(overrideVm)}')" title="${_esc(title)}">${label}</button>`;
-    const confirmPlusBtn = () => (jid > 0
-      ? `<button type="button" class="bal-btn bal-btn--sm bal-btn--primary" onclick="batchAutoListConfirmPlus(${jid}, [${aid}], '${refreshFn}')" title="跳过刷新AT与查邮箱，直接确认 Plus（并写入预选限额）上架链动小铺">确认Plus上架</button>`
-      : '');
+    const retryBtn = (label, overrideVm = '', title = '重新执行上架') => (
+      jobPaused && jid > 0
+        ? `<button type="button" class="bal-btn bal-btn--sm bal-btn--good" disabled title="当前任务已暂停，请先点击「继续上架」恢复后再操作">${label}</button>`
+        : `<button type="button" class="bal-btn bal-btn--sm bal-btn--good" onclick="triggerBatchAutoListSingle('${srcType}', ${srcRunId}, ${aid}, ${jid}, '${refreshFn}', '${_esc(overrideVm)}', ${pixLiteral})" title="${_esc(title)}">${label}</button>`
+    );
+    const confirmPlusBtn = () => {
+      if (jid <= 0) return '';
+      if (jobPaused) {
+        return `<button type="button" class="bal-btn bal-btn--sm bal-btn--primary" disabled title="当前任务已暂停，请先点击「继续上架」恢复后再操作">确认Plus上架</button>`;
+      }
+      return `<button type="button" class="bal-btn bal-btn--sm bal-btn--primary" onclick="batchAutoListConfirmPlus(${jid}, [${aid}], '${refreshFn}')" title="跳过刷新AT与查邮箱，直接确认 Plus（并写入预选限额）上架链动小铺">确认Plus上架</button>`;
+    };
 
     if (saleSt === 'sold') {
       return '<div class="bal-cell"><span class="bal-badge bal-badge--good">已售</span></div>';

@@ -324,5 +324,41 @@ function makeHarness() {
   await new Promise(r => setTimeout(r, 10));
   assert.equal(h.getEl('balSubmitBtn').disabled, true);
 
+  // 8) Review fixes: bar quota override survives polling, paused cell buttons disabled, only_email_failed on 转刷AT上架, non-PIX open without sourceIsPix hint auto-falls back without clobbering saved prefs
+  h.ctx.window.onBatchAutoListBarQuotaChange(9, '5h_weekly');
+  const barPolled = h.ctx.window.renderBatchAutoListBarHtml({
+    id: 9,
+    source_type: 'one_stop',
+    source_run_id: 5,
+    mode: 'auto_stream',
+    verify_mode: 'email_confirm',
+    preset_quota_type: 'weekly',
+    status: 'active',
+    goods_id: 1001,
+    goods_name: 'Plus月卡',
+    inherit_goods_cost: true,
+    listed_count: 0,
+    inflight_count: 0,
+    not_plus_count: 0,
+    failed_count: 2,
+    email_failed_count: 1,
+    confirmable_plus_count: 2,
+    skipped_count: 0,
+  }, { sourceType: 'one_stop', sourceRunId: 5, refreshFnName: 'refreshOneStopProgress' });
+  assert.match(barPolled, /value="5h_weekly" selected/);
+  assert.match(barPolled, /only_email_failed:\s*true/);
+
+  const cellPaused = h.ctx.window.renderBatchAutoListCellHtml(
+    { account_id: 49, wzyp_list_item: { status: 'failed', last_error: 'err' } },
+    { id: 9, status: 'paused' },
+    { sourceType: 'one_stop', sourceRunId: 5, refreshFnName: 'refreshOneStopProgress' },
+  );
+  assert.match(cellPaused, /disabled title="当前任务已暂停/);
+
+  h.ctx.window.saveWzypAutoListPrefs({ verify_mode: 'direct_plus' });
+  await h.ctx.window.openBatchAutoListDialog({ sourceType: 'extract_link', sourceRunId: 888, label: '未知非PIX提链 #888' });
+  assert.equal(h.getEl('balVerifyMode').value, 'refresh_at');
+  assert.equal(h.ctx.window.getWzypAutoListPrefs().verify_mode, 'direct_plus');
+
   console.log('test_batch_auto_list_ui.cjs OK');
 })();

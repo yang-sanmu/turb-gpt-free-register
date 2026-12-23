@@ -131,6 +131,7 @@ def register_routes(app) -> None:
                 job_id,
                 account_ids=body.get("account_ids"),
                 include_not_plus=_parse_bool(body.get("include_not_plus"), default=False),
+                only_email_failed=_parse_bool(body.get("only_email_failed"), default=False),
                 goods_id=gid,
                 unit_cost=unit_cost,
                 override_verify_mode=body.get("override_verify_mode"),

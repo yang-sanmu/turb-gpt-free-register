@@ -1514,12 +1514,16 @@ def _enqueue_items_in_conn(
                 ),
             )
         else:
+            clear_confirm_meta = next_action != ACTION_LIST_SHOP
             conn.execute(
                 """
                 UPDATE wzyp_batch_list_items
                 SET email = ?, status = ?, next_action = ?, verify_mode = ?, preset_quota_type = ?,
                     at_refreshed = ?, free_rechecked = ?, attempt_count = 0, next_attempt_at = ?,
-                    confirm_since_ts = ?, plan_detected = ?, last_error = '',
+                    confirm_since_ts = ?,
+                    confirm_email_id = CASE WHEN ? THEN NULL ELSE confirm_email_id END,
+                    confirm_sub_id = CASE WHEN ? THEN '' ELSE confirm_sub_id END,
+                    plan_detected = ?, last_error = '',
                     skip_code = '', goods_id = ?, goods_name = ?, unit_cost = ?,
                     updated_at = ?, completed_at = ''
                 WHERE id = ?
@@ -1527,7 +1531,7 @@ def _enqueue_items_in_conn(
                 (
                     email, next_status, next_action, item_vmode, item_quota,
                     at_refreshed, free_rechecked, next_at,
-                    confirm_since_ts, plan_detected,
+                    confirm_since_ts, int(clear_confirm_meta), int(clear_confirm_meta), plan_detected,
                     item_gid, item_gname, item_cost, now,
                     int(prev["id"]),
                 ),
@@ -1941,12 +1945,11 @@ def start_batch_auto_list(
     if not target_ids and eff_mode != JOB_MODE_AUTO_STREAM:
         raise ValueError("当前范围内暂无可上架的成功账号")
 
-    # PIX 提链在 auto_stream + 模式 1/2 下不把尚未查支付成功的链接提前刷成大量 skipped，而是仅补齐已查支付成功项并监听后续查支付
+    # PIX 提链在 auto_stream 监听模式下（含刷新AT/直标Plus/查邮箱）均不把未支付链接提前入队，仅补齐已查支付成功项并监听后续查支付
     is_extract_pix_stream_listen = (
         st == SOURCE_EXTRACT_LINK
         and eff_mode == JOB_MODE_AUTO_STREAM
         and not is_subset
-        and vmode in (VERIFY_MODE_DIRECT_PLUS, VERIFY_MODE_EMAIL_CONFIRM)
     )
     direct_enqueue_ids = [] if is_extract_pix_stream_listen else target_ids
     acc_map = _load_accounts_map(d, direct_enqueue_ids) if direct_enqueue_ids else {}
@@ -2023,9 +2026,13 @@ def start_batch_auto_list(
         cur_job_mode = str(
             (conn.execute("SELECT mode FROM wzyp_batch_list_jobs WHERE id = ?", (job_id,)).fetchone() or {"mode": eff_mode})["mode"]
         )
+        extract_run_active = False
+        if st == SOURCE_EXTRACT_LINK and cur_job_mode == JOB_MODE_AUTO_STREAM:
+            r_st = conn.execute("SELECT status FROM batch_extract_link_runs WHERE id = ?", (rid,)).fetchone()
+            extract_run_active = bool(r_st is not None and str(r_st["status"] or "").strip().lower() in ("queued", "running"))
         should_close_idle = (
             (cur_job_mode == JOB_MODE_MANUAL)
-            or (st == SOURCE_EXTRACT_LINK and cur_job_mode == JOB_MODE_AUTO_STREAM and not _source_run_is_active(st, rid))
+            or (st == SOURCE_EXTRACT_LINK and cur_job_mode == JOB_MODE_AUTO_STREAM and not extract_run_active)
         )
         if should_close_idle and enq_stats["enqueued"] == 0 and enq_stats["fast_list"] == 0:
             inflight = int(
@@ -2056,6 +2063,7 @@ def retry_failed_items(
     *,
     account_ids: list[int] | None = None,
     include_not_plus: bool = False,
+    only_email_failed: bool = False,
     goods_id: int | None = None,
     unit_cost: Any = _UNSET,
     override_verify_mode: str | None = None,
@@ -2106,13 +2114,17 @@ def retry_failed_items(
             raise ValueError("所选账号不属于该批次的成功账号")
     else:
         statuses = [ITEM_STATUS_FAILED]
-        if include_not_plus:
+        if include_not_plus and not only_email_failed:
             statuses.append(ITEM_STATUS_NOT_PLUS)
         marks = ",".join("?" for _ in statuses)
+        extra_sql = " AND (next_action = ? OR skip_code = 'email_confirm_timeout')" if only_email_failed else ""
+        params: list[Any] = [jid, *statuses]
+        if only_email_failed:
+            params.append(ACTION_CONFIRM_EMAIL)
         with _read_ctx(d), closing(d._sqlite_conn()) as conn:
             rows = conn.execute(
-                f"SELECT account_id FROM wzyp_batch_list_items WHERE job_id = ? AND status IN ({marks}) ORDER BY id ASC",
-                [jid, *statuses],
+                f"SELECT account_id FROM wzyp_batch_list_items WHERE job_id = ? AND status IN ({marks}){extra_sql} ORDER BY id ASC",
+                params,
             ).fetchall()
         target_ids = [int(r["account_id"]) for r in rows]
 
@@ -3145,206 +3157,241 @@ def _process_due_email_confirm_items(d, *, fetch_emails_fn=None) -> int:
             (ITEM_STATUS_CHECKING_EMAIL, now_iso, json.dumps(c_ids)),
         )
 
-    acc_ids = [int(it["account_id"]) for it in claimed]
-    acc_map = _load_accounts_map(d, acc_ids)
-    gw_ready = bool(gw.get_gateway_status().get("configured"))
+    c_ids = [int(r["id"]) for r in claimed]
+    try:
+        acc_ids = [int(it["account_id"]) for it in claimed]
+        acc_map = _load_accounts_map(d, acc_ids)
+        gw_ready = bool(gw.get_gateway_status().get("configured"))
 
-    to_skip: list[tuple[dict[str, Any], str, str]] = []
-    active_items: list[tuple[dict[str, Any], dict[str, Any]]] = []
-    for it in claimed:
-        acc = acc_map.get(int(it["account_id"]))
-        ok, skip_code, skip_reason, _ = _preflight_account_for_list(
-            d, acc, auto_generate_otp=bool(it.get("_j_auto_gen_otp")), otp_gateway_ready=gw_ready,
-        )
-        if not ok or acc is None:
-            to_skip.append((it, skip_code or "not_found", skip_reason or "账号不存在"))
-            continue
-        active_items.append((it, acc))
-
-    matched_map: dict[int, dict[str, Any]] = {}
-    unmatched: list[tuple[dict[str, Any], dict[str, Any]]] = []
-    for it, acc in active_items:
-        since_ts = float(it.get("confirm_since_ts") or 0.0)
-        hit = plan_mail_ext.find_matching_plan_confirm_email(acc, confirm_since_ts=since_ts, db_module=d)
-        if hit is not None:
-            matched_map[int(it["id"])] = hit
-        else:
-            unmatched.append((it, acc))
-
-    sync_error = ""
-    if unmatched:
-        valid_since = [float(it.get("confirm_since_ts") or 0.0) for it, _ in unmatched if float(it.get("confirm_since_ts") or 0.0) > 0]
-        min_needed = min(valid_since) if valid_since else now_ts
-        try:
-            plan_mail_ext.sync_plan_confirm_emails(
-                min_needed_ts=min_needed,
-                db_module=d,
-                fetch_emails_fn=fetch_emails_fn,
+        to_skip: list[tuple[dict[str, Any], str, str]] = []
+        active_items: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        for it in claimed:
+            acc = acc_map.get(int(it["account_id"]))
+            ok, skip_code, skip_reason, _ = _preflight_account_for_list(
+                d, acc, auto_generate_otp=bool(it.get("_j_auto_gen_otp")), otp_gateway_ready=gw_ready,
             )
-        except Exception as exc:
-            sync_error = str(exc)[:300]
-            logger.warning("[WZYP自动上架] 查邮箱确认同步 Cloud Mail 异常：%s", sync_error)
-        else:
-            still_unmatched: list[tuple[dict[str, Any], dict[str, Any]]] = []
-            for it, acc in unmatched:
-                since_ts = float(it.get("confirm_since_ts") or 0.0)
-                hit = plan_mail_ext.find_matching_plan_confirm_email(acc, confirm_since_ts=since_ts, db_module=d)
-                if hit is not None:
-                    matched_map[int(it["id"])] = hit
-                else:
-                    still_unmatched.append((it, acc))
-            unmatched = still_unmatched
+            if not ok or acc is None:
+                to_skip.append((it, skip_code or "not_found", skip_reason or "账号不存在"))
+                continue
+            active_items.append((it, acc))
 
-    done_now = _now_sec()
-    done_ts = _now_ts()
-    promoted_to_shop = 0
-
-    with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
-        conn.execute("BEGIN IMMEDIATE")
-        for it, sc, sr in to_skip:
-            conn.execute(
-                """
-                UPDATE wzyp_batch_list_items
-                SET status = ?, skip_code = ?, last_error = ?, next_attempt_at = 0,
-                    updated_at = ?, completed_at = ?
-                WHERE id = ?
-                """,
-                (ITEM_STATUS_SKIPPED, sc, sr[:500], done_now, done_now, int(it["id"])),
-            )
-
+        matched_map: dict[int, dict[str, Any]] = {}
+        unmatched: list[tuple[dict[str, Any], dict[str, Any]]] = []
         for it, acc in active_items:
-            iid = int(it["id"])
-            aid = int(it["account_id"])
-            hit = matched_map.get(iid)
+            since_ts = float(it.get("confirm_since_ts") or 0.0)
+            hit = plan_mail_ext.find_matching_plan_confirm_email(acc, confirm_since_ts=since_ts, db_module=d)
             if hit is not None:
-                eff_quota = _normalize_preset_quota_type(
-                    it.get("preset_quota_type") or it.get("_j_preset_quota") or "",
-                    default="",
+                matched_map[int(it["id"])] = hit
+            else:
+                unmatched.append((it, acc))
+
+        sync_error = ""
+        skipped_cooldown = False
+        if unmatched:
+            valid_since = [float(it.get("confirm_since_ts") or 0.0) for it, _ in unmatched if float(it.get("confirm_since_ts") or 0.0) > 0]
+            min_needed = min(valid_since) if valid_since else now_ts
+            try:
+                sync_res = plan_mail_ext.sync_plan_confirm_emails(
+                    min_needed_ts=min_needed,
+                    db_module=d,
+                    fetch_emails_fn=fetch_emails_fn,
                 )
-                applied_ok, apply_err = _apply_confirmed_plus_to_account_in_conn(
-                    conn,
-                    d,
-                    aid,
-                    source="auto_list_email",
-                    preset_quota_type=eff_quota,
-                    confirm_meta=hit,
-                    now=done_now,
+                skipped_cooldown = bool((sync_res or {}).get("skipped_cooldown"))
+            except Exception as exc:
+                sync_error = str(exc)[:300]
+                logger.warning("[WZYP自动上架] 查邮箱确认同步 Cloud Mail 异常：%s", sync_error)
+            else:
+                still_unmatched: list[tuple[dict[str, Any], dict[str, Any]]] = []
+                for it, acc in unmatched:
+                    since_ts = float(it.get("confirm_since_ts") or 0.0)
+                    hit = plan_mail_ext.find_matching_plan_confirm_email(acc, confirm_since_ts=since_ts, db_module=d)
+                    if hit is not None:
+                        matched_map[int(it["id"])] = hit
+                    else:
+                        still_unmatched.append((it, acc))
+                unmatched = still_unmatched
+
+        done_now = _now_sec()
+        done_ts = _now_ts()
+        promoted_to_shop = 0
+
+        with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for it, sc, sr in to_skip:
+                conn.execute(
+                    """
+                    UPDATE wzyp_batch_list_items
+                    SET status = ?, skip_code = ?, last_error = ?, next_attempt_at = 0,
+                        updated_at = ?, completed_at = ?
+                    WHERE id = ?
+                    """,
+                    (ITEM_STATUS_SKIPPED, sc, sr[:500], done_now, done_now, int(it["id"])),
                 )
-                if not applied_ok:
-                    conn.execute(
-                        """
-                        UPDATE wzyp_batch_list_items
-                        SET status = ?, skip_code = ?, last_error = ?, next_attempt_at = 0,
-                            updated_at = ?, completed_at = ?
-                        WHERE id = ?
-                        """,
-                        (
-                            ITEM_STATUS_SKIPPED,
-                            apply_err or "deactivated",
-                            "账号已废，不予上架" if apply_err == "deactivated" else "账号不存在",
-                            done_now,
-                            done_now,
-                            iid,
-                        ),
+
+            for it, acc in active_items:
+                iid = int(it["id"])
+                aid = int(it["account_id"])
+                hit = matched_map.get(iid)
+                if hit is not None:
+                    eff_quota = _normalize_preset_quota_type(
+                        it.get("preset_quota_type") or it.get("_j_preset_quota") or "",
+                        default="",
                     )
-                    continue
-                if _item_job_is_stopped(conn, iid):
+                    applied_ok, apply_err = _apply_confirmed_plus_to_account_in_conn(
+                        conn,
+                        d,
+                        aid,
+                        source="auto_list_email",
+                        preset_quota_type=eff_quota,
+                        confirm_meta=hit,
+                        now=done_now,
+                    )
+                    if not applied_ok:
+                        conn.execute(
+                            """
+                            UPDATE wzyp_batch_list_items
+                            SET status = ?, skip_code = ?, last_error = ?, next_attempt_at = 0,
+                                updated_at = ?, completed_at = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                ITEM_STATUS_SKIPPED,
+                                apply_err or "deactivated",
+                                "账号已废，不予上架" if apply_err == "deactivated" else "账号不存在",
+                                done_now,
+                                done_now,
+                                iid,
+                            ),
+                        )
+                        continue
+                    if _item_job_is_stopped(conn, iid):
+                        conn.execute(
+                            """
+                            UPDATE wzyp_batch_list_items
+                            SET status = ?, next_action = ?, at_refreshed = 1,
+                                confirm_email_id = ?, confirm_sub_id = ?, plan_detected = 'plus',
+                                skip_code = '', next_attempt_at = 0,
+                                last_error = '已手动停止自动上架（已收到Plus确认邮件，可直接手动上架）',
+                                updated_at = ?, completed_at = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                ITEM_STATUS_FAILED,
+                                ACTION_LIST_SHOP,
+                                int(hit.get("cloudmail_email_id") or 0) or None,
+                                str(hit.get("sub_id") or ""),
+                                done_now,
+                                done_now,
+                                iid,
+                            ),
+                        )
+                        continue
                     conn.execute(
                         """
                         UPDATE wzyp_batch_list_items
                         SET status = ?, next_action = ?, at_refreshed = 1,
                             confirm_email_id = ?, confirm_sub_id = ?, plan_detected = 'plus',
-                            skip_code = '', next_attempt_at = 0,
-                            last_error = '已手动停止自动上架（已收到Plus确认邮件，可直接手动上架）',
-                            updated_at = ?, completed_at = ?
+                            skip_code = '', last_error = '', next_attempt_at = 0,
+                            updated_at = ?
                         WHERE id = ?
                         """,
                         (
-                            ITEM_STATUS_FAILED,
+                            ITEM_STATUS_QUEUED_LIST,
                             ACTION_LIST_SHOP,
                             int(hit.get("cloudmail_email_id") or 0) or None,
                             str(hit.get("sub_id") or ""),
                             done_now,
-                            done_now,
                             iid,
                         ),
                     )
+                    promoted_to_shop += 1
                     continue
-                conn.execute(
-                    """
-                    UPDATE wzyp_batch_list_items
-                    SET status = ?, next_action = ?, at_refreshed = 1,
-                        confirm_email_id = ?, confirm_sub_id = ?, plan_detected = 'plus',
-                        skip_code = '', last_error = '', next_attempt_at = 0,
-                        updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (
-                        ITEM_STATUS_QUEUED_LIST,
-                        ACTION_LIST_SHOP,
-                        int(hit.get("cloudmail_email_id") or 0) or None,
-                        str(hit.get("sub_id") or ""),
-                        done_now,
-                        iid,
-                    ),
-                )
-                promoted_to_shop += 1
-                continue
 
-            # 未命中邮件：按 email_retry_interval_sec 与 email_max_retries 调度下一次或收口失败
-            attempt_count = int(it.get("attempt_count") or 0)
-            max_retries = max(0, int(it["_j_email_retries"] if it.get("_j_email_retries") is not None else DEFAULT_EMAIL_MAX_RETRIES))
-            retry_interval = max(
-                MIN_EMAIL_RETRY_INTERVAL_SEC,
-                int(it["_j_email_interval"] if it.get("_j_email_interval") is not None else DEFAULT_EMAIL_RETRY_INTERVAL_SEC),
-            )
-            total_checks = max_retries + 1
-            checked_num = attempt_count + 1
-            if _item_job_is_stopped(conn, iid):
-                conn.execute(
-                    """
-                    UPDATE wzyp_batch_list_items
-                    SET status = ?, next_action = ?, skip_code = '', next_attempt_at = 0,
-                        last_error = '已手动停止自动上架（可随时手动确认Plus或重试）',
-                        updated_at = ?, completed_at = ?
-                    WHERE id = ?
-                    """,
-                    (ITEM_STATUS_FAILED, ACTION_CONFIRM_EMAIL, done_now, done_now, iid),
-                )
-                continue
+                if _item_job_is_stopped(conn, iid):
+                    conn.execute(
+                        """
+                        UPDATE wzyp_batch_list_items
+                        SET status = ?, next_action = ?, skip_code = '', next_attempt_at = 0,
+                            last_error = '已手动停止自动上架（可随时手动确认Plus或重试）',
+                            updated_at = ?, completed_at = ?
+                        WHERE id = ?
+                        """,
+                        (ITEM_STATUS_FAILED, ACTION_CONFIRM_EMAIL, done_now, done_now, iid),
+                    )
+                    continue
 
-            if attempt_count < max_retries:
-                next_attempt = attempt_count + 1
-                due_ts = done_ts + retry_interval
-                msg = (
-                    f"第 {checked_num}/{total_checks} 次查邮箱失败（{sync_error}），{retry_interval} 秒后重试"
-                    if sync_error
-                    else f"第 {checked_num}/{total_checks} 次查邮箱暂未收到 Plus 确认邮件，{retry_interval} 秒后重试"
+                # 命中同步短冷却（刚同步过 <3s 未实际发远端请求）时不消耗重试次数，短延后立刻真正查询
+                if skipped_cooldown and not sync_error:
+                    cool_wait = max(1.0, float(getattr(plan_mail_ext, "SYNC_MIN_COOLDOWN_SEC", 3.0) or 3.0))
+                    conn.execute(
+                        """
+                        UPDATE wzyp_batch_list_items
+                        SET status = ?, next_action = ?, next_attempt_at = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (ITEM_STATUS_WAITING_DELAY, ACTION_CONFIRM_EMAIL, done_ts + cool_wait, done_now, iid),
+                    )
+                    continue
+
+                # 未命中邮件：按 email_retry_interval_sec 与 email_max_retries 调度下一次或收口失败
+                attempt_count = int(it.get("attempt_count") or 0)
+                max_retries = max(0, int(it["_j_email_retries"] if it.get("_j_email_retries") is not None else DEFAULT_EMAIL_MAX_RETRIES))
+                retry_interval = max(
+                    MIN_EMAIL_RETRY_INTERVAL_SEC,
+                    int(it["_j_email_interval"] if it.get("_j_email_interval") is not None else DEFAULT_EMAIL_RETRY_INTERVAL_SEC),
                 )
+                total_checks = max_retries + 1
+                checked_num = attempt_count + 1
+
+                if attempt_count < max_retries:
+                    next_attempt = attempt_count + 1
+                    due_ts = done_ts + retry_interval
+                    msg = (
+                        f"第 {checked_num}/{total_checks} 次查邮箱失败（{sync_error}），{retry_interval} 秒后重试"
+                        if sync_error
+                        else f"第 {checked_num}/{total_checks} 次查邮箱暂未收到 Plus 确认邮件，{retry_interval} 秒后重试"
+                    )
+                    conn.execute(
+                        """
+                        UPDATE wzyp_batch_list_items
+                        SET status = ?, next_action = ?, attempt_count = ?, next_attempt_at = ?,
+                            last_error = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (ITEM_STATUS_WAITING_DELAY, ACTION_CONFIRM_EMAIL, next_attempt, due_ts, msg[:500], done_now, iid),
+                    )
+                else:
+                    msg = (
+                        f"查邮箱确认失败（已查 {checked_num}/{total_checks} 次：{sync_error}），可手动点击「确认Plus上架」或「刷AT上架」"
+                        if sync_error
+                        else f"未查到 Plus 确认邮件（已查 {checked_num}/{total_checks} 次），可手动点击「确认Plus上架」或「刷AT上架」"
+                    )
+                    conn.execute(
+                        """
+                        UPDATE wzyp_batch_list_items
+                        SET status = ?, next_action = ?, skip_code = 'email_confirm_timeout',
+                            next_attempt_at = 0, last_error = ?, updated_at = ?, completed_at = ?
+                        WHERE id = ?
+                        """,
+                        (ITEM_STATUS_FAILED, ACTION_CONFIRM_EMAIL, msg[:500], done_now, done_now, iid),
+                    )
+    except Exception:
+        # 异常兜底：绝不把已领取的明细卡死在 checking_email 状态
+        rollback_now = _now_sec()
+        try:
+            with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE")
                 conn.execute(
                     """
                     UPDATE wzyp_batch_list_items
-                    SET status = ?, next_action = ?, attempt_count = ?, next_attempt_at = ?,
-                        last_error = ?, updated_at = ?
-                    WHERE id = ?
+                    SET status = ?, updated_at = ?
+                    WHERE status = ? AND id IN (SELECT value FROM json_each(?))
                     """,
-                    (ITEM_STATUS_WAITING_DELAY, ACTION_CONFIRM_EMAIL, next_attempt, due_ts, msg[:500], done_now, iid),
+                    (ITEM_STATUS_QUEUED_EMAIL, rollback_now, ITEM_STATUS_CHECKING_EMAIL, json.dumps(c_ids)),
                 )
-            else:
-                msg = (
-                    f"查邮箱确认失败（已查 {checked_num}/{total_checks} 次：{sync_error}），可手动点击「确认Plus上架」或「刷AT上架」"
-                    if sync_error
-                    else f"未查到 Plus 确认邮件（已查 {checked_num}/{total_checks} 次），可手动点击「确认Plus上架」或「刷AT上架」"
-                )
-                conn.execute(
-                    """
-                    UPDATE wzyp_batch_list_items
-                    SET status = ?, next_action = ?, skip_code = 'email_confirm_timeout',
-                        next_attempt_at = 0, last_error = ?, updated_at = ?, completed_at = ?
-                    WHERE id = ?
-                    """,
-                    (ITEM_STATUS_FAILED, ACTION_CONFIRM_EMAIL, msg[:500], done_now, done_now, iid),
-                )
+        except Exception:
+            logger.exception("[WZYP自动上架] 回滚 checking_email 失败")
+        raise
 
     if promoted_to_shop > 0:
         _SHOP_WAKE.set()

@@ -1666,6 +1666,100 @@ class BatchAutoListTests(unittest.TestCase):
         self.assertEqual(self._get_item(jid, a1)["status"], bal.ITEM_STATUS_LISTED)
         self.assertEqual(self._get_item(jid, a2)["status"], bal.ITEM_STATUS_LISTED)
 
+    def test_review_fixes_cooldown_rollback_scoped_email_retry_and_pix_stream_refresh_at(self):
+        """Review 修复回归：同步冷却不消耗重试次数、查邮箱异常回滚不卡 checking_email、only_email_failed 不误伤小铺失败项、PIX 流式刷AT不预入队未支付项。"""
+        from config import email as email_cfg
+        from core import plan_confirm_email_ext as pce
+
+        pce._reset_state_for_tests()
+        self.addCleanup(pce._reset_state_for_tests)
+
+        a1 = self._insert_account("rev1@example.test", plan="free", otp_url="https://otp.example.test/view?e=r1")
+        a2 = self._insert_account("rev2@example.test", plan="plus", otp_url="https://otp.example.test/view?e=r2")
+        rid = self._seed_one_stop_run([(a1, "rev1@example.test"), (a2, "rev2@example.test")], status="completed", succeeded_ids={a1, a2})
+
+        with patch.multiple(email_cfg, CLOUDMAIL_API_BASE="https://mail.example.test", CLOUDMAIL_AUTH_TOKEN="tok"):
+            res = bal.start_batch_auto_list(
+                source_type=bal.SOURCE_ONE_STOP,
+                source_run_id=rid,
+                options={
+                    "goods_id": 1001,
+                    "verify_mode": bal.VERIFY_MODE_EMAIL_CONFIRM,
+                    "email_retry_interval_sec": 60,
+                    "email_max_retries": 2,
+                },
+                account_ids=[a1],
+                db_module=db,
+                start_workers=False,
+            )
+            jid = int(res["job"]["id"])
+
+            # 1) 同步命中短冷却（skipped_cooldown=True）-> 不消耗 attempt_count，且仅短延后而非 60s
+            with patch.object(pce, "SYNC_MIN_COOLDOWN_SEC", 3.0), \
+                 patch.object(pce, "sync_plan_confirm_emails", return_value={"ok": True, "skipped_cooldown": True, "emails_scanned": 0, "matched_inserted": 0}):
+                bal._process_due_email_confirm_items(db)
+            it1 = self._get_item(jid, a1)
+            self.assertEqual(it1["status"], bal.ITEM_STATUS_WAITING_DELAY)
+            self.assertEqual(it1["attempt_count"], 0)
+            self.assertLess(float(it1["next_attempt_at"]) - time.time(), 10.0)
+
+            # 2) 查邮箱领取后意外抛异常 -> 必须回滚为 queued_email，绝不卡死在 checking_email
+            with db._LOCK, closing(db._sqlite_conn()) as conn, conn:
+                conn.execute("UPDATE wzyp_batch_list_items SET status = 'queued_email', next_attempt_at = 0 WHERE job_id = ? AND account_id = ?", (jid, a1))
+            with patch.object(bal, "_load_accounts_map", side_effect=RuntimeError("db hiccup")):
+                with self.assertRaises(RuntimeError):
+                    bal._process_due_email_confirm_items(db)
+            self.assertEqual(self._get_item(jid, a1)["status"], bal.ITEM_STATUS_QUEUED_EMAIL)
+
+            # 3) only_email_failed=True 仅将邮件超时项转为刷新 AT，绝不误伤已确认 Plus 仅小铺推送失败的 a2
+            now = db._now()
+            with db._LOCK, closing(db._sqlite_conn()) as conn, conn:
+                conn.execute(
+                    "UPDATE wzyp_batch_list_items SET status = 'failed', next_action = 'confirm_email', skip_code = 'email_confirm_timeout', updated_at = ? WHERE job_id = ? AND account_id = ?",
+                    (now, jid, a1),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO wzyp_batch_list_items(
+                        job_id, account_id, email, status, next_action, verify_mode, preset_quota_type,
+                        at_refreshed, free_rechecked, attempt_count, next_attempt_at, plan_detected,
+                        last_error, skip_code, goods_id, goods_name, unit_cost, created_at, updated_at, completed_at
+                    ) VALUES(?, ?, 'rev2@example.test', 'failed', 'list_shop', 'email_confirm', '',
+                             1, 0, 1, 0, 'plus', 'shop err', '', 1001, 'ChatGPT Plus 成品号', NULL, ?, ?, ?)
+                    """,
+                    (jid, a2, now, now, now),
+                )
+            r_scoped = bal.retry_failed_items(
+                jid,
+                override_verify_mode=bal.VERIFY_MODE_REFRESH_AT,
+                only_email_failed=True,
+                db_module=db,
+                start_workers=False,
+            )
+            self.assertEqual(r_scoped["retried_count"], 1)
+            self.assertEqual(self._get_item(jid, a1)["status"], bal.ITEM_STATUS_QUEUED_REFRESH)
+            self.assertEqual(self._get_item(jid, a2)["status"], bal.ITEM_STATUS_FAILED)
+            self.assertEqual(self._get_item(jid, a2)["next_action"], bal.ACTION_LIST_SHOP)
+
+        # 4) PIX 提链 auto_stream 即使处于 refresh_at 模式，调整配置也不会把未支付链接提前刷进 AT 刷新队列
+        pix_rid = self._seed_extract_run([(a1, "rev1@example.test"), (a2, "rev2@example.test")])
+        bal.ensure_extract_link_stream_job(
+            pix_rid,
+            {"goods_id": 1001, "verify_mode": bal.VERIFY_MODE_REFRESH_AT},
+            db_module=db,
+            start_workers=False,
+        )
+        res_adj = bal.start_batch_auto_list(
+            source_type=bal.SOURCE_EXTRACT_LINK,
+            source_run_id=pix_rid,
+            mode=bal.JOB_MODE_AUTO_STREAM,
+            options={"goods_id": 1001, "verify_mode": bal.VERIFY_MODE_REFRESH_AT, "unit_cost": 6.0},
+            db_module=db,
+            start_workers=False,
+        )
+        self.assertEqual(res_adj["enqueue_stats"]["enqueued"], 0)
+        self.assertEqual(res_adj["enqueue_stats"]["skipped"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
