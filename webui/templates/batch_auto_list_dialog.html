@@ -154,9 +154,9 @@
         </div>
       </label>
       <label class="bal-field">
-        本批单号成本（元，留空动态继承商品默认成本）
+        本批单号成本（元，留空按上架时的商品默认成本固化）
         <div class="bal-field-row">
-          <input type="number" id="balUnitCost" min="0" max="1000000" step="0.01" placeholder="留空继承商品默认成本">
+          <input type="number" id="balUnitCost" min="0" max="1000000" step="0.01" placeholder="留空按上架时商品默认成本固化">
         </div>
       </label>
     </div>
@@ -401,11 +401,11 @@
     if (!inp) return;
     const g = balState.goods.find(x => Number(x.goods_id) === Number(gid));
     if (g && g.default_cost !== null && g.default_cost !== undefined) {
-      inp.placeholder = `留空继承商品默认成本（¥${Number(g.default_cost).toFixed(2)}）`;
+      inp.placeholder = `留空按上架时商品默认成本固化（¥${Number(g.default_cost).toFixed(2)}）`;
     } else if (g) {
-      inp.placeholder = '留空继承商品默认成本（当前商品未设默认成本）';
+      inp.placeholder = '留空按上架时商品默认成本固化（当前商品未设默认成本）';
     } else {
-      inp.placeholder = '留空继承商品默认成本';
+      inp.placeholder = '留空按上架时商品默认成本固化';
     }
   }
 
@@ -483,9 +483,9 @@
           ? `本批单独成本 ¥${num.toFixed(2)}/号；后台排队限速执行，关闭弹窗不中断`
           : '单号成本必须是非负数字';
       } else if (g && g.default_cost !== null && g.default_cost !== undefined) {
-        footer.textContent = `未填本批成本：动态继承商品默认成本 ¥${Number(g.default_cost).toFixed(2)}/号`;
+        footer.textContent = `未填本批成本：上架时按当前商品默认成本 ¥${Number(g.default_cost).toFixed(2)}/号 固化（改价不影响旧库存与历史利润）`;
       } else {
-        footer.textContent = '未填本批成本：动态继承商品默认成本（可在卡网统计商品配置随时修改）';
+        footer.textContent = '未填本批成本：上架时按商品当前默认成本固化（可在卡网统计商品配置修改新上架成本）';
       }
     }
 
@@ -832,7 +832,7 @@
     const pquota = String(job.preset_quota_type || '');
     const pquotaLbl = job.preset_quota_label || BAL_QUOTA_LABELS[pquota] || '';
     const costText = job.inherit_goods_cost
-      ? `成本：继承商品默认${job.goods_default_cost != null ? ` (¥${Number(job.goods_default_cost).toFixed(2)})` : ''}`
+      ? `成本：继承商品默认（上架时固化${job.goods_default_cost != null ? ` ¥${Number(job.goods_default_cost).toFixed(2)}` : ''}）`
       : `本批成本：¥${Number(job.unit_cost).toFixed(2)}`;
     const inflight = Number(job.inflight_count || 0);
     const listed = Number(job.listed_count || 0);

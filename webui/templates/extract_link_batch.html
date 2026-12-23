@@ -283,8 +283,8 @@
               </select>
             </div>
             <div>
-              <label class="eb-field" style="margin-top:0" for="ebAutoListUnitCost">本批单号成本（留空动态继承商品默认成本）</label>
-              <input id="ebAutoListUnitCost" class="eb-input" type="number" min="0" max="1000000" step="0.01" placeholder="留空继承商品默认成本">
+              <label class="eb-field" style="margin-top:0" for="ebAutoListUnitCost">本批单号成本（留空按上架时商品默认成本固化）</label>
+              <input id="ebAutoListUnitCost" class="eb-input" type="number" min="0" max="1000000" step="0.01" placeholder="留空按上架时商品默认成本固化">
             </div>
           </div>
           <div id="ebAutoListEmailParams" class="eb-grid eb-grid--3" style="margin-top:10px" hidden>
@@ -666,11 +666,11 @@
     if (!inp) return;
     const g = ebAutoListGoods.find(x => Number(x.goods_id) === gid);
     if (g && g.default_cost !== null && g.default_cost !== undefined) {
-      inp.placeholder = `留空继承商品默认成本（¥${Number(g.default_cost).toFixed(2)}）`;
+      inp.placeholder = `留空按上架时商品默认成本固化（¥${Number(g.default_cost).toFixed(2)}）`;
     } else if (g) {
-      inp.placeholder = '留空继承商品默认成本（该商品暂未设默认成本）';
+      inp.placeholder = '留空按上架时商品默认成本固化（该商品暂未设默认成本）';
     } else {
-      inp.placeholder = '留空继承商品默认成本';
+      inp.placeholder = '留空按上架时商品默认成本固化';
     }
   };
 

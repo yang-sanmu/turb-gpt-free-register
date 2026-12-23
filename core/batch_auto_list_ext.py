@@ -15,8 +15,8 @@
    - 失败采用递增退避 + 队列调度，不原地高频重试；自动重试耗尽标为 `failed`，支持随时手动一键重试上架。
 3. 串行限频上架小铺：独立单线程按商品/成本聚合推送 `wzyp_shop_ext.execute_auto_list`，
    小批量采用关键词精准反查卡密 ID；遇 Token 失效或风控限频立即自动暂停熔断。
-4. 成本继承：设置本批成本时写入账号 `sale_cost` 与 `wzyp_listings.unit_cost`；
-   留空（None）时不固化写死，动态继承商品默认成本（与利润统计/封号亏损完全一致）。
+4. 成本快照：设置本批成本时写入账号 `sale_cost` 与 `wzyp_listings.unit_cost`；
+   留空（None）时在上架那一刻读取商品当前默认成本并固化写入（修改前上架按旧成本，新上架按新成本，不改历史利润）。
 5. 一条龙流式自动上架：开启预设后，一条龙每确认到账一个账号即异步入队（可配初始缓冲延时如 10s），
    无需等待整批完成。
 """
@@ -452,7 +452,7 @@ def validate_auto_list_options(
     require_configured: bool = True,
     db_module=None,
 ) -> dict[str, Any]:
-    """校验一键上架 / 一条龙自动上架参数；留空 unit_cost 表示动态继承商品默认成本。"""
+    """校验一键上架 / 一条龙自动上架参数；留空 unit_cost 表示上架时按商品当前默认成本固化记录。"""
     if not isinstance(raw, dict):
         raise ValueError("上架配置必须是 JSON 对象")
     st = _normalize_source_type(source_type)
@@ -3797,6 +3797,7 @@ def _process_shop_batch_group(
                     card_id_map[aid] = r["remote_card_id"]
 
     retry_otp_items: list[tuple[dict[str, Any], str]] = []
+    listed_unit_cost = shop_ext._opt_money(res.get("unit_cost")) if res.get("unit_cost") is not None else unit_cost
     with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         cur_job = conn.execute("SELECT status FROM wzyp_batch_list_jobs WHERE id = ?", (jid,)).fetchone()
@@ -3813,7 +3814,7 @@ def _process_shop_batch_group(
                     WHERE id = ?
                     """,
                     (
-                        ITEM_STATUS_LISTED, ACTION_LIST_SHOP, gid, goods_name, unit_cost,
+                        ITEM_STATUS_LISTED, ACTION_LIST_SHOP, gid, goods_name, listed_unit_cost,
                         card_id_map.get(aid), now, now, now, iid,
                     ),
                 )

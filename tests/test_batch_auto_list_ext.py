@@ -319,13 +319,14 @@ class BatchAutoListTests(unittest.TestCase):
         self.assertIn("list_cards", call_names)
         self.assertNotIn("list_all_cards", call_names)
 
-        # 动态继承商品成本：accounts.payload.sale_cost 不应被写死，wzyp_listings.unit_cost 为 NULL
+        # 上架时快照固化当前商品默认成本 4.2：accounts.payload.sale_cost、wzyp_listings.unit_cost 与明细 unit_cost 均为 4.2
         acc1 = db.get_account(a1)
         self.assertEqual(acc1["sale_status"], "listed")
-        self.assertIsNone(acc1.get("sale_cost"))
+        self.assertEqual(acc1.get("sale_cost"), 4.2)
+        self.assertEqual(item1["unit_cost"], 4.2)
         with closing(db._sqlite_conn()) as conn:
             lrow = conn.execute("SELECT unit_cost FROM wzyp_listings WHERE account_id = ? AND status = 'listed'", (a1,)).fetchone()
-        self.assertIsNone(lrow["unit_cost"])
+        self.assertEqual(lrow["unit_cost"], 4.2)
 
     def test_explicit_batch_cost_persisted_on_account_and_listing(self):
         a1 = self._insert_account(
@@ -1005,8 +1006,8 @@ class BatchAutoListTests(unittest.TestCase):
         self.assertEqual(self._get_item(jid, a2)["skip_code"], "deactivated")
         self.assertEqual([c for c in self.fake_cli.calls if c[0] == "add_cards"], [])
 
-    def test_p1_08_blank_cost_clears_stale_account_sale_cost_for_dynamic_inheritance(self):
-        """强P1-08：带旧显式 sale_cost 的账号重新上架且本批成本留空时，必须清除旧成本以真正动态继承商品默认成本。"""
+    def test_p1_08_blank_cost_snapshots_current_goods_default_and_never_alters_past_profit(self):
+        """强P1-08：带旧显式 sale_cost 的账号重新上架且本批成本留空时，按上架时的商品默认成本固化；后续改价不改历史利润与旧亏损，仅新上架按新成本。"""
         a1 = self._insert_account("oldcost1@example.test", plan="plus", otp_url="https://otp.example.test/view?e=oc1")
         a2 = self._insert_account("oldcost2@example.test", plan="plus", otp_url="https://otp.example.test/view?e=oc2")
         sale_ext.update_accounts_sale_cost_by_ids(db, account_ids=[a1, a2], sale_cost=9.5)
@@ -1031,12 +1032,12 @@ class BatchAutoListTests(unittest.TestCase):
         for aid in (a1, a2):
             acc = db.get_account(aid)
             self.assertEqual(acc["sale_status"], "listed")
-            self.assertIsNone(acc.get("sale_cost"))
+            self.assertEqual(acc.get("sale_cost"), 4.2)
             with closing(db._sqlite_conn()) as conn:
                 lst = conn.execute("SELECT unit_cost FROM wzyp_listings WHERE account_id = ? AND status = 'listed'", (aid,)).fetchone()
-            self.assertIsNone(lst["unit_cost"])
+            self.assertEqual(lst["unit_cost"], 4.2)
 
-        # 联动验证：商品默认成本 4.2 -> 8.3 时，已售账号 a1 的利润与未售封号账号 a2 的亏损均动态采用最新默认成本（而非旧 9.5）
+        # 联动验证：商品默认成本 4.2 -> 8.3 时，修改前上架/已售订单利润与历史未售封号亏损均保持旧成本 4.2 不变，新上架账号按新成本 8.3
         from core import ban_monitor_ext
         ban_monitor_ext._reset_state_for_tests()
         ban_monitor_ext.ensure_ban_schema(db)
@@ -1053,7 +1054,7 @@ class BatchAutoListTests(unittest.TestCase):
                     raw_meta_json, synced_at, updated_at
                 ) VALUES('T_DYN_1', 1001, 'g1001', 'ChatGPT Plus 成品号', 1, 1, 0,
                          18.0, 0.0, 0, 0.0, 0, 0.0, 18.0,
-                         4.2, 'goods_default', 13.8, 0, 1, '',
+                         4.2, 'exact', 13.8, 0, 1, '',
                          ?, ?, ?, 1, 1, 1, '{}', ?, ?)
                 """,
                 (now_ts_i, now_ts_i, now_sec[:10], now_sec, now_sec),
@@ -1065,7 +1066,7 @@ class BatchAutoListTests(unittest.TestCase):
                     unit_cost, cost_source, allocated_income, allocated_fee, allocated_profit,
                     matched, updated_at
                 ) VALUES('T_DYN_1', 0, 1001, 'oldcost1@example.test', ?, 'h1',
-                         4.2, 'goods_default', 18.0, 0.0, 13.8, 1, ?)
+                         4.2, 'account', 18.0, 0.0, 13.8, 1, ?)
                 """,
                 (a1, now_sec),
             )
@@ -1092,16 +1093,31 @@ class BatchAutoListTests(unittest.TestCase):
         with closing(db._sqlite_conn()) as conn:
             bl_before = ban_monitor_ext.compute_unsold_ban_loss_in_conn(conn)
         self.assertAlmostEqual(bl_before["ban_loss"], 4.2, places=2)
-        self.assertEqual(bl_before["loss_items"][0]["cost_source"], "goods_default")
 
         shop.update_goods_config(1001, default_cost=8.3, db_module=db)
         st_after = shop.get_profit_stats(db_module=db)
-        self.assertAlmostEqual(st_after["orders"][0]["profit"], 9.7, places=2)
-        self.assertAlmostEqual(st_after["kpi"]["net_profit"], 1.4, places=2)  # 18.0 - 8.3(订单成本) - 8.3(未售封号亏损)
+        self.assertAlmostEqual(st_after["orders"][0]["profit"], 13.8, places=2)
+        self.assertAlmostEqual(st_after["kpi"]["net_profit"], 9.6, places=2)
         with closing(db._sqlite_conn()) as conn:
             bl_after = ban_monitor_ext.compute_unsold_ban_loss_in_conn(conn)
-        self.assertAlmostEqual(bl_after["ban_loss"], 8.3, places=2)
-        self.assertEqual(bl_after["loss_items"][0]["cost_source"], "goods_default")
+        self.assertAlmostEqual(bl_after["ban_loss"], 4.2, places=2)
+
+        # 改价后新上架的账号（本批成本仍留空）必须固化新成本 8.3
+        a_new = self._insert_account("newcost_after@example.test", plan="plus", otp_url="https://otp.example.test/view?e=nc1")
+        rid_new = self._seed_extract_run([(a_new, "newcost_after@example.test")])
+        res_new = bal.start_batch_auto_list(
+            source_type=bal.SOURCE_EXTRACT_LINK,
+            source_run_id=rid_new,
+            options={"goods_id": 1001, "unit_cost": None},
+            start_workers=False,
+            db_module=db,
+        )
+        jid_new = res_new["job"]["id"]
+        bal._mark_item_queued_list_in_db(db, item_id=self._get_item(jid_new, a_new)["id"], plan_detected="plus", at_refreshed=1)
+        job_row_new, batch_new = bal._claim_next_shop_batch(db)
+        bal._process_shop_batch(job_row_new, batch_new, db_module=db, client=self.fake_cli)
+        self.assertEqual(db.get_account(a_new)["sale_cost"], 8.3)
+        self.assertEqual(self._get_item(jid_new, a_new)["unit_cost"], 8.3)
         ban_monitor_ext._reset_state_for_tests()
 
     def test_p1_09_keyword_lookup_circuit_breaks_and_never_falsely_lists_unverified_dups(self):
@@ -1203,7 +1219,7 @@ class BatchAutoListTests(unittest.TestCase):
         self.assertEqual(out_c["listed_ids"], [a3])
         self.assertEqual(self._get_item(jid_c, a3)["status"], bal.ITEM_STATUS_LISTED)
         self.assertEqual(db.get_account(a3)["sale_status"], "listed")
-        self.assertIsNone(db.get_account(a3).get("sale_cost"))
+        self.assertEqual(db.get_account(a3).get("sale_cost"), 4.2)
 
         # B(a4) 原有显式成本 9.5 完整保留，状态仍为 unlisted，且绝无虚假 listed 库存记录
         self.assertEqual(self._get_item(jid_c, a4)["status"], bal.ITEM_STATUS_FAILED)

@@ -726,6 +726,27 @@ class BanMonitorExtTests(unittest.TestCase):
         self.assertEqual(rates["total_paid_accounts"], 3)
         self.assertEqual(rates["total_banned_paid_accounts"], 3)
 
+        # 修改商品 1001 默认成本 3.5 -> 9.0 后，历史封号亏损与历史净利润不得变动
+        shop_ext.update_goods_config(1001, default_cost=9.0, db_module=db)
+        stats_after = shop_ext.get_profit_stats(db_module=db)
+        g1001_after = next(g for g in stats_after["by_goods"] if g["goods_id"] == 1001)
+        self.assertAlmostEqual(g1001_after["ban_loss"], 3.5, places=2)
+        self.assertAlmostEqual(stats_after["kpi"]["ban_loss"], 6.5, places=2)
+
+        # 延迟删库场景：g2_ban 封号发生在改价之前，先改商品 1002 成本 4.0 -> 11.0，再恢复删库 -> 必须按 ban_ts 固化旧成本 4.0
+        shop_ext.update_goods_config(1002, default_cost=11.0, db_module=db)
+        retry_wzyp = _FakeWzypShopClient()
+        retry_wzyp.unsold_cards[1001] = [{"id": 7002, "secret": "keep@zhiaojiyun.com---pw---totp---url"}]
+        retry_wzyp.unsold_cards[1002] = [{"id": 7101, "secret": "g2_ban@zhiaojiyun.com---pw---totp---url"}]
+        c_res = ban_ext.cleanup_banned_wzyp_stock(db_module=db, client=retry_wzyp)
+        self.assertTrue(c_res["ok"])
+        self.assertEqual(c_res["cards_deleted"], 1)
+        stats_delayed = shop_ext.get_profit_stats(db_module=db)
+        g1002_delayed = next(g for g in stats_delayed["by_goods"] if g["goods_id"] == 1002)
+        self.assertAlmostEqual(g1002_delayed["ban_loss"], 4.0, places=2)
+        # g1_ban(3.5) + dup_legacy(3.0) + g2_ban(4.0, 绝非新价 11.0) = 10.5
+        self.assertAlmostEqual(stats_delayed["kpi"]["ban_loss"], 10.5, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -186,6 +186,16 @@ def _ensure_wzyp_schema_locked(db_module) -> None:
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS wzyp_goods_cost_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                goods_id INTEGER NOT NULL,
+                default_cost REAL,
+                effective_from_ts INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_wzyp_goods_cost_history_lookup
+                ON wzyp_goods_cost_history(goods_id, effective_from_ts DESC, id DESC);
+
             CREATE TABLE IF NOT EXISTS wzyp_listings (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 account_id INTEGER,
@@ -746,6 +756,196 @@ def list_local_goods(*, db_module=None) -> list[dict[str, Any]]:
     return out
 
 
+def resolve_goods_default_cost_for_ts_in_conn(
+    conn,
+    goods_id: int,
+    event_ts: int = 0,
+) -> float | None:
+    """按事件时间戳查询当时生效的商品默认成本（优先查成本变更历史，无历史时回退当前默认成本）。"""
+    gid = int(goods_id or 0)
+    if gid <= 0:
+        return None
+    ts = int(event_ts or 0)
+    if ts > 0:
+        h_row = conn.execute(
+            """
+            SELECT default_cost FROM wzyp_goods_cost_history
+            WHERE goods_id = ? AND effective_from_ts <= ?
+            ORDER BY effective_from_ts DESC, id DESC
+            LIMIT 1
+            """,
+            (gid, ts),
+        ).fetchone()
+        if h_row is not None:
+            return _opt_money(h_row["default_cost"])
+    g_row = conn.execute("SELECT default_cost FROM wzyp_goods WHERE goods_id = ?", (gid,)).fetchone()
+    return _opt_money(g_row["default_cost"]) if g_row else None
+
+
+def _freeze_goods_legacy_cost_in_conn(
+    conn,
+    goods_id: int,
+    old_cost: float,
+    *,
+    now: str,
+) -> dict[str, int]:
+    """修改商品默认成本前，将修改前已上架在售账号与历史未售封号记录按旧成本固化，避免影响历史利润与老库存成本。"""
+    gid = int(goods_id)
+    frozen_listed_accounts = 0
+    frozen_ban_accounts = 0
+    frozen_ban_events = 0
+
+    # 1) 冻结该商品当前在售（listed）且尚未写死单号成本的账号（同时兜底覆盖 wzyp_listings 在售关联账号）
+    listed_rows = conn.execute(
+        f"""
+        SELECT id, payload FROM accounts
+        WHERE {sale_ext.SALE_STATUS_SQL_EXPR} = 'listed'
+          AND (
+              CAST(COALESCE(json_extract(payload, '$.sale_goods_id'), 0) AS INTEGER) = ?
+              OR id IN (
+                  SELECT account_id FROM wzyp_listings
+                  WHERE goods_id = ? AND status = 'listed' AND account_id IS NOT NULL
+              )
+          )
+        """,
+        (gid, gid),
+    ).fetchall()
+    for rec in listed_rows:
+        try:
+            payload = json.loads(rec["payload"] or "{}")
+        except Exception:
+            payload = {}
+        if not isinstance(payload, dict) or _opt_money(payload.get("sale_cost")) is not None:
+            continue
+        payload["sale_cost"] = old_cost
+        payload["updated_at"] = now
+        conn.execute(
+            "UPDATE accounts SET updated_at = ?, payload = ? WHERE id = ?",
+            (now, json.dumps(payload, ensure_ascii=False), int(rec["id"])),
+        )
+        frozen_listed_accounts += 1
+
+    # 2) 冻结该商品在售上架记录（wzyp_listings）
+    cur_lst = conn.execute(
+        """
+        UPDATE wzyp_listings
+        SET unit_cost = ?, updated_at = ?
+        WHERE goods_id = ? AND status = 'listed' AND unit_cost IS NULL
+        """,
+        (old_cost, now, gid),
+    )
+    frozen_listings = int(cur_lst.rowcount or 0)
+
+    # 3) 冻结该商品历史未售封号账号（避免修改默认成本后改动历史封号亏损与历史净利润）
+    deact_rows = conn.execute(
+        f"""
+        SELECT id, payload FROM accounts
+        WHERE {sale_ext.SALE_STATUS_SQL_EXPR} != 'sold'
+          AND (
+              lower(COALESCE(CAST(json_extract(payload, '$.live_check_status') AS TEXT), '')) = 'deactivated'
+              OR lower(COALESCE(CAST(json_extract(payload, '$.codex_status') AS TEXT), '')) = 'deactivated'
+          )
+          AND CAST(COALESCE(json_extract(payload, '$.sale_goods_id'), 0) AS INTEGER) = ?
+        """,
+        (gid,),
+    ).fetchall()
+    for rec in deact_rows:
+        try:
+            payload = json.loads(rec["payload"] or "{}")
+        except Exception:
+            payload = {}
+        if not isinstance(payload, dict) or _opt_money(payload.get("sale_cost")) is not None:
+            continue
+        payload["sale_cost"] = old_cost
+        payload["updated_at"] = now
+        conn.execute(
+            "UPDATE accounts SET updated_at = ?, payload = ? WHERE id = ?",
+            (now, json.dumps(payload, ensure_ascii=False), int(rec["id"])),
+        )
+        frozen_ban_accounts += 1
+
+    # 4) 冻结该商品历史封号删库事件（ban_email_events.snapshot_loss_cost）
+    has_ban_table = (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ban_email_events' LIMIT 1"
+        ).fetchone()
+        is not None
+    )
+    if has_ban_table:
+        ban_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(ban_email_events)").fetchall()}
+        if "snapshot_loss_cost" not in ban_cols:
+            conn.execute("ALTER TABLE ban_email_events ADD COLUMN snapshot_loss_cost REAL")
+        cur_ban = conn.execute(
+            """
+            UPDATE ban_email_events
+            SET snapshot_loss_cost = ?, updated_at = ?
+            WHERE deleted_goods_id = ?
+              AND manual_loss_cost IS NULL
+              AND snapshot_loss_cost IS NULL
+            """,
+            (old_cost, now, gid),
+        )
+        frozen_ban_events = int(cur_ban.rowcount or 0)
+
+    return {
+        "frozen_listed_accounts": frozen_listed_accounts,
+        "frozen_listings": frozen_listings,
+        "frozen_ban_accounts": frozen_ban_accounts,
+        "frozen_ban_events": frozen_ban_events,
+    }
+
+
+def _record_goods_cost_change_in_conn(
+    conn,
+    goods_id: int,
+    old_cost: float | None,
+    next_cost: float | None,
+    *,
+    now: str,
+    now_ts: int | None = None,
+) -> dict[str, int]:
+    """在更新商品默认成本前冻结旧成本对象并追加成本变更历史。"""
+    gid = int(goods_id)
+    if old_cost == next_cost:
+        return {
+            "frozen_listed_accounts": 0,
+            "frozen_listings": 0,
+            "frozen_ban_accounts": 0,
+            "frozen_ban_events": 0,
+        }
+    frozen = (
+        _freeze_goods_legacy_cost_in_conn(conn, gid, old_cost, now=now)
+        if old_cost is not None
+        else {
+            "frozen_listed_accounts": 0,
+            "frozen_listings": 0,
+            "frozen_ban_accounts": 0,
+            "frozen_ban_events": 0,
+        }
+    )
+    eff_ts = int(now_ts if now_ts is not None else time.time())
+    has_hist = (
+        conn.execute("SELECT 1 FROM wzyp_goods_cost_history WHERE goods_id = ? LIMIT 1", (gid,)).fetchone()
+        is not None
+    )
+    if not has_hist:
+        if old_cost is not None:
+            conn.execute(
+                "INSERT INTO wzyp_goods_cost_history(goods_id, default_cost, effective_from_ts, created_at) VALUES(?, ?, 0, ?)",
+                (gid, old_cost, now),
+            )
+            conn.execute(
+                "INSERT INTO wzyp_goods_cost_history(goods_id, default_cost, effective_from_ts, created_at) VALUES(?, ?, ?, ?)",
+                (gid, next_cost, eff_ts, now),
+            )
+    else:
+        conn.execute(
+            "INSERT INTO wzyp_goods_cost_history(goods_id, default_cost, effective_from_ts, created_at) VALUES(?, ?, ?, ?)",
+            (gid, next_cost, eff_ts, now),
+        )
+    return frozen
+
+
 def update_goods_config(
     goods_id: int,
     *,
@@ -754,7 +954,13 @@ def update_goods_config(
     apply_missing_orders: bool = False,
     db_module=None,
 ) -> dict[str, Any]:
-    """更新单个商品的同步开关和默认单号成本；可选将默认成本回填到该商品缺失成本的已同步订单并重算利润。"""
+    """更新单个商品的同步开关和默认单号成本。
+
+    成本语义：
+    - 修改商品默认成本仅对之后新上架生效；修改前已上架在售账号与历史未售封号记录自动按旧成本固化，
+      历史已售订单利润绝不被新默认成本覆盖；
+    - 仅当显式传入 `apply_missing_orders=True` 时，才将默认成本补填到该商品**确实缺失成本**（missing）的订单。
+    """
     d = db_module or _get_db()
     ensure_wzyp_schema(d)
     gid = int(goods_id)
@@ -764,56 +970,50 @@ def update_goods_config(
     should_cost, clean_cost = sale_ext._validate_optional_cost(default_cost)
     now = d._now()
     recalculated = 0
+    frozen = {
+        "frozen_listed_accounts": 0,
+        "frozen_listings": 0,
+        "frozen_ban_accounts": 0,
+        "frozen_ban_events": 0,
+    }
     with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT * FROM wzyp_goods WHERE goods_id = ?", (gid,)).fetchone()
         if row is None:
             raise WzypConfigError("商品不存在，请先刷新商品列表")
+        old_cost = _opt_money(row["default_cost"])
         next_enabled = int(bool(sync_enabled)) if sync_enabled is not None else int(row["sync_enabled"])
-        next_cost = clean_cost if should_cost else _opt_money(row["default_cost"])
+        next_cost = clean_cost if should_cost else old_cost
+        if should_cost and next_cost != old_cost:
+            frozen = _record_goods_cost_change_in_conn(conn, gid, old_cost, next_cost, now=now)
         conn.execute(
             "UPDATE wzyp_goods SET sync_enabled = ?, default_cost = ?, updated_at = ? WHERE goods_id = ?",
             (next_enabled, next_cost, now, gid),
         )
         if apply_missing_orders and next_cost is not None:
-            # 将该商品下缺失成本或使用默认成本的订单全部重算利润（含无卡密明细的订单）
+            # 仅补全该商品下确实缺失成本（missing / unit_cost IS NULL）的订单，绝不覆盖已有成本的历史订单
             affected_trades = {
                 str(r["trade_no"])
                 for r in conn.execute(
-                    "SELECT DISTINCT trade_no FROM wzyp_order_items WHERE goods_id = ? AND (unit_cost IS NULL OR cost_source IN ('missing', 'goods_default'))",
+                    "SELECT DISTINCT trade_no FROM wzyp_order_items WHERE goods_id = ? AND (unit_cost IS NULL OR cost_source = 'missing')",
                     (gid,),
                 ).fetchall()
             } | {
                 str(r["trade_no"])
                 for r in conn.execute(
-                    "SELECT trade_no FROM wzyp_orders WHERE goods_id = ? AND cost_source IN ('missing', 'default_fallback', 'mixed')",
+                    "SELECT trade_no FROM wzyp_orders WHERE goods_id = ? AND (cost_source = 'missing' OR missing_cost_count > 0)",
                     (gid,),
                 ).fetchall()
             }
             for tn in affected_trades:
-                recalculate_order_profit_in_conn(conn, tn, now=now)
-                recalculated += 1
-        elif should_cost:
-            affected_trades = {
-                str(r["trade_no"])
-                for r in conn.execute(
-                    "SELECT DISTINCT trade_no FROM wzyp_order_items WHERE goods_id = ? AND cost_source IN ('missing', 'goods_default')",
-                    (gid,),
-                ).fetchall()
-            } | {
-                str(r["trade_no"])
-                for r in conn.execute(
-                    "SELECT trade_no FROM wzyp_orders WHERE goods_id = ? AND cost_source IN ('missing', 'default_fallback', 'mixed')",
-                    (gid,),
-                ).fetchall()
-            }
-            for tn in affected_trades:
-                recalculate_order_profit_in_conn(conn, tn, now=now)
+                recalculate_order_profit_in_conn(conn, tn, now=now, fill_missing_cost=next_cost)
                 recalculated += 1
 
     return {
         "goods_id": gid,
+        "cost_changed": bool(should_cost and next_cost != old_cost),
         "recalculated_orders": recalculated,
+        "frozen_listed_accounts": frozen["frozen_listed_accounts"],
         "goods": next((g for g in list_local_goods(db_module=d) if g["goods_id"] == gid), None),
     }
 
@@ -1142,13 +1342,25 @@ def execute_auto_list(
     has_remote_dups = bool(add_res.get("all_duplicate")) or int(add_res.get("duplicate") or 0) > 0
     now = d._now()
     listed_ids: list[int] = []
+    eff_unit_cost: float | None = clean_cost
     with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
+        g_cur_row = conn.execute("SELECT default_cost FROM wzyp_goods WHERE goods_id = ?", (gid,)).fetchone()
+        old_goods_default = _opt_money(g_cur_row["default_cost"]) if g_cur_row else None
         if save_as_default_cost and clean_cost is not None:
+            if clean_cost != old_goods_default:
+                _record_goods_cost_change_in_conn(conn, gid, old_goods_default, clean_cost, now=now)
             conn.execute(
                 "UPDATE wzyp_goods SET default_cost = ?, updated_at = ? WHERE goods_id = ?",
                 (clean_cost, now, gid),
             )
+            cur_goods_default = clean_cost
+        else:
+            cur_goods_default = old_goods_default
+
+        # 上架时快照固化成本：显式填了本批成本用本批成本，留空则取上架这一刻的商品默认成本并固化写入账号与上架记录
+        eff_unit_cost = clean_cost if clean_cost is not None else cur_goods_default
+
         for it in to_push:
             aid = int(it["id"])
             em_low = it["email"].lower()
@@ -1180,13 +1392,15 @@ def execute_auto_list(
                 "sale_card_id": remote_cid,
                 "sale_price": listed_price if listed_price > 0 else None,
             }
+            should_write_cost = eff_unit_cost is not None or bool(clear_account_cost_when_none)
+            listing_cost = eff_unit_cost if should_write_cost else _opt_money((it.get("row") or {}).get("sale_cost"))
             sale_ext.apply_unified_sale_status_in_conn(
                 conn,
                 target_status=sale_ext.SALE_STATUS_LISTED,
                 target_ids=[aid],
                 now=now,
-                update_cost=(clean_cost is not None or bool(clear_account_cost_when_none)),
-                sale_cost=clean_cost,
+                update_cost=should_write_cost,
+                sale_cost=eff_unit_cost,
                 extra_fields=extra,
             )
             # 先将同账号旧的活跃上架记录置为 replaced，再写入本次上架记录
@@ -1202,7 +1416,7 @@ def execute_auto_list(
                 )
                 VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'listed', '', ?, '', ?)
                 """,
-                (aid, em_low, gid, goods_name, remote_cid, secret_hash, clean_cost, listed_price, now, now),
+                (aid, em_low, gid, goods_name, remote_cid, secret_hash, listing_cost, listed_price, now, now),
             )
             # 若存在历史 missing_from_shop / untracked_on_shop 待确认差异，自动清理
             conn.execute(
@@ -1225,7 +1439,7 @@ def execute_auto_list(
         "otp_generated_count": otp_generated_count,
         "skipped_count": len(skipped),
         "skipped": skipped[:200],
-        "unit_cost": clean_cost,
+        "unit_cost": eff_unit_cost,
         "bound_card_ids": sum(1 for it in to_push if int(it["id"]) in listed_set and it["email"].lower() in email_to_card_id),
     }
     if circuit_break_exc is not None:
@@ -1277,7 +1491,7 @@ def _sync_account_order_snapshot_in_conn(
     payload["sale_fee"] = _round_money(allocated_fee)
     payload["sale_net_income"] = _round_money(allocated_income)
     payload["sale_price"] = _round_money(allocated_income + allocated_fee)
-    # 绝不把 goods_default 兜底成本固化写死到 accounts.payload.sale_cost，确保后续修改商品默认成本仍能生效重算
+    # 订单明细的默认兜底成本由 wzyp_order_items 快照保留，不覆盖 accounts.payload.sale_cost
     payload["sale_profit"] = _opt_money(allocated_profit)
     payload["sale_refunded"] = bool(refunded)
     payload["updated_at"] = now
@@ -1287,8 +1501,19 @@ def _sync_account_order_snapshot_in_conn(
     )
 
 
-def recalculate_order_profit_in_conn(conn, trade_no: str, *, now: str) -> dict[str, Any] | None:
-    """根据当前账号成本/商品默认成本/退款处置，精准重算单笔订单及关联账号的利润快照。"""
+def recalculate_order_profit_in_conn(
+    conn,
+    trade_no: str,
+    *,
+    now: str,
+    fill_missing_cost: float | None = None,
+) -> dict[str, Any] | None:
+    """根据当前账号成本/已快照默认成本/退款处置，精准重算单笔订单及关联账号的利润快照。
+
+    历史成本不可变原则：
+    - 已写入快照的 `goods_default` 明细成本不会被后续新的 `wzyp_goods.default_cost` 覆写；
+    - 仅缺失成本的新单（按订单时间查询历史生效成本）或显式传入 `fill_missing_cost` 补录缺失项时才会填充默认成本。
+    """
     order = conn.execute("SELECT * FROM wzyp_orders WHERE trade_no = ?", (trade_no,)).fetchone()
     if order is None:
         return None
@@ -1302,8 +1527,9 @@ def recalculate_order_profit_in_conn(conn, trade_no: str, *, now: str) -> dict[s
     parent_amount = _round_money(order["parent_amount"]) if parent_id > 0 else 0.0
     base_net_income = _round_money(max(0.0, total_amount - fee - parent_amount))
 
-    g_row = conn.execute("SELECT default_cost FROM wzyp_goods WHERE goods_id = ?", (goods_id,)).fetchone()
-    goods_default_cost = _opt_money(g_row["default_cost"]) if g_row else None
+    order_ts = int(order["create_time"] or order["success_time"] or 0)
+    hist_default_cost = resolve_goods_default_cost_for_ts_in_conn(conn, goods_id, order_ts)
+    fallback_cost_for_missing = _opt_money(fill_missing_cost) if fill_missing_cost is not None else hist_default_cost
 
     items = conn.execute(
         "SELECT * FROM wzyp_order_items WHERE trade_no = ? ORDER BY item_index ASC",
@@ -1329,7 +1555,7 @@ def recalculate_order_profit_in_conn(conn, trade_no: str, *, now: str) -> dict[s
         cur_source = str(it["cost_source"] or "missing")
         cur_cost = _opt_money(it["unit_cost"])
 
-        # 优先读取最新账号上的成本（除非单条订单明细是手动改过的 manual 成本且无账号）
+        # 优先级：账号固化成本 > 订单手工成本 > 已快照的商品默认成本 > 缺失项兜底（显式补录或按订单时间查历史默认成本）
         eff_cost = cur_cost
         eff_source = cur_source
         if acc_id is not None:
@@ -1344,8 +1570,11 @@ def recalculate_order_profit_in_conn(conn, trade_no: str, *, now: str) -> dict[s
             elif cur_source == "manual" and cur_cost is not None:
                 eff_cost = cur_cost
                 eff_source = "manual"
-            elif goods_default_cost is not None:
-                eff_cost = goods_default_cost
+            elif cur_source == "goods_default" and cur_cost is not None:
+                eff_cost = cur_cost
+                eff_source = "goods_default"
+            elif fallback_cost_for_missing is not None:
+                eff_cost = fallback_cost_for_missing
                 eff_source = "goods_default"
             else:
                 eff_cost = None
@@ -1354,8 +1583,11 @@ def recalculate_order_profit_in_conn(conn, trade_no: str, *, now: str) -> dict[s
             if cur_source == "manual" and cur_cost is not None:
                 eff_cost = cur_cost
                 eff_source = "manual"
-            elif goods_default_cost is not None:
-                eff_cost = goods_default_cost
+            elif cur_source == "goods_default" and cur_cost is not None:
+                eff_cost = cur_cost
+                eff_source = "goods_default"
+            elif fallback_cost_for_missing is not None:
+                eff_cost = fallback_cost_for_missing
                 eff_source = "goods_default"
             else:
                 eff_cost = None
@@ -1410,11 +1642,14 @@ def recalculate_order_profit_in_conn(conn, trade_no: str, *, now: str) -> dict[s
                 update_status_to_sold=(remote_status == 1),
             )
 
-    # 若订单本身没有任何卡密明细（极端情况），仍按 quantity 估算默认成本
+    # 若订单本身没有任何卡密明细（极端情况），保留已有快照成本，仅缺失时估算
     if not items and remote_status == 1:
         qty = max(1, int(order["quantity"] or 1))
-        if goods_default_cost is not None:
-            total_cost = _round_money(goods_default_cost * qty)
+        if str(order["cost_source"] or "") == "default_fallback" and int(order["missing_cost_count"] or 0) == 0:
+            total_cost = _round_money(order["total_cost"])
+            fallback_count = qty
+        elif fallback_cost_for_missing is not None:
+            total_cost = _round_money(fallback_cost_for_missing * qty)
             fallback_count = qty
         else:
             missing_cost_count = qty
@@ -2148,10 +2383,15 @@ def run_sync(
                     stock_complete = True
                 stock_checked += len(unsold_cards)
                 unsold_email_map: dict[str, int] = {}
+                unsold_create_ts_map: dict[str, int] = {}
                 for card in unsold_cards:
                     em = sale_ext.extract_email_from_line(str(card.get("secret") or ""))
                     if em:
                         unsold_email_map[em] = int(card.get("id") or 0)
+                        try:
+                            unsold_create_ts_map[em] = int(card.get("create_time") or 0)
+                        except (TypeError, ValueError):
+                            unsold_create_ts_map[em] = 0
 
                 now_step = d._now()
                 missing_candidates: list[dict[str, Any]] = []
@@ -2162,15 +2402,24 @@ def run_sync(
                         acc = _match_account_by_email_in_conn(conn, em)
                         if not acc:
                             continue
+                        card_create_ts = int(unsold_create_ts_map.get(em) or 0)
                         if acc["sale_status"] == sale_ext.SALE_STATUS_LISTED:
-                            # 刷新绑定的 card_id 并清除过期的 missing_from_shop 差异
+                            # 刷新绑定的 card_id / goods_id，若尚未固化成本则按卡密上架时间固化历史默认成本
                             rec_p = conn.execute("SELECT payload FROM accounts WHERE id = ?", (acc["id"],)).fetchone()
                             if rec_p:
                                 payload = json.loads(rec_p["payload"] or "{}")
-                                if payload.get("sale_card_id") != remote_cid or payload.get("sale_goods_id") != gid:
+                                need_meta = payload.get("sale_card_id") != remote_cid or payload.get("sale_goods_id") != gid
+                                snap_cost = (
+                                    resolve_goods_default_cost_for_ts_in_conn(conn, gid, card_create_ts)
+                                    if _opt_money(payload.get("sale_cost")) is None
+                                    else None
+                                )
+                                if need_meta or snap_cost is not None:
                                     payload["sale_card_id"] = remote_cid or payload.get("sale_card_id")
                                     payload["sale_goods_id"] = gid
                                     payload["sale_goods_name"] = gname
+                                    if snap_cost is not None:
+                                        payload["sale_cost"] = snap_cost
                                     payload["updated_at"] = now_step
                                     conn.execute(
                                         "UPDATE accounts SET updated_at = ?, payload = ? WHERE id = ?",
@@ -2193,6 +2442,7 @@ def run_sync(
                                 remote_card_id=remote_cid or None,
                                 detail={
                                     "remote_card_id": remote_cid,
+                                    "card_create_time": card_create_ts,
                                     "reason": "卡网在售库存中发现该账号，但本地仍为「未上架」（可能为手动上架）",
                                 },
                                 now=now_step,
@@ -2499,7 +2749,12 @@ def resolve_discrepancy(
             if act != "adopt_listed":
                 raise WzypConfigError("untracked_on_shop 仅支持 adopt_listed / ignore")
             g_row = conn.execute("SELECT price, default_cost FROM wzyp_goods WHERE goods_id = ?", (gid,)).fetchone()
-            eff_cost = clean_cost if should_cost else (_opt_money(g_row["default_cost"]) if g_row else None)
+            try:
+                disc_detail = json.loads(rec["detail_json"] or "{}")
+            except Exception:
+                disc_detail = {}
+            card_create_ts = int(disc_detail.get("card_create_time") or 0) if isinstance(disc_detail, dict) else 0
+            eff_cost = clean_cost if should_cost else resolve_goods_default_cost_for_ts_in_conn(conn, gid, card_create_ts)
             listed_price = _round_money(g_row["price"]) if g_row else 0.0
             if acc_id:
                 sale_ext.apply_unified_sale_status_in_conn(

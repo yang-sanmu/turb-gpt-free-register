@@ -226,6 +226,7 @@ def _ensure_ban_schema_locked(db_module, *, force: bool = False) -> None:
                 stock_cleanup_error TEXT NOT NULL DEFAULT '',
                 stock_cleaned_at TEXT NOT NULL DEFAULT '',
                 manual_loss_cost REAL,
+                snapshot_loss_cost REAL,
                 raw_meta_json TEXT NOT NULL DEFAULT '{}',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
@@ -288,6 +289,10 @@ def _ensure_ban_schema_locked(db_module, *, force: bool = False) -> None:
             );
             """
         )
+        # 兼容已有数据库增量补齐 snapshot_loss_cost 列
+        ev_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(ban_email_events)").fetchall()}
+        if "snapshot_loss_cost" not in ev_cols:
+            conn.execute("ALTER TABLE ban_email_events ADD COLUMN snapshot_loss_cost REAL")
     _SCHEMA_PATH = active_path
 
 
@@ -1087,6 +1092,8 @@ def _persist_deleted_cards_for_emails(
                 goods_deleted_counts[int(it["goods_id"])] = goods_deleted_counts.get(int(it["goods_id"]), 0) + 1
             for idx, ev in enumerate(ev_rows):
                 if idx == 0:
+                    ev_ban_ts = int(ev.get("ban_ts") or 0)
+                    snap_cost = shop_ext.resolve_goods_default_cost_for_ts_in_conn(conn, fgid, ev_ban_ts)
                     conn.execute(
                         """
                         UPDATE ban_email_events
@@ -1095,6 +1102,7 @@ def _persist_deleted_cards_for_emails(
                             deleted_goods_id = ?,
                             deleted_goods_name = ?,
                             deleted_card_ids_json = ?,
+                            snapshot_loss_cost = COALESCE(snapshot_loss_cost, ?),
                             stock_cleanup_error = '',
                             stock_cleaned_at = ?,
                             updated_at = ?
@@ -1105,6 +1113,7 @@ def _persist_deleted_cards_for_emails(
                             fgid,
                             fgname,
                             json.dumps([{"goods_id": x["goods_id"], "card_id": x["card_id"]} for x in dels], ensure_ascii=False),
+                            snap_cost,
                             now_done,
                             now_done,
                             int(ev["id"]),
@@ -1780,7 +1789,7 @@ def compute_unsold_ban_loss_in_conn(
         """
         SELECT id, cloudmail_email_id, target_email, account_id, subject, case_id,
                ban_ts, ban_at_local, ban_date, stock_cleanup_status, stock_deleted_count,
-               deleted_goods_id, deleted_goods_name, manual_loss_cost
+               deleted_goods_id, deleted_goods_name, manual_loss_cost, snapshot_loss_cost
         FROM ban_email_events
         ORDER BY CASE WHEN ban_ts > 0 THEN ban_ts ELSE 9999999999 END ASC, id ASC
         """
@@ -1812,6 +1821,7 @@ def compute_unsold_ban_loss_in_conn(
                 "deleted_goods_id": int(r["deleted_goods_id"] or 0),
                 "deleted_goods_name": str(r["deleted_goods_name"] or ""),
                 "manual_loss_cost": _opt_money(r["manual_loss_cost"]),
+                "snapshot_loss_cost": _opt_money(r["snapshot_loss_cost"]),
             }
         else:
             rec["stock_deleted_count"] += int(r["stock_deleted_count"] or 0)
@@ -1820,6 +1830,8 @@ def compute_unsold_ban_loss_in_conn(
                 rec["deleted_goods_name"] = str(r["deleted_goods_name"] or "")
             if rec["manual_loss_cost"] is None and r["manual_loss_cost"] is not None:
                 rec["manual_loss_cost"] = _opt_money(r["manual_loss_cost"])
+            if rec["snapshot_loss_cost"] is None and r["snapshot_loss_cost"] is not None:
+                rec["snapshot_loss_cost"] = _opt_money(r["snapshot_loss_cost"])
             if rec["stock_cleanup_status"] != "deleted" and str(r["stock_cleanup_status"]) == "deleted":
                 rec["stock_cleanup_status"] = "deleted"
 
@@ -1902,6 +1914,7 @@ def compute_unsold_ban_loss_in_conn(
             "deleted_goods_id": int(pl.get("sale_goods_id") or 0) if pl.get("ban_stock_deleted") else 0,
             "deleted_goods_name": str(pl.get("sale_goods_name") or "") if pl.get("ban_stock_deleted") else "",
             "manual_loss_cost": None,
+            "snapshot_loss_cost": None,
         }
 
     banned_total_count = 0
@@ -1956,7 +1969,7 @@ def compute_unsold_ban_loss_in_conn(
             continue
 
         banned_unsold_count += 1
-        # 成本优先级：手工覆盖 -> 账号成本 -> 所属商品默认成本 -> 全局 Plus 默认兜底成本 -> 缺失
+        # 成本优先级：手工覆盖 -> 账号固化成本 -> 删库/封号快照成本 -> 封号时间点历史商品默认成本 -> 全局 Plus 默认兜底成本 -> 缺失
         cost_val: float | None = None
         cost_source = "missing"
         if rec["manual_loss_cost"] is not None:
@@ -1965,14 +1978,20 @@ def compute_unsold_ban_loss_in_conn(
         elif pl is not None and _opt_money(pl.get("sale_cost")) is not None:
             cost_val = _opt_money(pl.get("sale_cost"))
             cost_source = "account"
-        elif eff_goods_id > 0 and (goods_map.get(eff_goods_id) or {}).get("default_cost") is not None:
-            cost_val = goods_map[eff_goods_id]["default_cost"]
+        elif rec.get("snapshot_loss_cost") is not None:
+            cost_val = rec["snapshot_loss_cost"]
             cost_source = "goods_default"
-        elif is_plus and default_plus_cost is not None:
-            cost_val = default_plus_cost
-            cost_source = "default_plus"
-        else:
-            ban_missing_cost_count += 1
+        elif eff_goods_id > 0:
+            hist_g_cost = shop_ext.resolve_goods_default_cost_for_ts_in_conn(conn, eff_goods_id, int(rec["ban_ts"] or 0))
+            if hist_g_cost is not None:
+                cost_val = hist_g_cost
+                cost_source = "goods_default"
+        if cost_val is None:
+            if is_plus and default_plus_cost is not None:
+                cost_val = default_plus_cost
+                cost_source = "default_plus"
+            else:
+                ban_missing_cost_count += 1
 
         loss_amount = _round_money(cost_val) if cost_val is not None else 0.0
         ban_loss = _round_money(ban_loss + loss_amount)

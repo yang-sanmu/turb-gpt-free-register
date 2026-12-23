@@ -854,9 +854,10 @@ class WzypShopWorkflowTest(unittest.TestCase):
         self.assertIsNone(db.get_account(1).get("sale_cost"))
         self.assertEqual(shop.get_profit_stats(db_module=db)["kpi"]["net_profit"], 8.0)
 
-        # Updating product default_cost 2.0 -> 3.5 MUST immediately recalculate order profit from 8.0 -> 6.5
-        shop.update_goods_config(1054497, default_cost=3.5, db_module=db)
-        self.assertEqual(shop.get_profit_stats(db_module=db)["kpi"]["net_profit"], 6.5)
+        # Updating product default_cost 2.0 -> 3.5 MUST NOT alter previously sold order profit (stays 8.0)
+        upd_res = shop.update_goods_config(1054497, default_cost=3.5, db_module=db)
+        self.assertEqual(upd_res["recalculated_orders"], 0)
+        self.assertEqual(shop.get_profit_stats(db_module=db)["kpi"]["net_profit"], 8.0)
 
         # 2) Reverting sold -> unlisted clears stale sale_trade_no/sale_profit while preserving explicit sale_cost
         sale_ext.update_accounts_sale_cost_by_ids(db, account_ids=[1], sale_cost=4.0)
@@ -1030,6 +1031,217 @@ class WzypShopWorkflowTest(unittest.TestCase):
             self.assertEqual(inc["new_orders"], 1)
             ord_recent = next(o for o in shop.get_profit_stats(db_module=db)["orders"] if o["trade_no"] == "LD_CROSS_MIDNIGHT")
             self.assertFalse(ord_recent["finalized"])
+
+    def test_cost_change_only_applies_to_new_listings_and_never_alters_past_profit(self):
+        fake = _FakeWzypClient()
+        shop.refresh_goods_catalog(db_module=db, client=fake)
+
+        # 1) 初始无默认成本时同步一笔缺失成本的历史订单 LD_MISSING
+        t_miss = int(datetime(2026, 12, 20, 9, 0, 0).timestamp())
+        fake.orders_list = [
+            {
+                "trade_no": "LD_MISSING",
+                "goods_name": "TEST",
+                "quantity": 1,
+                "sendout": 1,
+                "total_amount": 10.0,
+                "status": 1,
+                "create_time": t_miss,
+                "success_time": t_miss + 10,
+                "goods": {"id": 1054497, "goods_key": "h0gdzc"},
+            }
+        ]
+        fake.order_details["LD_MISSING"] = {
+            "trade_no": "LD_MISSING",
+            "goods_name": "TEST",
+            "goods": {"id": 1054497, "goods_key": "h0gdzc"},
+            "quantity": 1,
+            "sendout": 1,
+            "total_amount": 10.0,
+            "fee": 0.0,
+            "fee_payer": 1,
+            "status": 1,
+            "create_time": t_miss,
+            "success_time": t_miss + 10,
+            "response": {"cards": ["unmatched_missing@example.com---PW---TOTP---https://otp.example.test/m"]},
+        }
+        shop.run_sync(trigger="manual", sync_stock=False, db_module=db, client=fake, now_ts=t_miss + 60)
+        st_miss = shop.get_profit_stats(db_module=db)
+        self.assertEqual(st_miss["orders"][0]["cost_source"], "missing")
+        self.assertEqual(st_miss["orders"][0]["total_cost"], 0.0)
+
+        # 2) 设置初始默认成本 2.0（仅保存不回填）；此时：
+        #    - 上架账号 #1（留空成本 -> 上架时固化为 2.0）
+        #    - 将账号 #6 清空 sale_cost 模拟旧版本遗留在售且 sale_cost=NULL 的老库存
+        #    - 同步一笔走 goods_default=2.0 的已售订单 LD_OLD_SOLD
+        sale_ext.update_accounts_sale_cost_by_ids(db, account_ids=[6], sale_cost=None)
+        shop.update_goods_config(1054497, default_cost=2.0, db_module=db)
+        shop.execute_auto_list(
+            account_ids=[1],
+            goods_id=1054497,
+            unit_cost=None,
+            auto_generate_otp=False,
+            db_module=db,
+            client=fake,
+        )
+        self.assertEqual(db.get_account(1)["sale_cost"], 2.0)
+        self.assertIsNone(db.get_account(6).get("sale_cost"))
+
+        t_old_sold = int(datetime(2026, 12, 21, 10, 0, 0).timestamp())
+        fake.orders_list.append({
+            "trade_no": "LD_OLD_SOLD",
+            "goods_name": "TEST",
+            "quantity": 1,
+            "sendout": 1,
+            "total_amount": 10.0,
+            "status": 1,
+            "create_time": t_old_sold,
+            "success_time": t_old_sold + 10,
+            "goods": {"id": 1054497, "goods_key": "h0gdzc"},
+        })
+        fake.order_details["LD_OLD_SOLD"] = {
+            "trade_no": "LD_OLD_SOLD",
+            "goods_name": "TEST",
+            "goods": {"id": 1054497, "goods_key": "h0gdzc"},
+            "quantity": 1,
+            "sendout": 1,
+            "total_amount": 10.0,
+            "fee": 0.0,
+            "fee_payer": 1,
+            "status": 1,
+            "create_time": t_old_sold,
+            "success_time": t_old_sold + 10,
+            "response": {"cards": ["unmatched_old@example.com---PW---TOTP---https://otp.example.test/o"]},
+        }
+        shop.run_sync(trigger="manual", sync_stock=False, db_module=db, client=fake, now_ts=t_old_sold + 60)
+        ord_map_1 = {o["trade_no"]: o for o in shop.get_profit_stats(db_module=db)["orders"]}
+        self.assertEqual(ord_map_1["LD_OLD_SOLD"]["total_cost"], 2.0)
+        self.assertEqual(ord_map_1["LD_OLD_SOLD"]["profit"], 8.0)
+        self.assertEqual(ord_map_1["LD_MISSING"]["cost_source"], "missing")
+
+        # 3) 修改商品默认成本 2.0 -> 5.0：
+        #    - 历史订单 LD_OLD_SOLD 利润保持 8.0 不变
+        #    - 遗留在售老库存 #6 自动冻结旧成本 2.0
+        #    - 缺失成本订单 LD_MISSING 在未点「补缺失」时保持原状
+        res_sync_only = shop.update_goods_config(1054497, sync_enabled=True, default_cost=2.0, db_module=db)
+        self.assertFalse(res_sync_only["cost_changed"])
+        res_chg = shop.update_goods_config(1054497, default_cost=5.0, db_module=db)
+        self.assertTrue(res_chg["cost_changed"])
+        self.assertEqual(res_chg["recalculated_orders"], 0)
+        self.assertEqual(res_chg["frozen_listed_accounts"], 1)
+        self.assertEqual(db.get_account(1)["sale_cost"], 2.0)
+        self.assertEqual(db.get_account(6)["sale_cost"], 2.0)
+        ord_map_2 = {o["trade_no"]: o for o in shop.get_profit_stats(db_module=db)["orders"]}
+        self.assertEqual(ord_map_2["LD_OLD_SOLD"]["total_cost"], 2.0)
+        self.assertEqual(ord_map_2["LD_OLD_SOLD"]["profit"], 8.0)
+        self.assertEqual(ord_map_2["LD_MISSING"]["cost_source"], "missing")
+
+        # 3b) 改价前手动上传到卡网的未纳管卡密（#5，create_time 早于改价）在改价后通过差异纳管（留空成本）仍按旧成本 2.0
+        t_card_before = int(datetime(2026, 12, 21, 11, 0, 0).timestamp())
+        fake.unsold_cards[1054497].append({
+            "id": 777005,
+            "secret": "manual@example.com---PW5---TOTP5555---https://otp.example.test/v5",
+            "status": 0,
+            "first": 0,
+            "create_time": t_card_before,
+        })
+        shop.run_sync(trigger="manual", sync_stock=True, db_module=db, client=fake, now_ts=int(datetime.now().timestamp()) + 10)
+        disc_5 = next(
+            d for d in shop.list_discrepancies(status="pending", db_module=db)
+            if d["kind"] == "untracked_on_shop" and d["account_id"] == 5
+        )
+        shop.resolve_discrepancy(disc_5["id"], action="adopt_listed", db_module=db)
+        self.assertEqual(db.get_account(5)["sale_cost"], 2.0)
+
+        # 4) 改价后新上架账号 #2（留空成本 -> 固化为新成本 5.0）
+        shop.execute_auto_list(
+            account_ids=[2],
+            goods_id=1054497,
+            unit_cost=None,
+            auto_generate_otp=True,
+            db_module=db,
+            client=fake,
+        )
+        self.assertEqual(db.get_account(2)["sale_cost"], 5.0)
+
+        # 5) 改价后：修改前上架的 #1 与老库存 #6 售出仍按旧成本 2.0；新上架的 #2 售出按新成本 5.0；
+        #    回补一笔改价前成交且未匹配账号的老单 LD_BACKFILL_OLD 按历史成本 2.0
+        t_after = int(datetime.now().timestamp()) + 120
+        t_before_chg = int(datetime(2026, 12, 21, 12, 0, 0).timestamp())
+        new_orders = [
+            ("LD_SOLD_OLD_1", t_after, "ready@example.com---PW1---TOTP1111---https://otp.example.test/v1"),
+            ("LD_SOLD_OLD_6", t_after + 5, "missing_on_shop@example.com---PW6---TOTP6666---https://otp.example.test/v6"),
+            ("LD_SOLD_NEW_2", t_after + 10, "needotp@example.com---PW2---TOTP2222---https://otp.example.test/v2"),
+            ("LD_BACKFILL_OLD", t_before_chg, "unmatched_bf@example.com---PW---TOTP---https://otp.example.test/bf"),
+            ("LD_UNMATCHED_NEW", t_after + 15, "unmatched_new@example.com---PW---TOTP---https://otp.example.test/un"),
+        ]
+        for tn, ts, card in new_orders:
+            fake.orders_list.append({
+                "trade_no": tn,
+                "goods_name": "TEST",
+                "quantity": 1,
+                "sendout": 1,
+                "total_amount": 10.0,
+                "status": 1,
+                "create_time": ts,
+                "success_time": ts + 1,
+                "goods": {"id": 1054497, "goods_key": "h0gdzc"},
+            })
+            fake.order_details[tn] = {
+                "trade_no": tn,
+                "goods_name": "TEST",
+                "goods": {"id": 1054497, "goods_key": "h0gdzc"},
+                "quantity": 1,
+                "sendout": 1,
+                "total_amount": 10.0,
+                "fee": 0.0,
+                "fee_payer": 1,
+                "status": 1,
+                "create_time": ts,
+                "success_time": ts + 1,
+                "response": {"cards": [card]},
+            }
+        shop.run_sync(
+            trigger="manual",
+            start_date="2026-12-20",
+            end_date=datetime.fromtimestamp(t_after + 60).strftime("%Y-%m-%d"),
+            sync_stock=False,
+            db_module=db,
+            client=fake,
+            now_ts=t_after + 60,
+        )
+        ord_map_3 = {o["trade_no"]: o for o in shop.get_profit_stats(db_module=db)["orders"]}
+        self.assertEqual(ord_map_3["LD_SOLD_OLD_1"]["total_cost"], 2.0)
+        self.assertEqual(ord_map_3["LD_SOLD_OLD_1"]["profit"], 8.0)
+        self.assertEqual(ord_map_3["LD_SOLD_OLD_6"]["total_cost"], 2.0)
+        self.assertEqual(ord_map_3["LD_SOLD_OLD_6"]["profit"], 8.0)
+        self.assertEqual(ord_map_3["LD_SOLD_NEW_2"]["total_cost"], 5.0)
+        self.assertEqual(ord_map_3["LD_SOLD_NEW_2"]["profit"], 5.0)
+        self.assertEqual(ord_map_3["LD_BACKFILL_OLD"]["total_cost"], 2.0)
+        self.assertEqual(ord_map_3["LD_BACKFILL_OLD"]["profit"], 8.0)
+        self.assertEqual(ord_map_3["LD_UNMATCHED_NEW"]["total_cost"], 5.0)
+        self.assertEqual(ord_map_3["LD_UNMATCHED_NEW"]["profit"], 5.0)
+
+        # 6) 清空默认成本 5.0 -> None，以及再改 6.0 并勾选「仅补缺失成本订单」：
+        #    仅补齐 LD_MISSING（成本=6.0），绝不改动 LD_OLD_SOLD / LD_BACKFILL_OLD / LD_SOLD_OLD_* / LD_SOLD_NEW_2
+        res_clr = shop.update_goods_config(1054497, default_cost=None, db_module=db)
+        self.assertEqual(res_clr["recalculated_orders"], 0)
+        ord_map_clr = {o["trade_no"]: o for o in shop.get_profit_stats(db_module=db)["orders"]}
+        self.assertEqual(ord_map_clr["LD_OLD_SOLD"]["profit"], 8.0)
+        self.assertEqual(ord_map_clr["LD_BACKFILL_OLD"]["profit"], 8.0)
+
+        res_fill = shop.update_goods_config(1054497, default_cost=6.0, apply_missing_orders=True, db_module=db)
+        self.assertEqual(res_fill["recalculated_orders"], 1)
+        ord_map_4 = {o["trade_no"]: o for o in shop.get_profit_stats(db_module=db)["orders"]}
+        self.assertEqual(ord_map_4["LD_MISSING"]["total_cost"], 6.0)
+        self.assertEqual(ord_map_4["LD_MISSING"]["profit"], 4.0)
+        self.assertEqual(ord_map_4["LD_OLD_SOLD"]["total_cost"], 2.0)
+        self.assertEqual(ord_map_4["LD_OLD_SOLD"]["profit"], 8.0)
+        self.assertEqual(ord_map_4["LD_BACKFILL_OLD"]["total_cost"], 2.0)
+        self.assertEqual(ord_map_4["LD_SOLD_OLD_1"]["total_cost"], 2.0)
+        self.assertEqual(ord_map_4["LD_SOLD_OLD_6"]["total_cost"], 2.0)
+        self.assertEqual(ord_map_4["LD_SOLD_NEW_2"]["total_cost"], 5.0)
+        self.assertEqual(ord_map_4["LD_UNMATCHED_NEW"]["total_cost"], 5.0)
 
 
 if __name__ == "__main__":

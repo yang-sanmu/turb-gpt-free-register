@@ -743,7 +743,7 @@
       <div class="wz-card-head">
         <div>
           <h2>链动小铺商品与成本配置</h2>
-          <p class="wz-sub" style="margin-bottom:0;">勾选哪些商品参与自动同步和统计；设置商品默认单号成本后，自动上架会自动带入，并可一键回填历史缺失成本的订单。</p>
+          <p class="wz-sub" style="margin-bottom:0;">勾选哪些商品参与自动同步和统计；修改商品默认单号成本<strong>仅对之后新上架生效</strong>，修改前已上架库存与历史已售订单利润保持旧成本不变；如需仅补全历史缺失成本订单可点「保存并补缺失」。</p>
         </div>
         <button type="button" class="wz-btn wz-btn--primary" id="wzypBtnRefreshGoodsCatalog">从链动小铺刷新商品目录</button>
       </div>
@@ -1192,8 +1192,8 @@
         <td><input type="number" class="wz-inline-input wz-g-def-cost" min="0" max="1000000" step="0.01" placeholder="未设" value="${g.default_cost !== null && g.default_cost !== undefined ? _esc(g.default_cost) : ''}"></td>
         <td>
           <div class="wz-actions">
-            <button type="button" class="wz-btn wz-btn--sm wz-btn--primary wz-g-save-btn">保存</button>
-            <button type="button" class="wz-btn wz-btn--sm wz-g-backfill-btn" title="保存默认成本并立即重算该商品缺失成本的订单利润">保存并重算</button>
+            <button type="button" class="wz-btn wz-btn--sm wz-btn--primary wz-g-save-btn" title="仅保存为新上架默认成本，不改变修改前已上架库存及历史已售利润">保存</button>
+            <button type="button" class="wz-btn wz-btn--sm wz-g-backfill-btn" title="保存默认成本，并仅补全该商品缺失成本的订单（不覆盖已有成本的历史订单）">保存并补缺失</button>
           </div>
         </td>
       </tr>
@@ -1215,7 +1215,14 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ sync_enabled: syncEn, default_cost: defaultCost, apply_missing_orders: applyMissing }),
           });
-          _toast(`商品 #${gid} 已保存` + (r.recalculated_orders ? `，已重算 ${r.recalculated_orders} 笔订单利润` : ''));
+          const parts = [
+            r.cost_changed
+              ? `商品 #${gid} 默认成本已更新（仅新上架生效，历史利润不变）`
+              : `商品 #${gid} 配置已保存`,
+          ];
+          if (r.frozen_listed_accounts) parts.push(`已锁定 ${r.frozen_listed_accounts} 个在售老库存沿用旧成本`);
+          if (r.recalculated_orders) parts.push(`已补全 ${r.recalculated_orders} 笔缺失成本订单`);
+          _toast(parts.join('，'));
           await _loadGoods(false);
           await _loadStatus();
         } catch (err) {

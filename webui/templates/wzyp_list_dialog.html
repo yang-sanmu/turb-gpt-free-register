@@ -212,7 +212,7 @@
       if (willCnt > 0 && unitCost !== null && Number.isFinite(unitCost) && unitCost >= 0) {
         footer.textContent = `预计上架 ${willCnt} 个账号，本批总成本 ¥${(willCnt * unitCost).toFixed(2)}`;
       } else if (willCnt > 0) {
-        footer.textContent = `预计上架 ${willCnt} 个账号（未填成本时，同步后将回退商品默认成本或待补录）`;
+        footer.textContent = `预计上架 ${willCnt} 个账号（未填成本时，上架时将按商品当前默认成本固化记录）`;
       } else {
         footer.textContent = '暂无符合条件的待上架账号';
       }
