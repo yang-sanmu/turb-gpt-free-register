@@ -29,6 +29,7 @@ from core.task_control import sleep as _task_sleep
 logger = logging.getLogger(__name__)
 
 _DEFAULT_PAGE_SIZE = 50
+_SHARED_START_BUCKET_SEC = 120
 _MAX_CACHE_TTL = 2.0
 _MAX_BUFFER_MAILS = 300
 _MAX_INCREMENTAL_AGE_SEC = 600.0
@@ -146,6 +147,12 @@ def _safe_int_id(mail: dict[str, Any]) -> int:
     except (TypeError, ValueError):
         return 0
     return val if val > 0 else 0
+
+
+def _bucket_start_time(unix_ts: float, bucket_seconds: int = _SHARED_START_BUCKET_SEC) -> str:
+    step = max(1, int(bucket_seconds))
+    aligned = max(0.0, (int(unix_ts) // step) * step)
+    return datetime.fromtimestamp(aligned, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _shift_utc_seconds(utc_str: str, delta_seconds: int) -> str:
@@ -345,12 +352,19 @@ def _fetch_mails_for_pattern(
             covered_start = start_time
             if (evicted or truncated) and oldest_utc and oldest_utc > covered_start:
                 covered_start = oldest_utc
+            keep_prev_id = (
+                bool(start_time)
+                and prev_entry is not None
+                and (now_mono - prev_entry["fetched_mono"]) < _MAX_INCREMENTAL_AGE_SEC
+            )
+            prev_last_id = int(prev_entry["last_id"]) if keep_prev_id else 0
+            prev_last_utc = prev_entry["last_utc"] if keep_prev_id else ""
             with _CACHE_LOCK:
                 _CACHE[cache_key] = {
                     "fetched_mono": time.monotonic(),
                     "covered_start": covered_start,
-                    "last_id": highest_id,
-                    "last_utc": highest_utc,
+                    "last_id": max(prev_last_id, highest_id),
+                    "last_utc": highest_utc or prev_last_utc,
                     "mails": merged,
                 }
             return list(merged)
@@ -404,8 +418,8 @@ def fetch_latest_otp(
         raise ICloudMailError("iCloud (CloudMail) 取码缺少邮箱地址")
 
     after_ts = float(after_ts if after_ts is not None else time.time())
-    # 查询窗口固定在本次请求前 60 秒，后续重试仍能看到同一批邮件。
-    start_time = datetime.fromtimestamp(after_ts - 60, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    # 将查询起点向下对齐到 120s 桶，避免同批次并发线程因 after_ts 相差几秒频繁击穿共享缓存。
+    start_time = _bucket_start_time(after_ts - 60)
     if max_wait is None:
         max_wait = max(
             int(getattr(_email_cfg, "OTP_MAX_WAIT", 90) or 90),

@@ -108,7 +108,7 @@ class ICloudCloudMailExtTests(unittest.TestCase):
         path, body = mock_req.call_args.args
         self.assertEqual(path, "/api/public/emailList")
         self.assertEqual(body["toEmail"], "icloud-%@zhiaojiyun.com")
-        self.assertEqual(body["startTime"], "2026-12-11 06:29:00")
+        self.assertEqual(body["startTime"], "2026-12-11 06:28:00")
         self.assertEqual(body["type"], 0)
         self.assertEqual(body["isDel"], 0)
 
@@ -140,7 +140,7 @@ class ICloudCloudMailExtTests(unittest.TestCase):
         self.assertEqual(otp, "999888")
         # Empty pattern omits toEmail so all received messages are searched.
         self.assertNotIn("toEmail", mock_req.call_args.args[1])
-        self.assertEqual(mock_req.call_args.args[1]["startTime"], "2026-12-11 06:29:50")
+        self.assertEqual(mock_req.call_args.args[1]["startTime"], "2026-12-11 06:28:00")
 
     def test_cached_time_range_must_cover_requested_start(self):
         with patch.multiple(email_cfg, CLOUDMAIL_API_BASE="https://mail.example.test", CLOUDMAIL_AUTH_TOKEN="test"), \
@@ -344,6 +344,86 @@ class ICloudCloudMailExtTests(unittest.TestCase):
             )
         self.assertEqual(len(calls), 3)
         self.assertNotIn("afterEmailId", calls[2])
+
+    def test_staggered_after_ts_within_bucket_shares_cache_without_cache_bust(self):
+        # Thread 1 starts later (06:30:55) and populates cache; Thread 2 starts earlier (06:30:10)
+        # within the same 120s bucket (after_ts - 60 -> 06:29:55 / 06:29:10, both aligned to 06:28:00).
+        mails = [
+            _sample_mail(email_id=21, code="654321", create_time="2026-12-11 06:31:00", headers=REAL_PLUS_HEADERS),
+            _sample_mail(email_id=20, code="123456", create_time="2026-12-11 06:30:20", headers=REAL_BARE_HEADERS),
+        ]
+        ts_later = cloudmail_client._parse_time("2026-12-11 06:30:55")
+        ts_earlier = cloudmail_client._parse_time("2026-12-11 06:30:10")
+
+        with patch.multiple(
+            email_cfg,
+            CLOUDMAIL_API_BASE="https://mail.zhiaojiyun.com",
+            CLOUDMAIL_AUTH_TOKEN="tok-test",
+            OTP_POLL_INTERVAL=2,
+            OTP_SETTLE_SECONDS=0,
+        ), patch.multiple(
+            icloud_cfg,
+            ICLOUD_INBOX_BACKEND="cloudmail",
+            ICLOUD_CLOUDMAIL_TO_PATTERN="icloud-%@zhiaojiyun.com",
+        ), patch.object(cloudmail_client, "_request", return_value=mails) as mock_req:
+            otp_plus = icloud_client.fetch_latest_otp(
+                "lattes_swath5g+wuhek0yem@icloud.com",
+                after_ts=ts_later,
+                max_wait=5,
+                poll_interval=2,
+                settle_seconds=0,
+            )
+            otp_bare = icloud_client.fetch_latest_otp(
+                "lattes_swath5g@icloud.com",
+                after_ts=ts_earlier,
+                max_wait=5,
+                poll_interval=2,
+                settle_seconds=0,
+            )
+
+        self.assertEqual(otp_plus, "654321")
+        self.assertEqual(otp_bare, "123456")
+        self.assertEqual(mock_req.call_count, 1)
+        self.assertEqual(mock_req.call_args.args[1]["startTime"], "2026-12-11 06:28:00")
+
+    def test_earlier_bucket_refetch_preserves_higher_last_id(self):
+        m50 = _sample_mail(email_id=50, code="555555", create_time="2026-12-11 06:30:30", headers=REAL_BARE_HEADERS)
+        m40 = _sample_mail(email_id=40, code="444444", create_time="2026-12-11 06:28:30", headers=REAL_PLUS_HEADERS)
+        calls = []
+
+        def fake_request(path, body):
+            calls.append(dict(body))
+            if len(calls) == 1:
+                return [m50]
+            if len(calls) == 2:
+                # Earlier bucket refetch returns only older mail (or empty); last_id must not regress below 50
+                return [m40]
+            return []
+
+        fake_now = [100.0]
+        with patch.multiple(
+            email_cfg,
+            CLOUDMAIL_API_BASE="https://mail.zhiaojiyun.com",
+            CLOUDMAIL_AUTH_TOKEN="tok-test",
+        ), patch.object(cloudmail_client, "_request", side_effect=fake_request), patch.object(
+            ext.time, "monotonic", side_effect=lambda: fake_now[0]
+        ):
+            ext._fetch_mails_for_pattern(
+                "icloud-%@zhiaojiyun.com", start_time="2026-12-11 06:30:00", size=50, cache_ttl=2.0
+            )
+            # Earlier bucket triggers full refetch
+            ext._fetch_mails_for_pattern(
+                "icloud-%@zhiaojiyun.com", start_time="2026-12-11 06:28:00", size=50, cache_ttl=2.0
+            )
+            fake_now[0] = 103.0
+            # Next incremental poll must still send afterEmailId=50 (not 40)
+            ext._fetch_mails_for_pattern(
+                "icloud-%@zhiaojiyun.com", start_time="2026-12-11 06:28:00", size=50, cache_ttl=2.0
+            )
+
+        self.assertEqual(len(calls), 3)
+        self.assertNotIn("afterEmailId", calls[1])
+        self.assertEqual(calls[2]["afterEmailId"], 50)
 
 
 if __name__ == "__main__":
