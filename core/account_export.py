@@ -662,9 +662,15 @@ def _read_totp_info(session: BrowserSession, access_token: str) -> dict:
     return parse_auth_step_response(response, "mfa_info")
 
 
-def _totp_factor(info: dict) -> dict:
+def _totp_factor(info: dict, factor_id: str = "") -> dict:
     factors = info.get("factors")
     factor = factors.get("totp") if isinstance(factors, dict) else None
+    if isinstance(factor, list):
+        if factor_id:
+            matched = next((item for item in factor if isinstance(item, dict) and item.get("id") == factor_id), None)
+            if matched is not None:
+                return matched
+        factor = next((item for item in factor if isinstance(item, dict)), None)
     return factor if isinstance(factor, dict) else {}
 
 
@@ -682,7 +688,7 @@ def _try_inline_totp(session: BrowserSession, access_token: str) -> str | None:
         factors = info.get("factors")
         if info.get("mfa_enabled") and isinstance(factors, dict) and factors.get("totp"):
             if (pending and pending.get("factor_id") and pending.get("secret")
-                    and _totp_factor(info).get("id") == pending["factor_id"]):
+                    and _totp_factor(info, pending["factor_id"]).get("id") == pending["factor_id"]):
                 secret = pending["secret"]
                 session._pending_totp_enrollment = None
                 session._registration_totp_secret = secret
@@ -723,7 +729,7 @@ def _try_inline_totp(session: BrowserSession, access_token: str) -> str | None:
             raise
         except Exception:
             raise RuntimeError("TOTP 激活未确认，停止自动重绑") from None
-        if not (info.get("mfa_enabled") and _totp_factor(info).get("id") == factor_id):
+        if not (info.get("mfa_enabled") and _totp_factor(info, factor_id).get("id") == factor_id):
             status_code = getattr(getattr(exc, "response", None), "status_code", None)
             factors = info.get("factors")
             has_totp_factor = isinstance(factors, dict) and bool(factors.get("totp"))

@@ -482,6 +482,165 @@ class EmailChangeGuardExtTests(unittest.TestCase):
             self.assertIn("latest", text)
             self.assertLessEqual(len(text.encode("utf-8")), 512)
 
+    def test_verify_409_with_stale_me_settles_and_confirms_via_new_email_auth_login(self):
+        """复现 #11139/#11175：verify 返回 409 后 /me 短期缓存仍返回旧邮箱，延迟核验+Auth 登录可当场确认。"""
+        with tempfile.TemporaryDirectory() as td, patch.multiple(db, **_temp_storage(Path(td))):
+            acc_id = db.insert_account(
+                email="old11139@icloud.com",
+                access_token="valid-token",
+                email_source="icloud",
+                user_id="user-11139",
+            )
+            session = MagicMock()
+            session.proxy = "http://127.0.0.1:18089"
+            session.device_id = "dev-11139"
+            session.navigator_language.return_value = "en-US"
+            session.get_chatgpt_headers.return_value = {}
+            session.get.return_value = _mock_response(200, {"id": "user-11139", "email": "old11139@icloud.com"})
+
+            with patch.object(email_change_service, "_append_log"), \
+                 patch.object(email_change_guard_ext, "_VERIFY_SETTLE_DELAY_SECONDS", 0.0), \
+                 patch.object(email_change_service, "_new_session", return_value=session), \
+                 patch.object(email_change_service, "acquire_email_from_source", return_value="h27hxyt2iyk8@zhiaojiyun.com"), \
+                 patch.object(email_change_service, "_begin_change_with_optional_reauth", return_value=(session, "valid-token", 0.0, False)), \
+                 patch.object(email_change_service, "wait_for_otp", return_value="123456"), \
+                 patch.object(email_change_service, "_post", side_effect=RuntimeError("/backend-api/accounts/change_email/verify 返回 409: {'detail': 'Unknown error'}")), \
+                 patch.object(email_change_service, "email_material_line", return_value="h27hxyt2iyk8@zhiaojiyun.com"), \
+                 patch.object(email_change_guard_ext, "_confirm_changed_via_new_email_login", return_value={
+                     "outcome": "changed",
+                     "confirmed_email": "h27hxyt2iyk8@zhiaojiyun.com",
+                     "confirmed_source": "cloudmail",
+                     "live_session_info": {"accessToken": "fresh-11139", "user": {"id": "user-11139", "email": "h27hxyt2iyk8@zhiaojiyun.com"}},
+                     "session": session,
+                     "owns_session": False,
+                 }) as login_check, \
+                 patch.object(email_change_guard_ext, "complete_preconfirmed_live_check", return_value={"ok": True}) as complete_live, \
+                 patch.object(email_change_service, "release_email_if_unconsumed") as release:
+                queued = email_change_service.enqueue(acc_id, "cloudmail")
+                result = queued["future"].result(timeout=5)
+
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["email"], "h27hxyt2iyk8@zhiaojiyun.com")
+            # /me 仍返回旧邮箱时必须传 session=None 避免复用旧邮箱 Cookie
+            self.assertIsNone(login_check.call_args.args[0])
+            complete_live.assert_called_once()
+            release.assert_not_called()
+            self.assertEqual(db.get_account(acc_id)["email"], "h27hxyt2iyk8@zhiaojiyun.com")
+
+    def test_verify_500_unknown_error_stops_retry_and_preserves_candidate_if_still_propagating(self):
+        """复现 #11131：verify 返回 500 Unknown error 且 /me 暂未刷新时，不再盲目重发第 2 次 verify，且不回收候选邮箱。"""
+        with tempfile.TemporaryDirectory() as td, patch.multiple(db, **_temp_storage(Path(td))):
+            acc_id = db.insert_account(
+                email="old11131@icloud.com",
+                access_token="valid-token",
+                email_source="icloud",
+                user_id="user-11131",
+            )
+            session = MagicMock()
+            session.proxy = ""
+            session.device_id = "dev-11131"
+            session.navigator_language.return_value = "en-US"
+            session.get_chatgpt_headers.return_value = {}
+            session.get.return_value = _mock_response(200, {"id": "user-11131", "email": "old11131@icloud.com"})
+
+            with patch.object(email_change_service, "_append_log"), \
+                 patch.object(email_change_guard_ext, "_VERIFY_SETTLE_DELAY_SECONDS", 0.0), \
+                 patch.object(email_change_service, "_new_session", return_value=session), \
+                 patch.object(email_change_service, "acquire_email_from_source", return_value="x7aszunozxkd@522eeff.tech"), \
+                 patch.object(email_change_service, "_begin_change_with_optional_reauth", return_value=(session, "valid-token", 0.0, False)), \
+                 patch.object(email_change_service, "wait_for_otp", return_value="123456"), \
+                 patch.object(email_change_service, "_post", side_effect=RuntimeError("/backend-api/accounts/change_email/verify 返回 500: {'detail': 'Unknown error'}")) as post, \
+                 patch.object(email_change_guard_ext, "_confirm_changed_via_new_email_login", return_value={"outcome": "unchanged"}), \
+                 patch.object(email_change_service, "release_email_if_unconsumed") as release:
+                queued = email_change_service.enqueue(acc_id, "cloudmail")
+                result = queued["future"].result(timeout=5)
+
+            self.assertFalse(result["ok"])
+            self.assertEqual(post.call_count, 1)  # 不重复打第 2 次 verify
+            release.assert_not_called()  # 保留候选邮箱不回收
+            row = db.get_account(acc_id)
+            self.assertEqual(row["email_change_last_verify_email"], "x7aszunozxkd@522eeff.tech")
+            self.assertIn("x7aszunozxkd@522eeff.tech", row["email_change_error"])
+
+    def test_reauth_email_address_changed_recovers_from_historical_last_verify_email_when_old_token_revoked(self):
+        """复现 #11139/#11175 Round 3：旧 AT 已 401 失效时，利用 email_change_last_verify_email 登录核验自动找回。"""
+        with tempfile.TemporaryDirectory() as td, patch.multiple(db, **_temp_storage(Path(td))):
+            acc_id = db.insert_account(
+                email="old11175@icloud.com",
+                access_token="revoked-token",
+                email_source="icloud",
+                user_id="user-11175",
+            )
+            email_change_guard_ext.record_attempted_email(acc_id, "zcamxp120qtb@522eeff.tech", "cloudmail", stage="verify")
+
+            orig_session = MagicMock()
+            orig_session.proxy = ""
+            orig_session.device_id = "dev-orig"
+            orig_session.navigator_language.return_value = "en-US"
+            orig_session.get_chatgpt_headers.return_value = {}
+            orig_session.get.return_value = _mock_response(401, {"error": {"code": "token_revoked"}})
+
+            recovered_session = MagicMock()
+            recovered_session.proxy = ""
+            recovered_session.device_id = "dev-rec"
+
+            with patch.object(email_change_service, "_append_log"), \
+                 patch.object(email_change_service, "_new_session", return_value=orig_session), \
+                 patch.object(email_change_service, "acquire_email_from_source", return_value="unused_round3@522eeff.tech"), \
+                 patch.object(
+                     email_change_service,
+                     "_begin_change_with_optional_reauth",
+                     side_effect=openai_auth.EmailAddressChangedError("email_address_changed"),
+                 ), \
+                 patch.object(email_change_guard_ext, "_confirm_changed_via_new_email_login", return_value={
+                     "outcome": "changed",
+                     "confirmed_email": "zcamxp120qtb@522eeff.tech",
+                     "confirmed_source": "cloudmail",
+                     "live_session_info": {"accessToken": "at-11175", "user": {"id": "user-11175", "email": "zcamxp120qtb@522eeff.tech"}},
+                     "session": recovered_session,
+                     "owns_session": True,
+                 }) as login_check, \
+                 patch.object(email_change_service, "email_material_line", return_value="zcamxp120qtb@522eeff.tech"), \
+                 patch.object(email_change_guard_ext, "complete_preconfirmed_live_check", return_value={"ok": True}) as complete_live, \
+                 patch.object(email_change_service, "close_browser_session") as close_sess, \
+                 patch.object(email_change_service, "release_email_if_unconsumed") as release:
+                queued = email_change_service.enqueue(acc_id, "cloudmail")
+                result = queued["future"].result(timeout=5)
+
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["email"], "zcamxp120qtb@522eeff.tech")
+            self.assertEqual(login_check.call_args.kwargs["new_email"], "zcamxp120qtb@522eeff.tech")
+            complete_live.assert_called_once()
+            close_sess.assert_called_once_with(recovered_session)
+            release.assert_called_once()
+            self.assertEqual(release.call_args.args[0], "unused_round3@522eeff.tech")
+            row = db.get_account(acc_id)
+            self.assertEqual(row["email"], "zcamxp120qtb@522eeff.tech")
+            self.assertEqual(row["original_email"], "old11175@icloud.com")
+
+    def test_totp_factor_matches_list_shaped_mfa_info_response(self):
+        """复现 #7164/#9052/#9495：OpenAI /mfa_info 返回 factors.totp 为数组时正确匹配 factor_id。"""
+        from core import account_export
+
+        info = {
+            "mfa_enabled": True,
+            "native_default_factor_id": "6b21203f52fc81918b35dd72a61ec3f6",
+            "factors": {
+                "totp": [
+                    {"id": "other-id", "type": "totp"},
+                    {"id": "6b21203f52fc81918b35dd72a61ec3f6", "type": "totp"},
+                ],
+            },
+        }
+        self.assertEqual(
+            account_export._totp_factor(info, "6b21203f52fc81918b35dd72a61ec3f6").get("id"),
+            "6b21203f52fc81918b35dd72a61ec3f6",
+        )
+        self.assertEqual(account_export._totp_factor(info).get("id"), "other-id")
+        # 兼容旧版 dict 结构
+        legacy = {"factors": {"totp": {"id": "legacy-id"}}}
+        self.assertEqual(account_export._totp_factor(legacy, "legacy-id").get("id"), "legacy-id")
+
 
 if __name__ == "__main__":
     unittest.main()

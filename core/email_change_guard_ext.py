@@ -28,16 +28,19 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_MAX_LOG_BYTES = 65536
 _MAX_ATTEMPTED_EMAILS = 20
+_VERIFY_SETTLE_DELAY_SECONDS = 4.0
+_MAX_RECOVERY_CANDIDATES = 3
 _LOG_LOCK = threading.Lock()
 
 
 class VerifyReconciliationError(RuntimeError):
     """封装 verify 阶段异常及其预探测结果，避免重复探测或误回收新邮箱。"""
 
-    def __init__(self, original: Exception, *, probe: dict[str, Any] | None = None):
+    def __init__(self, original: Exception, *, probe: dict[str, Any] | None = None, settled: bool = False):
         super().__init__(str(original))
         self.original = original
         self.probe = probe
+        self.settled = bool(settled)
 
 
 def append_log_preserving_history(
@@ -153,6 +156,102 @@ def _is_http_status_error(exc: BaseException) -> int | None:
 
 def _is_business_false_error(exc: BaseException) -> bool:
     return isinstance(exc, RuntimeError) and "返回失败:" in str(exc or "")
+
+
+_NON_COMMITTING_VERIFY_MARKERS: tuple[str, ...] = (
+    "sensitive_action_cooldown",
+    "email_change_account_too_new",
+    "on hold for 24 hours",
+    "not allowed within 24 hours",
+    "wrong_code",
+    "invalid_code",
+    "expired_code",
+    "wrong_email_otp",
+    "invalid_email_otp",
+    "expired_email_otp",
+    "otp_expired",
+    "invalid_otp",
+    "incorrect code",
+    "email_already_in_use",
+    "already in use",
+    "invalid_email",
+    "same_email",
+    "reauth_required",
+    "recent login required",
+    "failed to verify change email eligibility",
+)
+
+_PRE_SEND_TRANSPORT_MARKERS: tuple[str, ...] = (
+    "ssl_connect",
+    "curl: (35)",
+    "curl: (7)",
+    "could not connect to server",
+    "failed to connect",
+    "connect tunnel failed",
+)
+
+
+def _is_non_committing_verify_error(exc: BaseException) -> bool:
+    low = str(exc or "").lower()
+    return any(marker in low for marker in _NON_COMMITTING_VERIFY_MARKERS)
+
+
+def _is_async_commit_suspect_error(exc: BaseException) -> bool:
+    """判断 verify 异常是否属于服务端可能已异步提交（但 /me 仍有缓存延迟）的类型。"""
+    if _is_non_committing_verify_error(exc):
+        return False
+    low = str(exc or "").lower()
+    if any(marker in low for marker in _PRE_SEND_TRANSPORT_MARKERS):
+        return False
+    status = _is_http_status_error(exc)
+    if status == 409:
+        return True
+    if status == 400 and "unknown error" in low:
+        return True
+    if status == 500:
+        return True
+    if status is None:
+        # 发出请求后读取响应阶段断连或超时（如 curl 28 / curl 56）
+        if any(marker in low for marker in ("timed out", "timeout", "curl: (28)", "curl: (56)", "curl: (52)", "connection closed", "connection reset")):
+            return True
+        if isinstance(exc, (TimeoutError, ConnectionError, OSError)):
+            return True
+    return False
+
+
+def _candidate_verify_emails(account: dict[str, Any], current_email: str) -> list[tuple[str, str]]:
+    """收集账号历史上提交过 verify 的候选新邮箱（按时间倒序去重）。"""
+    cur_low = str(current_email or "").strip().lower()
+    seen: set[str] = set()
+    candidates: list[tuple[str, str]] = []
+
+    def _add(email_val: Any, source_val: Any = "") -> None:
+        addr = str(email_val or "").strip()
+        low = addr.lower()
+        if not addr or low == cur_low or low in seen:
+            return
+        seen.add(low)
+        candidates.append((addr, str(source_val or "").strip().lower()))
+
+    last_v = str(account.get("email_change_last_verify_email") or "").strip()
+    attempted = account.get("email_change_attempted_emails")
+    entries = [e for e in attempted if isinstance(e, dict)] if isinstance(attempted, list) else []
+
+    if last_v:
+        matched_src = ""
+        for entry in reversed(entries):
+            if str(entry.get("email") or "").strip().lower() == last_v.lower():
+                matched_src = str(entry.get("source") or "").strip().lower()
+                break
+        _add(last_v, matched_src)
+
+    for entry in reversed(entries):
+        if str(entry.get("stage") or "").strip().lower() == "verify":
+            _add(entry.get("email"), entry.get("source"))
+    for entry in reversed(entries):
+        _add(entry.get("email"), entry.get("source"))
+
+    return candidates[:_MAX_RECOVERY_CANDIDATES]
 
 
 def probe_remote_email(
@@ -343,6 +442,7 @@ def confirm_verify_before_retry(
         log_fn=log_fn,
     )
     status = probe.get("status")
+    settled = False
     if status == "ok":
         remote_email = str(probe.get("email") or "").strip()
         if remote_email and remote_email.lower() != str(current_email or "").strip().lower():
@@ -361,25 +461,67 @@ def confirm_verify_before_retry(
                 "停止重试 verify"
             )
             return {"action": "stop_uncertain", "probe": probe}
+        if _is_async_commit_suspect_error(attempt_error):
+            if _VERIFY_SETTLE_DELAY_SECONDS > 0:
+                _emit(
+                    f"verify 出现疑似异步提交异常，/backend-api/me 可能存在延迟，等待 {_VERIFY_SETTLE_DELAY_SECONDS:g}s 后二次核验"
+                )
+                time.sleep(_VERIFY_SETTLE_DELAY_SECONDS)
+            settled = True
+            probe = probe_remote_email(
+                session,
+                account_id=account_id,
+                token=token,
+                fingerprint_email=current_email,
+                log_fn=log_fn,
+            )
+            status = probe.get("status")
+            if status == "ok":
+                remote_email = str(probe.get("email") or "").strip()
+                if remote_email and remote_email.lower() != str(current_email or "").strip().lower():
+                    if _user_id_matches(expected_user_id, str(probe.get("user_id") or "")) and not _belongs_to_other_account(account_id, remote_email):
+                        _emit(
+                            f"二次 /backend-api/me 核验确认服务端邮箱已变更为 {remote_email}，跳过重试并按换绑成功处理"
+                        )
+                        return {
+                            "action": "confirmed_changed",
+                            "confirmed_email": remote_email,
+                            "probe": probe,
+                        }
+                    return {"action": "stop_uncertain", "probe": probe, "settled": True}
+            elif status == "revoked":
+                _emit("二次 /backend-api/me 返回 401（旧 AT 已失效），停止重试 verify 并转入新邮箱核验")
+                return {"action": "stop_revoked", "probe": probe, "settled": True}
+            else:
+                _emit("二次 /backend-api/me 核验失败，停止重试 verify 以避免失步")
+                return {"action": "stop_uncertain", "probe": probe, "settled": True}
+
+    if status == "ok":
         if _is_business_false_error(attempt_error):
             _emit(f"/backend-api/me 确认邮箱仍为 {current_email}，且 verify 为业务返回失败，不重复提交")
-            return {"action": "stop_unchanged", "probe": probe}
+            return {"action": "stop_unchanged", "probe": probe, "settled": settled}
         http_status = _is_http_status_error(attempt_error)
+        if http_status == 500 and _is_async_commit_suspect_error(attempt_error):
+            _emit(
+                "verify 返回 HTTP 500 且二次 /backend-api/me 仍为旧邮箱，"
+                "停止重复提交 verify，转入新邮箱登录核验以排除服务端延迟"
+            )
+            return {"action": "stop_suspect", "probe": probe, "settled": settled}
         if http_status is not None and (http_status == 429 or http_status >= 500):
             _emit(
                 f"/backend-api/me 确认邮箱仍为 {current_email}；因本次为 HTTP {http_status}，"
                 "保留当前会话/出口重试 verify（避免切换 IP 触发 24h 冷却）"
             )
-            return {"action": "retry_same_session", "probe": probe}
+            return {"action": "retry_same_session", "probe": probe, "settled": settled}
         _emit(f"/backend-api/me 确认邮箱仍为 {current_email}，允许切会话重试 verify")
-        return {"action": "retry_new_session", "probe": probe}
+        return {"action": "retry_new_session", "probe": probe, "settled": settled}
 
     if status == "revoked":
         _emit("verify 异常后 /backend-api/me 返回 401（旧 AT 已失效），停止重试 verify 并转入新邮箱核验")
-        return {"action": "stop_revoked", "probe": probe}
+        return {"action": "stop_revoked", "probe": probe, "settled": settled}
 
     _emit("verify 异常后无法核验服务端邮箱状态，停止盲目重试 verify 以避免失步")
-    return {"action": "stop_uncertain", "probe": probe}
+    return {"action": "stop_uncertain", "probe": probe, "settled": settled}
 
 
 def _extract_account_password(account: dict[str, Any] | None) -> str:
@@ -596,6 +738,7 @@ def reconcile_after_verify_error(
     token: str,
     error: Exception,
     pre_probe: dict[str, Any] | None = None,
+    settled: bool = False,
     log_fn: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """`change_email/verify` 失败后的最终一致性核对。
@@ -622,6 +765,25 @@ def reconcile_after_verify_error(
         log_fn=log_fn,
     )
     status = probe.get("status")
+    is_suspect = _is_async_commit_suspect_error(error)
+
+    if status == "ok":
+        remote_email = str(probe.get("email") or "").strip()
+        if remote_email and remote_email.lower() == str(current_email or "").strip().lower() and is_suspect and not settled:
+            if _VERIFY_SETTLE_DELAY_SECONDS > 0:
+                _emit(
+                    f"verify 返回疑似异步提交异常，/backend-api/me 可能存在延迟，等待 {_VERIFY_SETTLE_DELAY_SECONDS:g}s 后二次核验"
+                )
+                time.sleep(_VERIFY_SETTLE_DELAY_SECONDS)
+            probe = probe_remote_email(
+                session,
+                account_id=account_id,
+                token=token,
+                fingerprint_email=current_email,
+                log_fn=log_fn,
+            )
+            status = probe.get("status")
+
     if status == "ok":
         remote_email = str(probe.get("email") or "").strip()
         if remote_email and remote_email.lower() != str(current_email or "").strip().lower():
@@ -647,6 +809,28 @@ def reconcile_after_verify_error(
                 "should_release_new_email": False,
                 "note": f"服务端 /me 返回 user_id 不匹配或目标邮箱归属冲突，已保留候选邮箱 {new_email} 未回收",
             }
+        if is_suspect:
+            _emit(
+                f"verify 返回疑似异步提交异常且 /backend-api/me 仍返回 {current_email}，"
+                f"改用干净会话尝试以新邮箱 {new_email} 登录 Auth 核验"
+            )
+            login_check = _confirm_changed_via_new_email_login(
+                None,
+                account=account,
+                current_email=current_email,
+                new_email=new_email,
+                source=source,
+                log_fn=log_fn,
+            )
+            if login_check.get("outcome") == "changed":
+                _emit(f"新邮箱 Auth 登录核验通过：{new_email} 已确认绑定到当前账号，将同步为换绑成功")
+                login_check["should_release_new_email"] = False
+                return login_check
+            return {
+                "outcome": "uncertain",
+                "should_release_new_email": False,
+                "note": f"verify 返回疑似异步提交异常，已记录候选邮箱 {new_email} 且未回收（服务端可能延迟生效，下次重试将自动核验同步）",
+            }
         _emit(f"核验确认：服务端邮箱仍为 {current_email}，本次换绑确实未生效，可安全回收 {new_email}")
         return {"outcome": "unchanged", "should_release_new_email": True}
 
@@ -664,6 +848,12 @@ def reconcile_after_verify_error(
             login_check["should_release_new_email"] = False
             return login_check
         if login_check.get("outcome") == "unchanged":
+            if is_suspect:
+                return {
+                    "outcome": "uncertain",
+                    "should_release_new_email": False,
+                    "note": f"verify 返回疑似异步提交异常，已记录候选邮箱 {new_email} 且未回收",
+                }
             return {"outcome": "unchanged", "should_release_new_email": True}
         return {
             "outcome": "uncertain",
@@ -688,13 +878,7 @@ def try_sync_already_changed_email_on_reauth_error(
     error: Exception,
     log_fn: Callable[[str], None] | None = None,
 ) -> dict[str, Any] | None:
-    """reauth 阶段若遇到 email_address_changed/400 且旧 AT 仍有效，尝试用旧 AT 自动找回服务端真实邮箱。"""
-    clean_token = str(original_token or "").strip()
-    if not clean_token:
-        return None
-    from core.email_change_service import _is_token_locally_expired
-    if _is_token_locally_expired(clean_token):
-        return None
+    """reauth 阶段若遇到 email_address_changed/400，优先用旧 AT 查 /me，再按历史 verify 候选邮箱自动登录找回。"""
     err_text = f"{type(error).__name__}: {error}".lower()
     if not (
         "email_address_changed" in err_text
@@ -703,32 +887,74 @@ def try_sync_already_changed_email_on_reauth_error(
         or "create-account/password" in err_text
     ):
         return None
-    probe = probe_remote_email(
-        session,
-        account_id=int(account["id"]),
-        token=clean_token,
-        fingerprint_email=current_email,
-        log_fn=log_fn,
-    )
-    if probe.get("status") != "ok":
-        return None
-    remote_email = str(probe.get("email") or "").strip()
-    if not remote_email or remote_email.lower() == str(current_email or "").strip().lower():
-        return None
-    if not _user_id_matches(str(account.get("user_id") or ""), str(probe.get("user_id") or "")):
-        return None
-    if _belongs_to_other_account(int(account["id"]), remote_email):
-        return None
-    confirmed_source = infer_source_for_remote_email(
-        remote_email,
-        attempted_email="",
-        attempted_source=source,
-        fallback_source=str(account.get("email_source") or ""),
-    )
-    return {
-        "confirmed_email": remote_email,
-        "confirmed_source": confirmed_source,
-    }
+
+    def _emit(msg: str) -> None:
+        if callable(log_fn):
+            try:
+                log_fn(msg)
+            except Exception:
+                pass
+
+    account_id = int(account["id"])
+    clean_token = str(original_token or "").strip()
+    if clean_token:
+        from core.email_change_service import _is_token_locally_expired
+        if not _is_token_locally_expired(clean_token):
+            probe = probe_remote_email(
+                session,
+                account_id=account_id,
+                token=clean_token,
+                fingerprint_email=current_email,
+                log_fn=log_fn,
+            )
+            if probe.get("status") == "ok":
+                remote_email = str(probe.get("email") or "").strip()
+                if (
+                    remote_email
+                    and remote_email.lower() != str(current_email or "").strip().lower()
+                    and _user_id_matches(str(account.get("user_id") or ""), str(probe.get("user_id") or ""))
+                    and not _belongs_to_other_account(account_id, remote_email)
+                ):
+                    confirmed_source = infer_source_for_remote_email(
+                        remote_email,
+                        attempted_email="",
+                        attempted_source=source,
+                        fallback_source=str(account.get("email_source") or ""),
+                    )
+                    return {
+                        "confirmed_email": remote_email,
+                        "confirmed_source": confirmed_source,
+                    }
+
+    candidates = _candidate_verify_emails(account, current_email)
+    for cand_email, cand_source in candidates:
+        if _belongs_to_other_account(account_id, cand_email):
+            continue
+        resolved_source = cand_source or infer_source_for_remote_email(
+            cand_email,
+            attempted_email="",
+            attempted_source=source,
+            fallback_source=str(account.get("email_source") or ""),
+        )
+        _emit(f"reauth 遇原邮箱已变更，尝试使用历史 verify 候选邮箱 {cand_email} 登录核验并自动找回")
+        login_check = _confirm_changed_via_new_email_login(
+            None,
+            account=account,
+            current_email=current_email,
+            new_email=cand_email,
+            source=resolved_source,
+            log_fn=log_fn,
+        )
+        if login_check.get("outcome") == "changed":
+            _emit(f"历史候选邮箱 {cand_email} 登录核验通过且 user_id 匹配，自动同步本地记录")
+            return {
+                "confirmed_email": cand_email,
+                "confirmed_source": resolved_source,
+                "live_session_info": login_check.get("live_session_info"),
+                "session": login_check.get("session"),
+                "owns_session": bool(login_check.get("owns_session")),
+            }
+    return None
 
 
 def complete_preconfirmed_live_check(

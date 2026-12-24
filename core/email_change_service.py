@@ -173,9 +173,9 @@ def _post_with_network_retry(
                         "_confirmed_via_me": True,
                         "confirmed_email": decision["confirmed_email"],
                     }, current
-                if action in ("stop_revoked", "stop_uncertain", "stop_unchanged") or attempt >= 3:
+                if action in ("stop_revoked", "stop_uncertain", "stop_unchanged", "stop_suspect") or attempt >= 3:
                     raise email_change_guard_ext.VerifyReconciliationError(
-                        exc, probe=decision.get("probe"),
+                        exc, probe=decision.get("probe"), settled=bool(decision.get("settled")),
                     ) from exc
                 keep_same_session = action == "retry_same_session"
             if attempt >= 3:
@@ -538,11 +538,16 @@ def _run(account_id: int, source: str, run_id: str | None = None) -> dict:
                 raise
             effective_email = synced["confirmed_email"]
             effective_source = synced["confirmed_source"]
+            preconfirmed_live_session_info = synced.get("live_session_info")
+            if synced.get("session") is not None:
+                session = synced["session"]
+                if synced.get("owns_session"):
+                    owned_reconcile_session = session
             recovered_before_verify = True
             allow_release_new_email = False
             _safe_append_log(
                 account_id,
-                f"reauth 遇旧邮箱已变更，通过旧 AT 查回服务端真实邮箱 {effective_email}，自动同步本地记录",
+                f"reauth 遇旧邮箱已变更，已自动核验找回服务端真实邮箱 {effective_email}，自动同步本地记录",
             )
             if new_email and new_email.lower() != effective_email.lower():
                 try:
@@ -585,9 +590,11 @@ def _run(account_id: int, source: str, run_id: str | None = None) -> dict:
                             logger.exception("[邮箱换绑] 回收未使用新邮箱失败: %s", new_email)
             except Exception as verify_exc:
                 pre_probe = None
+                pre_settled = False
                 orig_exc = verify_exc
                 if isinstance(verify_exc, email_change_guard_ext.VerifyReconciliationError):
                     pre_probe = verify_exc.probe
+                    pre_settled = bool(verify_exc.settled)
                     orig_exc = verify_exc.original
                 reconciled = email_change_guard_ext.reconcile_after_verify_error(
                     session,
@@ -598,6 +605,7 @@ def _run(account_id: int, source: str, run_id: str | None = None) -> dict:
                     token=token,
                     error=orig_exc,
                     pre_probe=pre_probe,
+                    settled=pre_settled,
                     log_fn=lambda msg: _safe_append_log(account_id, msg),
                 )
                 if reconciled.get("outcome") == "changed":
