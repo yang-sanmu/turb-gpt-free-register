@@ -78,6 +78,16 @@ _SCHEDULER_THREAD: threading.Thread | None = None
 _SCHEDULER_STOP = threading.Event()
 _SCHEDULER_WAKE = threading.Event()
 
+_DEACT_THREAD_LOCK = threading.Lock()
+_DEACT_THREAD: threading.Thread | None = None
+_DEACT_STOP = threading.Event()
+_DEACT_WAKE = threading.Event()
+_DEACT_LAST_ENQUEUE_MONO: float = 0.0
+_DEACT_DEBOUNCE_SECONDS: float = 2.0
+_DEACT_MAX_WAIT_SECONDS: float = 6.0
+_MAX_DEACT_KEYWORD_PER_GOODS = 5
+_MAX_DEACT_ORDER_FALLBACK_LOOKUPS = 10
+
 _CASE_ID_RE = re.compile(r"\[(C-[A-Za-z0-9_-]{4,})\]", re.IGNORECASE)
 _TRUST_SAFETY_DIRECT_RE = re.compile(r"^trustandsafety@(?:[a-z0-9-]+\.)*openai\.com$", re.IGNORECASE)
 _TRUST_SAFETY_HME_RE = re.compile(r"^trustandsafety_at_[a-z0-9_]*openai_com_[^@]+@icloud\.com$", re.IGNORECASE)
@@ -188,8 +198,10 @@ def _cloudmail_configured() -> bool:
 
 
 def _reset_state_for_tests() -> None:
-    global _SCHEMA_PATH
+    global _SCHEMA_PATH, _DEACT_LAST_ENQUEUE_MONO
     _SCHEMA_PATH = None
+    _DEACT_LAST_ENQUEUE_MONO = 0.0
+    _DEACT_WAKE.clear()
 
 
 def _ensure_ban_schema_locked(db_module, *, force: bool = False) -> None:
@@ -287,6 +299,28 @@ def _ensure_ban_schema_locked(db_module, *, force: bool = False) -> None:
                 error TEXT NOT NULL DEFAULT '',
                 summary_json TEXT NOT NULL DEFAULT '{}'
             );
+
+            CREATE TABLE IF NOT EXISTS ban_deactivated_cleanups (
+                account_id INTEGER PRIMARY KEY,
+                email TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT 'live_check',
+                reason TEXT NOT NULL DEFAULT '',
+                goods_id INTEGER NOT NULL DEFAULT 0,
+                card_id INTEGER,
+                status TEXT NOT NULL DEFAULT 'pending',
+                deleted_count INTEGER NOT NULL DEFAULT 0,
+                deleted_goods_id INTEGER NOT NULL DEFAULT 0,
+                deleted_goods_name TEXT NOT NULL DEFAULT '',
+                deleted_card_ids_json TEXT NOT NULL DEFAULT '[]',
+                error TEXT NOT NULL DEFAULT '',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                deactivated_at TEXT NOT NULL DEFAULT '',
+                cleaned_at TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_ban_deact_cleanups_status
+                ON ban_deactivated_cleanups(status, updated_at);
             """
         )
         # 兼容已有数据库增量补齐 snapshot_loss_cost 列
@@ -1068,6 +1102,689 @@ def _validate_yyyy_mm_dd(value: str, field_name: str) -> str:
     return text
 
 
+def _supports_keyword_card_lookup(cli: Any) -> bool:
+    """判断客户端是否支持按 keywords 精准查询单商品在售卡密（兼容仅覆写 list_all_cards_with_meta 的测试桩）。"""
+    if not callable(getattr(cli, "list_cards", None)):
+        return False
+    if isinstance(cli, WzypClient) and type(cli) is not WzypClient:
+        if type(cli).list_cards is WzypClient.list_cards and (
+            type(cli).list_all_cards_with_meta is not WzypClient.list_all_cards_with_meta
+            or type(cli).list_all_cards is not WzypClient.list_all_cards
+        ):
+            return False
+    return True
+
+
+def _normalize_deactivated_source(raw: Any) -> str:
+    val = str(raw or "").strip().lower()
+    if val in ("live_check", "codex", "password_setup", "shop_sync", "manual_scan"):
+        return val
+    return "live_check"
+
+
+def _loss_source_from_deact_source(raw: Any) -> str:
+    val = _normalize_deactivated_source(raw)
+    if val == "codex":
+        return "codex_deactivated"
+    if val == "password_setup":
+        return "password_setup_deactivated"
+    return "live_check_deactivated"
+
+
+def _trigger_deactivated_cleanup_worker(db_module=None) -> bool:
+    """唤醒去抖后台删库线程（仅在开启自动删库、已配小铺 Token 且非单元测试环境时启动）。"""
+    global _DEACT_LAST_ENQUEUE_MONO
+    _DEACT_LAST_ENQUEUE_MONO = time.monotonic()
+    _DEACT_WAKE.set()
+    if not bool(getattr(ban_cfg, "BAN_MONITOR_AUTO_DELETE_WZYP_STOCK", True)):
+        return False
+    if not str(getattr(wzyp_cfg, "WZYP_MERCHANT_TOKEN", "") or "").strip():
+        return False
+    if "unittest" in sys.modules:
+        return False
+    ensure_deactivated_cleanup_started(db_module=db_module)
+    return True
+
+
+def on_account_deactivated(
+    *,
+    account_id: int | None = None,
+    email: str = "",
+    source: str = "live_check",
+    reason: str = "",
+    deactivated_at: str = "",
+    goods_id_hint: int | None = None,
+    card_id_hint: int | None = None,
+    db_module=None,
+    auto_trigger: bool = True,
+) -> dict[str, Any]:
+    """账号经查活/Codex/设密/卡网对齐判定已废后的零阻塞联动入口（<1ms，绝不阻塞查活线程）。
+
+    性能边界：
+    - 未上架账号：仅 1 次无锁主键读，0 写入、0 小铺 HTTP 请求；
+    - 已售账号：仅在命中最近补发窗口内时写入补发预警，否则 0 写入、0 小铺 HTTP 请求；
+    - 已上架账号：仅写入 1 条 `ban_deactivated_cleanups` 待清理记录并唤醒去抖后台线程批量处理。
+    """
+    d = db_module or _get_db()
+    ensure_ban_schema(d)
+    aid_in = int(account_id) if account_id is not None and int(account_id or 0) > 0 else None
+    em_in = str(email or "").strip().lower()
+    if aid_in is None and not em_in:
+        return {"enqueued": False, "account_id": None, "email": "", "sale_status": "", "reissue_added": 0}
+
+    # 1) 无锁单行读取账号销售状态与在售映射（不占用全局 db._LOCK）
+    with _read_ctx(d), closing(d._sqlite_conn()) as conn:
+        if aid_in is not None:
+            rec = conn.execute(
+                "SELECT id, email, updated_at, payload FROM accounts WHERE id = ?",
+                (aid_in,),
+            ).fetchone()
+        else:
+            rec = conn.execute(
+                "SELECT id, email, updated_at, payload FROM accounts WHERE account_email_lower(email) = ? "
+                "ORDER BY archived ASC, id DESC LIMIT 1",
+                (em_in,),
+            ).fetchone()
+        if rec is None:
+            return {"enqueued": False, "account_id": aid_in, "email": em_in, "sale_status": "", "reissue_added": 0}
+        aid = int(rec["id"])
+        em = str(rec["email"] or "").strip().lower()
+        try:
+            payload = json.loads(rec["payload"] or "{}")
+        except Exception:
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+
+        sale_status = sale_ext.resolve_account_sale_status(payload)
+        listing_row = conn.execute(
+            "SELECT goods_id, remote_card_id FROM wzyp_listings WHERE account_id = ? AND status = 'listed' ORDER BY id DESC LIMIT 1",
+            (aid,),
+        ).fetchone()
+        has_active_listing = listing_row is not None
+        eff_goods_id = (
+            int(goods_id_hint or 0)
+            or int(payload.get("sale_goods_id") or 0)
+            or (int(listing_row["goods_id"] or 0) if listing_row else 0)
+        )
+        raw_cid = (
+            card_id_hint
+            if card_id_hint is not None and int(card_id_hint or 0) > 0
+            else (
+                payload.get("sale_card_id")
+                or (listing_row["remote_card_id"] if listing_row else None)
+            )
+        )
+        try:
+            eff_card_id = int(raw_cid) if raw_cid not in (None, "", 0) else None
+        except (TypeError, ValueError):
+            eff_card_id = None
+
+        # 对已售账号，先无锁走索引判断是否命中补发窗口内已完成订单（绝大多数老已售号直接 0 写入返回）
+        recent_sold_orders: list[dict[str, Any]] = []
+        deact_str = str(deactivated_at or payload.get("live_checked_at") or rec["updated_at"] or "").strip()
+        deact_dt = _parse_local_datetime(deact_str)
+        deact_ts = int(deact_dt.timestamp()) if deact_dt else int(time.time())
+        if sale_status == sale_ext.SALE_STATUS_SOLD and not has_active_listing and em:
+            win_sec = _configured_reissue_window_minutes() * 60
+            min_sold_ts = max(0, deact_ts - win_sec)
+            for orow in conn.execute(
+                """
+                SELECT i.trade_no, o.goods_id, o.goods_name, o.create_time, o.success_time
+                FROM wzyp_order_items i
+                JOIN wzyp_orders o ON o.trade_no = i.trade_no
+                WHERE i.account_id = ?
+                  AND o.remote_status = 1
+                  AND COALESCE(NULLIF(o.success_time, 0), o.create_time) >= ?
+                UNION
+                SELECT i.trade_no, o.goods_id, o.goods_name, o.create_time, o.success_time
+                FROM wzyp_order_items i
+                JOIN wzyp_orders o ON o.trade_no = i.trade_no
+                WHERE i.email = ?
+                  AND o.remote_status = 1
+                  AND COALESCE(NULLIF(o.success_time, 0), o.create_time) >= ?
+                """,
+                (aid, min_sold_ts, em, min_sold_ts),
+            ).fetchall():
+                sold_ts = int(orow["success_time"] or orow["create_time"] or 0)
+                if sold_ts > 0 and deact_ts <= sold_ts + win_sec:
+                    recent_sold_orders.append({
+                        "trade_no": str(orow["trade_no"]),
+                        "goods_id": int(orow["goods_id"] or 0),
+                        "goods_name": str(orow["goods_name"] or ""),
+                        "sold_ts": sold_ts,
+                    })
+
+        existing_dc = conn.execute(
+            "SELECT status, source, goods_id, card_id FROM ban_deactivated_cleanups WHERE account_id = ?",
+            (aid,),
+        ).fetchone()
+
+    # 2) 未上架账号直接退出：0 写入、0 网络
+    if sale_status != sale_ext.SALE_STATUS_LISTED and not has_active_listing:
+        reissue_added = 0
+        if recent_sold_orders:
+            now_r = d._now()
+            with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE")
+                for orow in recent_sold_orders:
+                    if _upsert_reissue_alert_in_conn(
+                        conn,
+                        trade_no=orow["trade_no"],
+                        email=em,
+                        account_id=aid,
+                        ban_event_id=None,
+                        goods_id=orow["goods_id"],
+                        goods_name=orow["goods_name"],
+                        sold_ts=orow["sold_ts"],
+                        ban_ts=deact_ts,
+                        ban_at_local=deact_str or now_r,
+                        now=now_r,
+                    ):
+                        reissue_added += 1
+        return {
+            "enqueued": False,
+            "account_id": aid,
+            "email": em,
+            "sale_status": sale_status,
+            "reissue_added": reissue_added,
+        }
+
+    # 3) 已上架账号：幂等写入待清理队列并唤醒去抖后台删库线程
+    norm_source = _normalize_deactivated_source(source)
+    if existing_dc is not None and norm_source == "shop_sync":
+        prev_dc_st = str(existing_dc["status"] or "")
+        prev_dc_gid = int(existing_dc["goods_id"] or 0)
+        prev_dc_cid = existing_dc["card_id"]
+        # 卡网定时同步若遇到已失败记录且同卡密未变，留待手动重试或封号定时同步恢复，避免反复打小铺
+        if prev_dc_st == "failed" and prev_dc_gid == eff_goods_id and prev_dc_cid == eff_card_id:
+            return {
+                "enqueued": False,
+                "account_id": aid,
+                "email": em,
+                "sale_status": sale_status,
+                "goods_id": eff_goods_id,
+                "card_id": eff_card_id,
+                "reissue_added": 0,
+            }
+        if prev_dc_st == "pending" and prev_dc_gid == eff_goods_id and prev_dc_cid == eff_card_id:
+            if auto_trigger:
+                _trigger_deactivated_cleanup_worker(db_module=d)
+            return {
+                "enqueued": True,
+                "account_id": aid,
+                "email": em,
+                "sale_status": sale_status,
+                "goods_id": eff_goods_id,
+                "card_id": eff_card_id,
+                "reissue_added": 0,
+            }
+
+    now = d._now()
+    clean_reason = str(reason or payload.get("live_check_error") or "account_deactivated").strip()[:300]
+    eff_deact_at = deact_str or now
+    with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            INSERT INTO ban_deactivated_cleanups(
+                account_id, email, source, reason, goods_id, card_id,
+                status, deactivated_at, created_at, updated_at
+            )
+            VALUES(?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+            ON CONFLICT(account_id) DO UPDATE SET
+                email = excluded.email,
+                source = CASE
+                    WHEN excluded.source = 'shop_sync'
+                     AND ban_deactivated_cleanups.source IN ('live_check', 'codex', 'password_setup')
+                    THEN ban_deactivated_cleanups.source
+                    ELSE excluded.source
+                END,
+                reason = CASE WHEN excluded.reason != '' THEN excluded.reason ELSE ban_deactivated_cleanups.reason END,
+                goods_id = CASE WHEN excluded.goods_id > 0 THEN excluded.goods_id ELSE ban_deactivated_cleanups.goods_id END,
+                card_id = COALESCE(excluded.card_id, ban_deactivated_cleanups.card_id),
+                status = 'pending',
+                error = '',
+                deactivated_at = CASE WHEN excluded.deactivated_at != '' THEN excluded.deactivated_at ELSE ban_deactivated_cleanups.deactivated_at END,
+                updated_at = excluded.updated_at
+            """,
+            (aid, em, norm_source, clean_reason, eff_goods_id, eff_card_id, eff_deact_at, now, now),
+        )
+
+    if auto_trigger:
+        _trigger_deactivated_cleanup_worker(db_module=d)
+    return {
+        "enqueued": True,
+        "account_id": aid,
+        "email": em,
+        "sale_status": sale_status,
+        "goods_id": eff_goods_id,
+        "card_id": eff_card_id,
+        "reissue_added": 0,
+    }
+
+
+def enqueue_listed_deactivated_accounts(
+    db_module=None,
+    *,
+    include_without_goods_id: bool = False,
+) -> int:
+    """用表达式索引快速扫描本地仍标为「已上架」的已废账号并补入待清理队列（默认仅扫已关联小铺商品的账号）。"""
+    d = db_module or _get_db()
+    ensure_ban_schema(d)
+    candidates: list[dict[str, Any]] = []
+    with _read_ctx(d), closing(d._sqlite_conn()) as conn:
+        existing_rows = {
+            int(r["account_id"]): (str(r["status"]), r["card_id"])
+            for r in conn.execute("SELECT account_id, status, card_id FROM ban_deactivated_cleanups").fetchall()
+        }
+        active_listings: dict[int, tuple[int, int | None]] = {}
+        for lr in conn.execute(
+            "SELECT account_id, goods_id, remote_card_id FROM wzyp_listings WHERE status = 'listed' AND account_id IS NOT NULL"
+        ).fetchall():
+            active_listings[int(lr["account_id"])] = (
+                int(lr["goods_id"] or 0),
+                int(lr["remote_card_id"]) if lr["remote_card_id"] is not None else None,
+            )
+
+        rows = conn.execute(
+            """
+            SELECT id, email, updated_at, payload
+            FROM accounts
+            WHERE archived IN (0, 1)
+              AND lower(COALESCE(CAST(json_extract(payload, '$.live_check_status') AS TEXT), '')) = 'deactivated'
+            UNION
+            SELECT id, email, updated_at, payload
+            FROM accounts
+            WHERE archived IN (0, 1)
+              AND lower(COALESCE(CAST(json_extract(payload, '$.codex_status') AS TEXT), '')) = 'deactivated'
+            """
+        ).fetchall()
+
+        for ar in rows:
+            aid = int(ar["id"])
+            em = str(ar["email"] or "").strip().lower()
+            if not em:
+                continue
+            try:
+                pl = json.loads(ar["payload"] or "{}")
+            except Exception:
+                pl = {}
+            if not isinstance(pl, dict):
+                continue
+            st = sale_ext.resolve_account_sale_status(pl)
+            lst_info = active_listings.get(aid)
+            if st != sale_ext.SALE_STATUS_LISTED and lst_info is None:
+                continue
+            gid = int(pl.get("sale_goods_id") or 0) or (lst_info[0] if lst_info else 0)
+            if gid <= 0 and not include_without_goods_id:
+                continue
+            raw_cid = pl.get("sale_card_id") or (lst_info[1] if lst_info else None)
+            try:
+                cid = int(raw_cid) if raw_cid not in (None, "", 0) else None
+            except (TypeError, ValueError):
+                cid = None
+
+            prev = existing_rows.get(aid)
+            if prev is not None and prev[0] in ("pending", "failed"):
+                continue
+            # 已处理过且卡密 ID 未变化（未重新上架）则不再重复入队
+            if prev is not None and prev[0] in ("deleted", "not_in_stock", "skipped_sold") and prev[1] == cid:
+                continue
+            candidates.append({
+                "account_id": aid,
+                "email": em,
+                "goods_id": gid,
+                "card_id": cid,
+                "reason": str(pl.get("live_check_error") or pl.get("codex_error") or "account_deactivated")[:300],
+                "deactivated_at": str(pl.get("live_checked_at") or ar["updated_at"] or ""),
+            })
+
+    if not candidates:
+        return 0
+    now = d._now()
+    with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        for c in candidates:
+            conn.execute(
+                """
+                INSERT INTO ban_deactivated_cleanups(
+                    account_id, email, source, reason, goods_id, card_id,
+                    status, deactivated_at, created_at, updated_at
+                )
+                VALUES(?, ?, 'live_check', ?, ?, ?, 'pending', ?, ?, ?)
+                ON CONFLICT(account_id) DO UPDATE SET
+                    email = excluded.email,
+                    goods_id = CASE WHEN excluded.goods_id > 0 THEN excluded.goods_id ELSE ban_deactivated_cleanups.goods_id END,
+                    card_id = COALESCE(excluded.card_id, ban_deactivated_cleanups.card_id),
+                    status = 'pending',
+                    error = '',
+                    deactivated_at = CASE WHEN excluded.deactivated_at != '' THEN excluded.deactivated_at ELSE ban_deactivated_cleanups.deactivated_at END,
+                    updated_at = excluded.updated_at
+                """,
+                (c["account_id"], c["email"], c["reason"], c["goods_id"], c["card_id"], c["deactivated_at"], now, now),
+            )
+    return len(candidates)
+
+
+def _persist_deactivated_deleted_cards(
+    db_module,
+    deact_by_email: dict[str, list[dict[str, Any]]],
+    deleted_by_email: dict[str, list[dict[str, Any]]],
+    persisted_deact_emails: set[str],
+    *,
+    already_accounted_emails: set[str] | None = None,
+) -> None:
+    """将查活标废队列中已成功删除的小铺卡密原子落库，并回退账号为未上架。
+
+    若同一邮箱在本次运行中已由 `_persist_deleted_cards_for_emails` 写入 `ban_email_events` 并扣减过库存，
+    则此处仅标记 `ban_deactivated_cleanups.status='deleted'`（`deleted_count=0`），绝不重复扣减库存或重复累计删库数。
+    """
+    to_persist = [
+        em
+        for em in deleted_by_email
+        if em in deact_by_email and em not in persisted_deact_emails and deleted_by_email.get(em)
+    ]
+    if not to_persist:
+        return
+    accounted = already_accounted_emails or set()
+    now_done = db_module._now()
+    with db_module._LOCK, closing(db_module._sqlite_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        goods_deleted_counts: dict[int, int] = {}
+        for em in to_persist:
+            dels = deleted_by_email[em]
+            q_rows = deact_by_email.get(em) or []
+            first_del = dels[0]
+            fgid = int(first_del["goods_id"])
+            fgname = str(first_del["goods_name"])
+            already_counted = em in accounted
+            if not already_counted:
+                for it in dels:
+                    goods_deleted_counts[int(it["goods_id"])] = goods_deleted_counts.get(int(it["goods_id"]), 0) + 1
+            cards_json = json.dumps(
+                [{"goods_id": x["goods_id"], "card_id": x["card_id"]} for x in dels],
+                ensure_ascii=False,
+            )
+            for idx, qr in enumerate(q_rows):
+                aid = int(qr["account_id"])
+                if idx == 0:
+                    conn.execute(
+                        """
+                        UPDATE ban_deactivated_cleanups
+                        SET status = 'deleted',
+                            deleted_count = ?,
+                            deleted_goods_id = ?,
+                            deleted_goods_name = ?,
+                            deleted_card_ids_json = ?,
+                            error = '',
+                            attempts = attempts + 1,
+                            cleaned_at = ?,
+                            updated_at = ?
+                        WHERE account_id = ?
+                        """,
+                        (0 if already_counted else len(dels), fgid, fgname, cards_json, now_done, now_done, aid),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE ban_deactivated_cleanups
+                        SET status = 'not_in_stock',
+                            error = '',
+                            attempts = attempts + 1,
+                            cleaned_at = ?,
+                            updated_at = ?
+                        WHERE account_id = ?
+                        """,
+                        (now_done, now_done, aid),
+                    )
+                if not already_counted:
+                    rec = conn.execute("SELECT payload FROM accounts WHERE id = ?", (aid,)).fetchone()
+                    if rec:
+                        try:
+                            pl = json.loads(rec["payload"] or "{}")
+                        except Exception:
+                            pl = {}
+                        if isinstance(pl, dict):
+                            cur_st = sale_ext.resolve_account_sale_status(pl)
+                            if cur_st == sale_ext.SALE_STATUS_LISTED:
+                                sale_ext.apply_unified_sale_status_in_conn(
+                                    conn,
+                                    target_status=sale_ext.SALE_STATUS_UNLISTED,
+                                    target_ids=[aid],
+                                    now=now_done,
+                                    extra_fields={
+                                        "sale_card_id": None,
+                                        "sale_goods_id": fgid,
+                                        "sale_goods_name": fgname,
+                                        "ban_stock_deleted": True,
+                                        "ban_stock_deleted_at": now_done,
+                                    },
+                                )
+                            else:
+                                pl["ban_stock_deleted"] = True
+                                pl["ban_stock_deleted_at"] = now_done
+                                if not pl.get("sale_goods_id"):
+                                    pl["sale_goods_id"] = fgid
+                                    pl["sale_goods_name"] = fgname
+                                pl["updated_at"] = now_done
+                                conn.execute(
+                                    "UPDATE accounts SET updated_at = ?, payload = ? WHERE id = ?",
+                                    (now_done, json.dumps(pl, ensure_ascii=False), aid),
+                                )
+                    conn.execute(
+                        "UPDATE wzyp_listings SET status = 'banned_deleted', updated_at = ? WHERE account_id = ? AND status = 'listed'",
+                        (now_done, aid),
+                    )
+                    conn.execute(
+                        """
+                        UPDATE wzyp_discrepancies
+                        SET status = 'resolved', resolution = 'ban_auto_deleted', resolved_at = ?
+                        WHERE status = 'pending' AND account_id = ? AND kind IN ('missing_from_shop', 'untracked_on_shop')
+                        """,
+                        (now_done, aid),
+                    )
+            persisted_deact_emails.add(em)
+
+        for gid, cnt in goods_deleted_counts.items():
+            conn.execute(
+                "UPDATE wzyp_goods SET stock_count = MAX(0, stock_count - ?), updated_at = ? WHERE goods_id = ?",
+                (cnt, now_done, gid),
+            )
+
+
+def _reconcile_unfound_deactivated_items(
+    db_module,
+    cli: WzypClient,
+    unfound_rows: list[dict[str, Any]],
+) -> tuple[int, int]:
+    """对未在远程在售库存中找到的已废上架账号：先查已完成订单防误判，仅确认未售的才回退本地状态为未上架。
+
+    安全边界：
+    - 因达到单批反查上限（`_MAX_DEACT_ORDER_FALLBACK_LOOKUPS`）而被延后的项，保留 `status='pending'`，绝不误回退；
+    - 远程查单返回临时 `WzypError` 的项，标记 `status='failed'` 待重试，绝不误当未售回退。
+    返回 (reverted_unlisted_count, orders_synced_count)。
+    """
+    if not unfound_rows:
+        return 0, 0
+
+    emails = sorted({str(r["email"] or "").strip().lower() for r in unfound_rows if str(r["email"] or "").strip()})
+    sold_emails_local: set[str] = set()
+    if emails:
+        with _read_ctx(db_module), closing(db_module._sqlite_conn()) as conn:
+            for start in range(0, len(emails), 400):
+                chunk = emails[start : start + 400]
+                marks = ",".join("?" for _ in chunk)
+                for rec in conn.execute(
+                    f"""
+                    SELECT DISTINCT i.email AS email
+                    FROM wzyp_order_items i
+                    JOIN wzyp_orders o ON o.trade_no = i.trade_no
+                    WHERE i.email IN ({marks}) AND o.remote_status = 1
+                    """,
+                    chunk,
+                ).fetchall():
+                    sold_emails_local.add(str(rec["email"]).lower())
+
+    sold_emails_remote: set[str] = set()
+    verified_not_sold_emails: set[str] = set()
+    lookup_error_by_email: dict[str, str] = {}
+    deferred_emails: set[str] = set()
+    orders_synced = 0
+    order_lookups = 0
+    for row in unfound_rows:
+        em = str(row["email"] or "").strip().lower()
+        if not em or em in sold_emails_local or em in sold_emails_remote or em in verified_not_sold_emails or em in lookup_error_by_email or em in deferred_emails:
+            continue
+        if order_lookups >= _MAX_DEACT_ORDER_FALLBACK_LOOKUPS:
+            deferred_emails.add(em)
+            continue
+        order_lookups += 1
+        try:
+            fb_res = cli.list_orders(current=1, page_size=5, status=1, card_no=em, throttle=True)
+            matched_order = False
+            for fb_row in fb_res.get("list") or []:
+                fb_tn = str(fb_row.get("trade_no") or "").strip()
+                if not fb_tn:
+                    continue
+                fb_detail = cli.get_order_info(fb_tn, throttle=True)
+                now_fb = db_module._now()
+                with db_module._LOCK, closing(db_module._sqlite_conn()) as conn, conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    shop_ext._ingest_order_detail_in_conn(conn, list_row=fb_row, detail=fb_detail, now=now_fb)
+                orders_synced += 1
+                sold_emails_remote.add(em)
+                matched_order = True
+                break
+            if not matched_order:
+                verified_not_sold_emails.add(em)
+        except (WzypAuthError, WzypRateLimitError):
+            raise
+        except WzypError as exc:
+            lookup_error_by_email[em] = str(exc)[:300]
+
+    reverted = 0
+    now_done = db_module._now()
+    with db_module._LOCK, closing(db_module._sqlite_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        for row in unfound_rows:
+            aid = int(row["account_id"])
+            em = str(row["email"] or "").strip().lower()
+            is_sold = em in sold_emails_local or em in sold_emails_remote
+            rec = conn.execute("SELECT payload FROM accounts WHERE id = ?", (aid,)).fetchone()
+            pl: dict[str, Any] = {}
+            if rec:
+                try:
+                    parsed = json.loads(rec["payload"] or "{}")
+                    if isinstance(parsed, dict):
+                        pl = parsed
+                except Exception:
+                    pl = {}
+            cur_st = sale_ext.resolve_account_sale_status(pl) if pl else ""
+            if cur_st == sale_ext.SALE_STATUS_SOLD:
+                is_sold = True
+
+            if is_sold:
+                conn.execute(
+                    """
+                    UPDATE ban_deactivated_cleanups
+                    SET status = 'skipped_sold', error = '', attempts = attempts + 1,
+                        cleaned_at = ?, updated_at = ?
+                    WHERE account_id = ?
+                    """,
+                    (now_done, now_done, aid),
+                )
+                continue
+
+            if em in lookup_error_by_email:
+                conn.execute(
+                    """
+                    UPDATE ban_deactivated_cleanups
+                    SET status = 'failed', error = ?, attempts = attempts + 1, updated_at = ?
+                    WHERE account_id = ?
+                    """,
+                    (lookup_error_by_email[em], now_done, aid),
+                )
+                continue
+
+            if em not in verified_not_sold_emails:
+                # 达到单批反查上限而延后：保留 pending，绝不误回退为未上架
+                continue
+
+            if cur_st == sale_ext.SALE_STATUS_LISTED:
+                revert_extra: dict[str, Any] = {"sale_card_id": None}
+                keep_gid = int(pl.get("sale_goods_id") or 0) or int(row.get("goods_id") or 0)
+                keep_gname = str(pl.get("sale_goods_name") or "").strip()
+                if keep_gid > 0:
+                    revert_extra["sale_goods_id"] = keep_gid
+                    if keep_gname:
+                        revert_extra["sale_goods_name"] = keep_gname
+                sale_ext.apply_unified_sale_status_in_conn(
+                    conn,
+                    target_status=sale_ext.SALE_STATUS_UNLISTED,
+                    target_ids=[aid],
+                    now=now_done,
+                    extra_fields=revert_extra,
+                )
+                reverted += 1
+
+            conn.execute(
+                """
+                UPDATE ban_deactivated_cleanups
+                SET status = 'not_in_stock', error = '', attempts = attempts + 1,
+                    cleaned_at = ?, updated_at = ?
+                WHERE account_id = ?
+                """,
+                (now_done, now_done, aid),
+            )
+            conn.execute(
+                "UPDATE wzyp_listings SET status = 'banned_deleted', updated_at = ? WHERE account_id = ? AND status = 'listed'",
+                (now_done, aid),
+            )
+            conn.execute(
+                """
+                UPDATE wzyp_discrepancies
+                SET status = 'resolved', resolution = 'ban_auto_reverted', resolved_at = ?
+                WHERE status = 'pending' AND account_id = ? AND kind IN ('missing_from_shop', 'untracked_on_shop')
+                """,
+                (now_done, aid),
+            )
+    return reverted, orders_synced
+
+
+def _delete_matched_cards_on_goods(
+    cli: WzypClient,
+    gid: int,
+    gname: str,
+    matched_cards: list[tuple[int, str]],
+    deleted_records: list[dict[str, Any]],
+    deleted_by_email: dict[str, list[dict[str, Any]]],
+) -> None:
+    if not matched_cards:
+        return
+    card_ids = [cid for cid, _ in matched_cards]
+    email_by_cid = {cid: em for cid, em in matched_cards}
+    if len(card_ids) > 1 and hasattr(cli, "batch_delete_cards"):
+        try:
+            cli.batch_delete_cards(gid, card_ids)
+            for cid in card_ids:
+                em = email_by_cid[cid]
+                item_rec = {"goods_id": gid, "goods_name": gname, "card_id": cid, "email": em}
+                deleted_records.append(item_rec)
+                deleted_by_email.setdefault(em, []).append(item_rec)
+            return
+        except (WzypAuthError, WzypRateLimitError):
+            raise
+        except WzypError as batch_exc:
+            logger.warning("[BanMonitor] 商品 #%s 批量删除失败，回退逐条删除：%s", gid, batch_exc)
+    for cid in card_ids:
+        cli.delete_card(gid, cid)
+        em = email_by_cid[cid]
+        item_rec = {"goods_id": gid, "goods_name": gname, "card_id": cid, "email": em}
+        deleted_records.append(item_rec)
+        deleted_by_email.setdefault(em, []).append(item_rec)
+
+
 def _persist_deleted_cards_for_emails(
     db_module,
     pending_by_email: dict[str, list[dict[str, Any]]],
@@ -1075,7 +1792,11 @@ def _persist_deleted_cards_for_emails(
     persisted_emails: set[str],
 ) -> None:
     """将已远程删除成功的卡密原子落库，确保中途遇到 403/网络异常也不会丢失已删记录。"""
-    to_persist = [em for em in deleted_by_email if em not in persisted_emails and deleted_by_email.get(em)]
+    to_persist = [
+        em
+        for em in deleted_by_email
+        if em in pending_by_email and em not in persisted_emails and deleted_by_email.get(em)
+    ]
     if not to_persist:
         return
     now_done = db_module._now()
@@ -1202,8 +1923,17 @@ def cleanup_banned_wzyp_stock(
     min_ban_ts: int = 0,
     now_ts: int | None = None,
     respect_scheduler_pause: bool = False,
+    include_deactivated_queue: bool = True,
+    only_pending_deactivated: bool = False,
+    sweep_listed_deactivated: bool = False,
 ) -> dict[str, Any]:
-    """扫描待处理的封号记录，遍历链动小铺**全部商品**的未售库存并自动删除命中卡密。"""
+    """扫描待处理的封号邮件记录与查活标废上架队列，自动删除链动小铺在售卡密并同步本地销售状态。
+
+    性能优化：
+    - 仅存在已知 `goods_id` 的查活标废记录时，走定向快路径（<=5 条按 keywords 精准检索，>5 条仅扫目标商品），
+      无需拉取全店商品目录与无关商品卡密；
+    - 存在封号邮件待清理或未知商品记录时，全店有库存商品仅单趟扫描即可同时完成两类队列的匹配与批量删库。
+    """
     d = db_module or _get_db()
     ensure_ban_schema(d)
 
@@ -1212,6 +1942,8 @@ def cleanup_banned_wzyp_stock(
             "ok": False,
             "busy": True,
             "pending_checked": 0,
+            "deactivated_checked": 0,
+            "deactivated_reverted": 0,
             "goods_scanned": 0,
             "cards_deleted": 0,
             "deleted_items": [],
@@ -1221,26 +1953,48 @@ def cleanup_banned_wzyp_stock(
         }
 
     try:
+        if delete_stock and include_deactivated_queue and sweep_listed_deactivated:
+            enqueue_listed_deactivated_accounts(d, include_without_goods_id=False)
+
         pending_rows: list[dict[str, Any]] = []
+        pending_deact_rows: list[dict[str, Any]] = []
         if delete_stock:
             with _read_ctx(d), closing(d._sqlite_conn()) as conn:
-                pending_rows = [
-                    dict(r)
-                    for r in conn.execute(
-                        """
-                        SELECT id, target_email, account_id, sale_status_at_ban, ban_ts
-                        FROM ban_email_events
-                        WHERE stock_cleanup_status IN ('pending', 'failed')
-                          AND trim(target_email) != ''
-                        ORDER BY id ASC
-                        """
-                    ).fetchall()
-                ]
+                if not only_pending_deactivated:
+                    pending_rows = [
+                        dict(r)
+                        for r in conn.execute(
+                            """
+                            SELECT id, target_email, account_id, sale_status_at_ban, ban_ts
+                            FROM ban_email_events
+                            WHERE stock_cleanup_status IN ('pending', 'failed')
+                              AND trim(target_email) != ''
+                            ORDER BY id ASC
+                            """
+                        ).fetchall()
+                    ]
+                if include_deactivated_queue:
+                    deact_statuses = "('pending')" if only_pending_deactivated else "('pending', 'failed')"
+                    pending_deact_rows = [
+                        dict(r)
+                        for r in conn.execute(
+                            f"""
+                            SELECT account_id, email, source, reason, goods_id, card_id, deactivated_at
+                            FROM ban_deactivated_cleanups
+                            WHERE status IN {deact_statuses}
+                              AND trim(email) != ''
+                            ORDER BY updated_at ASC, account_id ASC
+                            """
+                        ).fetchall()
+                    ]
 
-        if not pending_rows and not sync_recent_orders:
+        total_pending = len(pending_rows) + len(pending_deact_rows)
+        if total_pending == 0 and not sync_recent_orders:
             return {
                 "ok": True,
                 "pending_checked": 0,
+                "deactivated_checked": 0,
+                "deactivated_reverted": 0,
                 "goods_scanned": 0,
                 "cards_deleted": 0,
                 "deleted_items": [],
@@ -1254,6 +2008,8 @@ def cleanup_banned_wzyp_stock(
             return {
                 "ok": True,
                 "pending_checked": len(pending_rows),
+                "deactivated_checked": len(pending_deact_rows),
+                "deactivated_reverted": 0,
                 "goods_scanned": 0,
                 "cards_deleted": 0,
                 "deleted_items": [],
@@ -1266,6 +2022,8 @@ def cleanup_banned_wzyp_stock(
             return {
                 "ok": False,
                 "pending_checked": len(pending_rows),
+                "deactivated_checked": len(pending_deact_rows),
+                "deactivated_reverted": 0,
                 "goods_scanned": 0,
                 "cards_deleted": 0,
                 "deleted_items": [],
@@ -1280,13 +2038,21 @@ def cleanup_banned_wzyp_stock(
             if em:
                 pending_by_email.setdefault(em, []).append(row)
 
+        deact_by_email: dict[str, list[dict[str, Any]]] = {}
+        for row in pending_deact_rows:
+            em = str(row["email"] or "").strip().lower()
+            if em:
+                deact_by_email.setdefault(em, []).append(row)
+
         owned_client = client is None
         cli: WzypClient | None = None
         goods_scanned = 0
         recent_orders_synced = 0
+        deactivated_reverted = 0
         deleted_records: list[dict[str, Any]] = []
         deleted_by_email: dict[str, list[dict[str, Any]]] = {}
         persisted_emails: set[str] = set()
+        persisted_deact_emails: set[str] = set()
         all_goods_complete = True
 
         try:
@@ -1313,8 +2079,112 @@ def cleanup_banned_wzyp_stock(
                 except Exception as exc:
                     logger.warning("[BanMonitor] 轻量同步近期订单失败（继续执行删库）：%s", exc)
 
-            # 2) 遍历链动小铺全部商品的未售库存（status="0"）
-            if delete_stock and pending_by_email:
+            # 2) 判断走「定向商品快路径」还是「全店单趟合并扫描」
+            need_full_scan = bool(pending_by_email) or any(int(r.get("goods_id") or 0) <= 0 for r in pending_deact_rows)
+            can_keyword = _supports_keyword_card_lookup(cli)
+
+            if delete_stock and deact_by_email and not need_full_scan:
+                # 定向快路径：仅处理已知 goods_id 的目标商品，0 全店扫描
+                goods_name_map: dict[int, str] = {}
+                with _read_ctx(d), closing(d._sqlite_conn()) as conn:
+                    for gr in conn.execute("SELECT goods_id, name FROM wzyp_goods").fetchall():
+                        goods_name_map[int(gr["goods_id"])] = str(gr["name"] or "")
+
+                by_goods_id: dict[int, list[dict[str, Any]]] = {}
+                for row in pending_deact_rows:
+                    by_goods_id.setdefault(int(row["goods_id"]), []).append(row)
+
+                complete_goods_ids: set[int] = set()
+                for gid, g_items in by_goods_id.items():
+                    gname = goods_name_map.get(gid) or f"商品#{gid}"
+                    target_emails = {str(it["email"]).strip().lower() for it in g_items}
+                    goods_scanned += 1
+                    matched_cards: list[tuple[int, str]] = []
+                    seen_cids: set[int] = set()
+                    goods_complete = True
+
+                    if can_keyword and len(target_emails) <= _MAX_DEACT_KEYWORD_PER_GOODS:
+                        fallback_full_goods = False
+                        for idx, em in enumerate(sorted(target_emails)):
+                            page_res = cli.list_cards(
+                                gid,
+                                status="0",
+                                keywords=em,
+                                current=1,
+                                page_size=20,
+                                throttle=(idx > 0 or goods_scanned > 1),
+                            )
+                            cards_list = page_res.get("list") if isinstance(page_res, dict) else []
+                            if isinstance(page_res, dict) and int(page_res.get("total") or 0) > len(cards_list or []):
+                                fallback_full_goods = True
+                                break
+                            for card in cards_list or []:
+                                if not isinstance(card, dict):
+                                    continue
+                                cid = int(card.get("id") or 0)
+                                if cid <= 0 or cid in seen_cids:
+                                    continue
+                                cem = sale_ext.extract_email_from_line(str(card.get("secret") or ""))
+                                if cem == em:
+                                    seen_cids.add(cid)
+                                    matched_cards.append((cid, cem))
+                        if fallback_full_goods:
+                            matched_cards.clear()
+                            seen_cids.clear()
+                            if hasattr(cli, "list_all_cards_with_meta"):
+                                unsold_cards, goods_complete = cli.list_all_cards_with_meta(gid, status="0", page_size=200, max_pages=50)
+                            else:
+                                unsold_cards = cli.list_all_cards(gid, status="0", page_size=200, max_pages=50)
+                                goods_complete = True
+                            for card in unsold_cards:
+                                if not isinstance(card, dict):
+                                    continue
+                                cid = int(card.get("id") or 0)
+                                if cid <= 0 or cid in seen_cids:
+                                    continue
+                                cem = sale_ext.extract_email_from_line(str(card.get("secret") or ""))
+                                if cem and cem in target_emails:
+                                    seen_cids.add(cid)
+                                    matched_cards.append((cid, cem))
+                    else:
+                        if hasattr(cli, "list_all_cards_with_meta"):
+                            unsold_cards, goods_complete = cli.list_all_cards_with_meta(gid, status="0", page_size=200, max_pages=50)
+                        else:
+                            unsold_cards = cli.list_all_cards(gid, status="0", page_size=200, max_pages=50)
+                            goods_complete = True
+                        for card in unsold_cards:
+                            if not isinstance(card, dict):
+                                continue
+                            cid = int(card.get("id") or 0)
+                            if cid <= 0 or cid in seen_cids:
+                                continue
+                            cem = sale_ext.extract_email_from_line(str(card.get("secret") or ""))
+                            if cem and cem in target_emails:
+                                seen_cids.add(cid)
+                                matched_cards.append((cid, cem))
+
+                    if goods_complete:
+                        complete_goods_ids.add(gid)
+
+                    if matched_cards:
+                        _delete_matched_cards_on_goods(cli, gid, gname, matched_cards, deleted_records, deleted_by_email)
+                        _persist_deactivated_deleted_cards(d, deact_by_email, deleted_by_email, persisted_deact_emails)
+
+                unfound_deact = [
+                    r
+                    for r in pending_deact_rows
+                    if int(r["goods_id"]) in complete_goods_ids
+                    and str(r["email"]).strip().lower() not in persisted_deact_emails
+                    and str(r["email"]).strip().lower() not in deleted_by_email
+                ]
+                if unfound_deact:
+                    rev_cnt, fb_ord_cnt = _reconcile_unfound_deactivated_items(d, cli, unfound_deact)
+                    deactivated_reverted += rev_cnt
+                    recent_orders_synced += fb_ord_cnt
+
+            elif delete_stock and (pending_by_email or deact_by_email):
+                # 全店单趟合并扫描：一次拉取同时匹配封号邮件队列与查活标废队列
+                all_target_emails = set(pending_by_email.keys()) | set(deact_by_email.keys())
                 remote_goods = cli.list_all_goods()
                 now_g = d._now()
                 with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
@@ -1343,8 +2213,8 @@ def cleanup_banned_wzyp_stock(
                     if not complete:
                         all_goods_complete = False
 
-                    matched_cards: list[tuple[int, str]] = []
-                    seen_cids: set[int] = set()
+                    matched_cards = []
+                    seen_cids = set()
                     for card in unsold_cards:
                         if not isinstance(card, dict):
                             continue
@@ -1352,69 +2222,73 @@ def cleanup_banned_wzyp_stock(
                         if cid <= 0 or cid in seen_cids:
                             continue
                         em = sale_ext.extract_email_from_line(str(card.get("secret") or ""))
-                        if em and em in pending_by_email:
+                        if em and em in all_target_emails:
                             seen_cids.add(cid)
                             matched_cards.append((cid, em))
 
                     if not matched_cards:
                         continue
 
-                    card_ids = [cid for cid, _ in matched_cards]
-                    email_by_cid = {cid: em for cid, em in matched_cards}
-                    if len(card_ids) > 1 and hasattr(cli, "batch_delete_cards"):
-                        try:
-                            cli.batch_delete_cards(gid, card_ids)
-                            for cid in card_ids:
-                                em = email_by_cid[cid]
-                                item_rec = {"goods_id": gid, "goods_name": gname, "card_id": cid, "email": em}
-                                deleted_records.append(item_rec)
-                                deleted_by_email.setdefault(em, []).append(item_rec)
-                        except (WzypAuthError, WzypRateLimitError):
-                            raise
-                        except WzypError as batch_exc:
-                            logger.warning("[BanMonitor] 商品 #%s 批量删除失败，回退逐条删除：%s", gid, batch_exc)
-                            for cid in card_ids:
-                                cli.delete_card(gid, cid)
-                                em = email_by_cid[cid]
-                                item_rec = {"goods_id": gid, "goods_name": gname, "card_id": cid, "email": em}
-                                deleted_records.append(item_rec)
-                                deleted_by_email.setdefault(em, []).append(item_rec)
-                    else:
-                        for cid in card_ids:
-                            cli.delete_card(gid, cid)
-                            em = email_by_cid[cid]
-                            item_rec = {"goods_id": gid, "goods_name": gname, "card_id": cid, "email": em}
-                            deleted_records.append(item_rec)
-                            deleted_by_email.setdefault(em, []).append(item_rec)
+                    _delete_matched_cards_on_goods(cli, gid, gname, matched_cards, deleted_records, deleted_by_email)
 
                     # 每完成一个商品即落库，避免后续商品 403/断网丢失已删除记录
-                    _persist_deleted_cards_for_emails(d, pending_by_email, deleted_by_email, persisted_emails)
+                    if pending_by_email:
+                        _persist_deleted_cards_for_emails(d, pending_by_email, deleted_by_email, persisted_emails)
+                    if deact_by_email:
+                        _persist_deactivated_deleted_cards(
+                            d,
+                            deact_by_email,
+                            deleted_by_email,
+                            persisted_deact_emails,
+                            already_accounted_emails=persisted_emails,
+                        )
 
-            # 3) 全部商品扫描完毕：更新剩余未命中的封号事件状态
-            if delete_stock and pending_by_email:
-                _persist_deleted_cards_for_emails(d, pending_by_email, deleted_by_email, persisted_emails)
-                if all_goods_complete:
-                    now_done = d._now()
-                    with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
-                        conn.execute("BEGIN IMMEDIATE")
-                        for em, ev_rows in pending_by_email.items():
-                            if em in persisted_emails or em in deleted_by_email:
-                                continue
-                            for ev in ev_rows:
-                                next_st = "skipped_sold" if str(ev.get("sale_status_at_ban") or "") == sale_ext.SALE_STATUS_SOLD else "not_in_stock"
-                                conn.execute(
-                                    """
-                                    UPDATE ban_email_events
-                                    SET stock_cleanup_status = ?, stock_cleanup_error = '',
-                                        stock_cleaned_at = ?, updated_at = ?
-                                    WHERE id = ?
-                                    """,
-                                    (next_st, now_done, now_done, int(ev["id"])),
-                                )
+                # 3) 全部商品扫描完毕：更新剩余未命中的封号事件与查活标废状态
+                if pending_by_email:
+                    _persist_deleted_cards_for_emails(d, pending_by_email, deleted_by_email, persisted_emails)
+                    if all_goods_complete:
+                        now_done = d._now()
+                        with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
+                            conn.execute("BEGIN IMMEDIATE")
+                            for em, ev_rows in pending_by_email.items():
+                                if em in persisted_emails or em in deleted_by_email:
+                                    continue
+                                for ev in ev_rows:
+                                    next_st = "skipped_sold" if str(ev.get("sale_status_at_ban") or "") == sale_ext.SALE_STATUS_SOLD else "not_in_stock"
+                                    conn.execute(
+                                        """
+                                        UPDATE ban_email_events
+                                        SET stock_cleanup_status = ?, stock_cleanup_error = '',
+                                            stock_cleaned_at = ?, updated_at = ?
+                                        WHERE id = ?
+                                        """,
+                                        (next_st, now_done, now_done, int(ev["id"])),
+                                    )
+                if deact_by_email:
+                    _persist_deactivated_deleted_cards(
+                        d,
+                        deact_by_email,
+                        deleted_by_email,
+                        persisted_deact_emails,
+                        already_accounted_emails=persisted_emails,
+                    )
+                    if all_goods_complete:
+                        unfound_deact = [
+                            r
+                            for r in pending_deact_rows
+                            if str(r["email"]).strip().lower() not in persisted_deact_emails
+                            and str(r["email"]).strip().lower() not in deleted_by_email
+                        ]
+                        if unfound_deact:
+                            rev_cnt, fb_ord_cnt = _reconcile_unfound_deactivated_items(d, cli, unfound_deact)
+                            deactivated_reverted += rev_cnt
+                            recent_orders_synced += fb_ord_cnt
 
             return {
                 "ok": True,
                 "pending_checked": len(pending_rows),
+                "deactivated_checked": len(pending_deact_rows),
+                "deactivated_reverted": deactivated_reverted,
                 "goods_scanned": goods_scanned,
                 "cards_deleted": len(deleted_records),
                 "deleted_items": deleted_records,
@@ -1427,12 +2301,23 @@ def cleanup_banned_wzyp_stock(
             # 异常发生前已经远程删除成功的卡密必须先落库，防止下次同步误判为 not_in_stock
             if delete_stock and deleted_by_email:
                 try:
-                    _persist_deleted_cards_for_emails(d, pending_by_email, deleted_by_email, persisted_emails)
+                    if pending_by_email:
+                        _persist_deleted_cards_for_emails(d, pending_by_email, deleted_by_email, persisted_emails)
+                    if deact_by_email:
+                        _persist_deactivated_deleted_cards(
+                            d,
+                            deact_by_email,
+                            deleted_by_email,
+                            persisted_deact_emails,
+                            already_accounted_emails=persisted_emails,
+                        )
                 except Exception:
                     logger.exception("[BanMonitor] 异常回滚前落库已删卡密失败")
             err_msg = str(exc) if isinstance(exc, WzypError) else f"{type(exc).__name__}: {exc}"
+            if client is None and isinstance(exc, (WzypAuthError, WzypRateLimitError)):
+                shop_ext._SCHEDULER_PAUSED_REASON = err_msg
             now_err = d._now()
-            if delete_stock and pending_rows:
+            if delete_stock and (pending_rows or pending_deact_rows):
                 with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
                     conn.execute("BEGIN IMMEDIATE")
                     for row in pending_rows:
@@ -1447,9 +2332,23 @@ def cleanup_banned_wzyp_stock(
                             """,
                             (err_msg[:300], now_err, int(row["id"])),
                         )
+                    for row in pending_deact_rows:
+                        em = str(row["email"] or "").lower()
+                        if em in persisted_deact_emails or em in deleted_by_email:
+                            continue
+                        conn.execute(
+                            """
+                            UPDATE ban_deactivated_cleanups
+                            SET status = 'failed', error = ?, attempts = attempts + 1, updated_at = ?
+                            WHERE account_id = ? AND status IN ('pending', 'failed')
+                            """,
+                            (err_msg[:300], now_err, int(row["account_id"])),
+                        )
             return {
                 "ok": False,
                 "pending_checked": len(pending_rows),
+                "deactivated_checked": len(pending_deact_rows),
+                "deactivated_reverted": deactivated_reverted,
                 "goods_scanned": goods_scanned,
                 "cards_deleted": len(deleted_records),
                 "deleted_items": deleted_records,
@@ -1858,12 +2757,48 @@ def compute_unsold_ban_loss_in_conn(
                 pl["_updated_at"] = str(ar["updated_at"] or "")
                 acc_payload_by_id[int(ar["id"])] = pl
 
+    # 加载查活/Codex/设密标废的小铺清理记录（极小表 <1ms），用于合并删库件数并精准区分封号来源
+    deact_cleanups_by_aid: dict[int, dict[str, Any]] = {}
+    has_deact_tbl = (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ban_deactivated_cleanups' LIMIT 1"
+        ).fetchone()
+        is not None
+    )
+    if has_deact_tbl:
+        for dcr in conn.execute(
+            """
+            SELECT account_id, source, reason, status, goods_id, deleted_count,
+                   deleted_goods_id, deleted_goods_name, deactivated_at
+            FROM ban_deactivated_cleanups
+            """
+        ).fetchall():
+            aid_dc = int(dcr["account_id"])
+            dc_info = dict(dcr)
+            deact_cleanups_by_aid[aid_dc] = dc_info
+            # 若同一账号先经查活删库、后收到封号邮件，把已删库信息合并到已有封号事件，绝不重复计亏也不丢删库数
+            acc_k = f"acc:{aid_dc}"
+            if acc_k in dedup_records and int(dc_info.get("deleted_count") or 0) > 0:
+                existing_rec = dedup_records[acc_k]
+                if int(existing_rec.get("stock_deleted_count") or 0) == 0:
+                    existing_rec["stock_deleted_count"] = int(dc_info["deleted_count"])
+                    existing_rec["stock_cleanup_status"] = "deleted"
+                if int(existing_rec.get("deleted_goods_id") or 0) <= 0 and int(dc_info.get("deleted_goods_id") or 0) > 0:
+                    existing_rec["deleted_goods_id"] = int(dc_info["deleted_goods_id"])
+                    existing_rec["deleted_goods_name"] = str(dc_info.get("deleted_goods_name") or "")
+
+    # 利用 idx_accounts_live_expr / idx_accounts_codex_expr 索引查已废账号（避免全表扫描 1.5w+ JSON）
     for ar in conn.execute(
         """
         SELECT id, email, archived, updated_at, payload
         FROM accounts
-        WHERE lower(COALESCE(CAST(json_extract(payload, '$.live_check_status') AS TEXT), '')) = 'deactivated'
-           OR lower(COALESCE(CAST(json_extract(payload, '$.codex_status') AS TEXT), '')) = 'deactivated'
+        WHERE archived IN (0, 1)
+          AND lower(COALESCE(CAST(json_extract(payload, '$.live_check_status') AS TEXT), '')) = 'deactivated'
+        UNION
+        SELECT id, email, archived, updated_at, payload
+        FROM accounts
+        WHERE archived IN (0, 1)
+          AND lower(COALESCE(CAST(json_extract(payload, '$.codex_status') AS TEXT), '')) = 'deactivated'
         ORDER BY archived ASC, id DESC
         """
     ).fetchall():
@@ -1889,30 +2824,61 @@ def compute_unsold_ban_loss_in_conn(
             # 绑定到已有邮件事件上（若历史事件入库时未匹配到 account_id），同时防止同邮箱多条旧记录重复计数
             if em_key in dedup_records and dedup_records[em_key]["account_id"] is None:
                 dedup_records[em_key]["account_id"] = aid
+                dc_merge = deact_cleanups_by_aid.get(aid)
+                if dc_merge and int(dc_merge.get("deleted_count") or 0) > 0:
+                    if int(dedup_records[em_key].get("stock_deleted_count") or 0) == 0:
+                        dedup_records[em_key]["stock_deleted_count"] = int(dc_merge["deleted_count"])
+                        dedup_records[em_key]["stock_cleanup_status"] = "deleted"
+                    if int(dedup_records[em_key].get("deleted_goods_id") or 0) <= 0 and int(dc_merge.get("deleted_goods_id") or 0) > 0:
+                        dedup_records[em_key]["deleted_goods_id"] = int(dc_merge["deleted_goods_id"])
+                        dedup_records[em_key]["deleted_goods_name"] = str(dc_merge.get("deleted_goods_name") or "")
             continue
         if em:
             emails_seen_in_events.add(em)
 
-        ban_at = str(pl.get("ban_email_at") or pl.get("live_checked_at") or ar["updated_at"] or "")
+        dc = deact_cleanups_by_aid.get(aid)
+        if dc is not None:
+            rec_source = _loss_source_from_deact_source(dc.get("source"))
+        elif (
+            str(pl.get("live_check_status") or "").strip().lower() == "deactivated"
+            and pl.get("live_checked_at")
+            and not pl.get("ban_email_at")
+        ):
+            rec_source = "live_check_deactivated"
+        elif str(pl.get("codex_status") or "").strip().lower() == "deactivated" and not pl.get("ban_email_at"):
+            rec_source = "codex_deactivated"
+        else:
+            rec_source = "legacy_deactivated"
+
+        dc_del_cnt = int((dc or {}).get("deleted_count") or 0)
+        del_cnt = max(dc_del_cnt, 1 if pl.get("ban_stock_deleted") else 0)
+        del_gid = int((dc or {}).get("deleted_goods_id") or 0) or (
+            int(pl.get("sale_goods_id") or 0) if del_cnt > 0 else 0
+        )
+        del_gname = str((dc or {}).get("deleted_goods_name") or "") or (
+            str(pl.get("sale_goods_name") or "") if del_cnt > 0 else ""
+        )
+
+        ban_at = str(pl.get("ban_email_at") or pl.get("live_checked_at") or (dc or {}).get("deactivated_at") or ar["updated_at"] or "")
         ban_dt = _parse_local_datetime(ban_at)
         ban_ts = int(pl.get("ban_email_ts") or 0) or (int(ban_dt.timestamp()) if ban_dt else 0)
         ban_date = ban_dt.strftime("%Y-%m-%d") if ban_dt else ban_at[:10]
         dedup_records[acc_key] = {
             "key": acc_key,
-            "source": "legacy_deactivated",
+            "source": rec_source,
             "event_id": None,
             "cloudmail_email_id": None,
             "email": em,
             "account_id": aid,
-            "subject": str(pl.get("ban_email_subject") or pl.get("live_check_error") or "历史已标废账号"),
+            "subject": str(pl.get("ban_email_subject") or pl.get("live_check_error") or (dc or {}).get("reason") or "已标废账号"),
             "case_id": str(pl.get("ban_email_case_id") or ""),
             "ban_ts": ban_ts,
             "ban_at": ban_at,
             "ban_date": ban_date,
-            "stock_cleanup_status": "deleted" if pl.get("ban_stock_deleted") else "legacy",
-            "stock_deleted_count": 1 if pl.get("ban_stock_deleted") else 0,
-            "deleted_goods_id": int(pl.get("sale_goods_id") or 0) if pl.get("ban_stock_deleted") else 0,
-            "deleted_goods_name": str(pl.get("sale_goods_name") or "") if pl.get("ban_stock_deleted") else "",
+            "stock_cleanup_status": "deleted" if del_cnt > 0 else str((dc or {}).get("status") or "legacy"),
+            "stock_deleted_count": del_cnt,
+            "deleted_goods_id": del_gid,
+            "deleted_goods_name": del_gname,
             "manual_loss_cost": None,
             "snapshot_loss_cost": None,
         }
@@ -1945,6 +2911,10 @@ def compute_unsold_ban_loss_in_conn(
         deleted_cnt = int(rec["stock_deleted_count"] or 0)
 
         acc_goods_id = int(pl.get("sale_goods_id") or 0) if pl else 0
+        if acc_goods_id <= 0 and aid is not None:
+            dc_g = deact_cleanups_by_aid.get(aid)
+            if dc_g is not None:
+                acc_goods_id = int(dc_g.get("deleted_goods_id") or dc_g.get("goods_id") or 0)
         eff_goods_id = int(rec["deleted_goods_id"] or 0) or acc_goods_id
         eff_goods_name = (
             rec["deleted_goods_name"]
@@ -2286,12 +3256,20 @@ def get_ban_monitor_status(db_module=None) -> dict[str, Any]:
         last_sync_error = _state_get(conn, "last_sync_error", "")
 
         total_events = int(conn.execute("SELECT COUNT(*) FROM ban_email_events").fetchone()[0])
-        pending_cleanup = int(
+        pending_email_cleanup = int(
             conn.execute("SELECT COUNT(*) FROM ban_email_events WHERE stock_cleanup_status IN ('pending', 'failed')").fetchone()[0]
         )
-        total_deleted = int(
+        pending_deact_cleanup = int(
+            conn.execute("SELECT COUNT(*) FROM ban_deactivated_cleanups WHERE status IN ('pending', 'failed')").fetchone()[0]
+        )
+        pending_cleanup = pending_email_cleanup + pending_deact_cleanup
+        email_deleted = int(
             conn.execute("SELECT COALESCE(SUM(stock_deleted_count), 0) FROM ban_email_events").fetchone()[0]
         )
+        deact_deleted = int(
+            conn.execute("SELECT COALESCE(SUM(deleted_count), 0) FROM ban_deactivated_cleanups").fetchone()[0]
+        )
+        total_deleted = email_deleted + deact_deleted
         pending_reissue_items = int(
             conn.execute("SELECT COUNT(*) FROM ban_reissue_alerts WHERE status = 'pending'").fetchone()[0]
         )
@@ -2317,6 +3295,7 @@ def get_ban_monitor_status(db_module=None) -> dict[str, Any]:
         "last_sync_error": last_sync_error,
         "total_ban_events": total_events,
         "pending_stock_cleanup": pending_cleanup,
+        "pending_deactivated_cleanup": pending_deact_cleanup,
         "total_stock_deleted": total_deleted,
         "pending_reissue_count": pending_reissue_orders,
         "pending_reissue_item_count": pending_reissue_items,
@@ -2398,8 +3377,14 @@ def save_ban_monitor_config(data: dict[str, Any], *, db_module=None) -> dict[str
             if all_emails:
                 evaluate_reissue_alerts_for_emails_in_conn(conn, all_emails, now=now_re)
     _SCHEDULER_WAKE.set()
-    if bool(getattr(ban_cfg, "BAN_MONITOR_ENABLED", True)) and "unittest" not in sys.modules:
-        ensure_scheduler_started()
+    if "unittest" not in sys.modules:
+        if bool(getattr(ban_cfg, "BAN_MONITOR_ENABLED", True)):
+            ensure_scheduler_started()
+        if bool(getattr(ban_cfg, "BAN_MONITOR_AUTO_DELETE_WZYP_STOCK", True)) and str(
+            getattr(wzyp_cfg, "WZYP_MERCHANT_TOKEN", "") or ""
+        ).strip():
+            _DEACT_WAKE.set()
+            ensure_deactivated_cleanup_started(db_module=db_module)
     return {"updated": updated, "status": get_ban_monitor_status(db_module=db_module)}
 
 
@@ -2825,6 +3810,101 @@ def _scheduler_loop() -> None:
         _SCHEDULER_WAKE.wait(timeout=float(interval_min * 60))
 
 
+def _deact_cleanup_loop(db_module=None) -> None:
+    """去抖合并后台线程：将高并发查活/巡检期间标废的已上架账号合并为单次轻量小铺删库。"""
+    logger.info("[BanMonitor] 查活标废自动删库后台线程已启动")
+    # 进程启动时最多等待 5 秒再做首检；若期间已被查活入队唤醒则立即进入去抖合批
+    if not _DEACT_WAKE.is_set():
+        _DEACT_WAKE.wait(timeout=5.0)
+    first_boot_check = True
+    while not _DEACT_STOP.is_set():
+        d = db_module or _get_db()
+        if not first_boot_check:
+            _DEACT_WAKE.wait(timeout=60.0)
+            if _DEACT_STOP.is_set():
+                break
+        first_boot_check = False
+        if not _DEACT_WAKE.is_set():
+            # 定时唤醒时做一次 O(1) 极轻索引探测，无 pending 直接继续休眠
+            try:
+                ensure_ban_schema(d)
+                with _read_ctx(d), closing(d._sqlite_conn()) as conn:
+                    has_pending = conn.execute(
+                        "SELECT 1 FROM ban_deactivated_cleanups WHERE status = 'pending' LIMIT 1"
+                    ).fetchone() is not None
+            except Exception:
+                has_pending = False
+            if not has_pending:
+                continue
+
+        if not bool(getattr(ban_cfg, "BAN_MONITOR_AUTO_DELETE_WZYP_STOCK", True)):
+            _DEACT_WAKE.clear()
+            continue
+        if not str(getattr(wzyp_cfg, "WZYP_MERCHANT_TOKEN", "") or "").strip():
+            _DEACT_WAKE.clear()
+            continue
+        if getattr(shop_ext, "_SCHEDULER_PAUSED_REASON", ""):
+            _DEACT_WAKE.clear()
+            continue
+
+        # 短去抖合批（2 秒静默或最长 6 秒强制刷批），避免 100 线程查活时逐条打小铺接口
+        batch_start = time.monotonic()
+        while not _DEACT_STOP.is_set():
+            now_mono = time.monotonic()
+            elapsed = now_mono - batch_start
+            since_last = now_mono - _DEACT_LAST_ENQUEUE_MONO if _DEACT_LAST_ENQUEUE_MONO > 0 else _DEACT_DEBOUNCE_SECONDS
+            if since_last >= _DEACT_DEBOUNCE_SECONDS or elapsed >= _DEACT_MAX_WAIT_SECONDS:
+                break
+            sleep_for = min(_DEACT_DEBOUNCE_SECONDS - since_last, _DEACT_MAX_WAIT_SECONDS - elapsed, 0.5)
+            if sleep_for > 0:
+                _DEACT_STOP.wait(timeout=sleep_for)
+        if _DEACT_STOP.is_set():
+            break
+
+        # 去抖结束、真正读取 DB 前再 clear，避免去抖期间到达的新项触发多余空轮次，同时不丢失 HTTP 期间的新入队
+        _DEACT_WAKE.clear()
+
+        try:
+            res = cleanup_banned_wzyp_stock(
+                db_module=d,
+                delete_stock=True,
+                include_deactivated_queue=True,
+                only_pending_deactivated=True,
+                respect_scheduler_pause=True,
+            )
+            if res.get("busy"):
+                _DEACT_STOP.wait(timeout=2.0)
+                _DEACT_WAKE.set()
+            elif res.get("cards_deleted") or res.get("deactivated_reverted"):
+                logger.info(
+                    "[BanMonitor] 查活标废小铺同步完成：检查=%s 删库=%s 回退未上架=%s",
+                    res.get("deactivated_checked", 0),
+                    res.get("cards_deleted", 0),
+                    res.get("deactivated_reverted", 0),
+                )
+            elif not res.get("ok") and res.get("error"):
+                logger.warning("[BanMonitor] 查活标废小铺同步异常：%s", res.get("error"))
+        except Exception:
+            logger.exception("[BanMonitor] 查活标废自动删库线程未捕获异常")
+
+
+def ensure_deactivated_cleanup_started(db_module=None) -> bool:
+    global _DEACT_THREAD
+    with _DEACT_THREAD_LOCK:
+        if _DEACT_THREAD is not None and _DEACT_THREAD.is_alive():
+            return False
+        _DEACT_STOP.clear()
+        t = threading.Thread(
+            target=_deact_cleanup_loop,
+            kwargs={"db_module": db_module},
+            name="ban-deact-cleanup",
+            daemon=True,
+        )
+        t.start()
+        _DEACT_THREAD = t
+        return True
+
+
 def ensure_scheduler_started() -> bool:
     global _SCHEDULER_THREAD
     with _SCHEDULER_LOCK:
@@ -2928,6 +4008,61 @@ def install_db(db_module) -> None:
             _get_status_with_ban._ban_monitor_wrapped = True
             shop_ext.get_shop_status = _get_status_with_ban
 
+        # 4) 查活 / Codex 标废时零阻塞入队清理链动小铺在售库存（不修改上游 core/db.py）
+        orig_update_live = getattr(db_module, "update_account_liveness", None)
+        if callable(orig_update_live) and not getattr(orig_update_live, "_ban_monitor_wrapped", False):
+            @wraps(orig_update_live)
+            def _update_liveness_with_ban(
+                acc_id: int,
+                result: dict | None = None,
+                *,
+                expected_account: dict | None = None,
+                expected_run_id: str | None = None,
+            ) -> bool:
+                ok_written = orig_update_live(
+                    acc_id,
+                    result,
+                    expected_account=expected_account,
+                    expected_run_id=expected_run_id,
+                )
+                if ok_written and isinstance(result, dict):
+                    st = str(result.get("status") or ("live" if result.get("ok") else "failed")).strip().lower()
+                    if not result.get("ok") and st == "deactivated":
+                        try:
+                            on_account_deactivated(
+                                account_id=int(acc_id),
+                                source="live_check",
+                                reason=str(result.get("error") or "account_deactivated"),
+                                deactivated_at=str(result.get("checked_at") or ""),
+                                db_module=db_module,
+                            )
+                        except Exception:
+                            logger.exception("[BanMonitor] 查活标废联动入队异常: account_id=%s", acc_id)
+                return ok_written
+
+            _update_liveness_with_ban._ban_monitor_wrapped = True
+            db_module.update_account_liveness = _update_liveness_with_ban
+
+        orig_update_codex = getattr(db_module, "update_account_codex_status", None)
+        if callable(orig_update_codex) and not getattr(orig_update_codex, "_ban_monitor_wrapped", False):
+            @wraps(orig_update_codex)
+            def _update_codex_with_ban(email: str, codex_status: str, codex_error: str | None = None) -> bool:
+                ok_written = orig_update_codex(email, codex_status, codex_error)
+                if ok_written and str(codex_status or "").strip().lower() == "deactivated":
+                    try:
+                        on_account_deactivated(
+                            email=str(email or ""),
+                            source="codex",
+                            reason=str(codex_error or "codex_deactivated"),
+                            db_module=db_module,
+                        )
+                    except Exception:
+                        logger.exception("[BanMonitor] Codex 标废联动入队异常: email=%s", email)
+                return ok_written
+
+            _update_codex_with_ban._ban_monitor_wrapped = True
+            db_module.update_account_codex_status = _update_codex_with_ban
+
         _INSTALLED_DB = True
 
 
@@ -2936,5 +4071,10 @@ def install_webui(app) -> None:
     from webui import ban_monitor_routes
 
     ban_monitor_routes.register_routes(app)
-    if bool(getattr(ban_cfg, "BAN_MONITOR_ENABLED", True)) and "unittest" not in sys.modules:
-        ensure_scheduler_started()
+    if "unittest" not in sys.modules:
+        if bool(getattr(ban_cfg, "BAN_MONITOR_ENABLED", True)):
+            ensure_scheduler_started()
+        if bool(getattr(ban_cfg, "BAN_MONITOR_AUTO_DELETE_WZYP_STOCK", True)) and str(
+            getattr(wzyp_cfg, "WZYP_MERCHANT_TOKEN", "") or ""
+        ).strip():
+            ensure_deactivated_cleanup_started()

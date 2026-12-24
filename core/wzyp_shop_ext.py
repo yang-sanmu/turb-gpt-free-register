@@ -1848,7 +1848,9 @@ def _match_account_by_email_in_conn(conn, email: str) -> dict[str, Any] | None:
     rec = conn.execute(
         "SELECT id, email, archived, "
         f"{sale_ext.SALE_STATUS_SQL_EXPR} AS sale_status, "
-        "json_extract(payload, '$.sale_cost') AS sale_cost "
+        "json_extract(payload, '$.sale_cost') AS sale_cost, "
+        "lower(COALESCE(CAST(json_extract(payload, '$.live_check_status') AS TEXT), '')) AS live_status, "
+        "lower(COALESCE(CAST(json_extract(payload, '$.codex_status') AS TEXT), '')) AS codex_status "
         "FROM accounts WHERE account_email_lower(email) = ? "
         "ORDER BY archived ASC, id DESC LIMIT 1",
         (em,),
@@ -1861,6 +1863,7 @@ def _match_account_by_email_in_conn(conn, email: str) -> dict[str, Any] | None:
         "archived": bool(int(rec["archived"] or 0)),
         "sale_status": str(rec["sale_status"] or sale_ext.SALE_STATUS_UNLISTED),
         "sale_cost": _opt_money(rec["sale_cost"]),
+        "is_deactivated": (str(rec["live_status"] or "") == "deactivated" or str(rec["codex_status"] or "") == "deactivated"),
     }
 
 
@@ -2395,6 +2398,7 @@ def run_sync(
 
                 now_step = d._now()
                 missing_candidates: list[dict[str, Any]] = []
+                deactivated_on_shop: list[tuple[int, str, int, int | None]] = []
                 with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
                     conn.execute("BEGIN IMMEDIATE")
                     # 6a) 远程在售卡密对齐本地账号
@@ -2402,6 +2406,8 @@ def run_sync(
                         acc = _match_account_by_email_in_conn(conn, em)
                         if not acc:
                             continue
+                        if acc.get("is_deactivated") and acc["sale_status"] == sale_ext.SALE_STATUS_LISTED:
+                            deactivated_on_shop.append((int(acc["id"]), em, gid, remote_cid or None))
                         card_create_ts = int(unsold_create_ts_map.get(em) or 0)
                         if acc["sale_status"] == sale_ext.SALE_STATUS_LISTED:
                             # 刷新绑定的 card_id / goods_id，若尚未固化成本则按卡密上架时间固化历史默认成本
@@ -2443,7 +2449,11 @@ def run_sync(
                                 detail={
                                     "remote_card_id": remote_cid,
                                     "card_create_time": card_create_ts,
-                                    "reason": "卡网在售库存中发现该账号，但本地仍为「未上架」（可能为手动上架）",
+                                    "reason": (
+                                        "卡网在售库存中发现该账号，但本地仍为「未上架」且已标废，请尽快删除小铺卡密"
+                                        if acc.get("is_deactivated")
+                                        else "卡网在售库存中发现该账号，但本地仍为「未上架」（可能为手动上架）"
+                                    ),
                                 },
                                 now=now_step,
                             ):
@@ -2457,7 +2467,23 @@ def run_sync(
                             if not cur_acc or cur_acc["sale_status"] != sale_ext.SALE_STATUS_LISTED:
                                 continue
                             if loc["email"] not in unsold_email_map:
-                                missing_candidates.append(loc)
+                                missing_candidates.append({**loc, "is_deactivated": bool(cur_acc.get("is_deactivated"))})
+
+                # 发现本地已废但仍在小铺在售的卡密：零阻塞入队由去抖删库线程处理
+                if deactivated_on_shop:
+                    try:
+                        from core import ban_monitor_ext as _bm
+                        for d_aid, d_em, d_gid, d_cid in deactivated_on_shop:
+                            _bm.on_account_deactivated(
+                                account_id=d_aid,
+                                email=d_em,
+                                source="shop_sync",
+                                goods_id_hint=d_gid,
+                                card_id_hint=d_cid,
+                                db_module=d,
+                            )
+                    except Exception:
+                        pass
 
                 # 对消失的本地在售账号，先做有限次数的 card_no 反查兜底（防止是窗口外旧订单已售）
                 for loc in missing_candidates:
@@ -2493,6 +2519,29 @@ def run_sync(
                         now_d = d._now()
                         with d._LOCK, closing(d._sqlite_conn()) as conn, conn:
                             conn.execute("BEGIN IMMEDIATE")
+                            # 已废账号从在售库存消失且无匹配已完成订单（例如手工删卡密）时，直接同步回退为未上架（保留归属商品用于亏损统计），不产生误报差异
+                            if loc.get("is_deactivated"):
+                                sale_ext.apply_unified_sale_status_in_conn(
+                                    conn,
+                                    target_status=sale_ext.SALE_STATUS_UNLISTED,
+                                    target_ids=[int(loc["id"])],
+                                    now=now_d,
+                                    extra_fields={
+                                        "sale_card_id": None,
+                                        "sale_goods_id": gid,
+                                        "sale_goods_name": gname,
+                                    },
+                                )
+                                conn.execute(
+                                    "UPDATE wzyp_listings SET status = 'banned_deleted', updated_at = ? WHERE account_id = ? AND status = 'listed'",
+                                    (now_d, int(loc["id"])),
+                                )
+                                conn.execute(
+                                    "UPDATE wzyp_discrepancies SET status = 'resolved', resolution = 'ban_auto_reverted', resolved_at = ? "
+                                    "WHERE status = 'pending' AND account_id = ? AND kind = 'missing_from_shop'",
+                                    (now_d, int(loc["id"])),
+                                )
+                                continue
                             if _upsert_discrepancy_in_conn(
                                 conn,
                                 kind="missing_from_shop",

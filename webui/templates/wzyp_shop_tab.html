@@ -406,7 +406,7 @@
               <th class="wz-num">手续费</th>
               <th class="wz-num">实际到手</th>
               <th class="wz-num">总成本</th>
-              <th class="wz-num">封号删库 / 亏损</th>
+              <th class="wz-num">未售封号 / 亏损</th>
               <th class="wz-num">净利润</th>
               <th class="wz-num">利润率</th>
               <th class="wz-num">缺失成本</th>
@@ -1342,7 +1342,7 @@
           <td class="wz-num">${_fmtYuan(g.fee)}</td>
           <td class="wz-num">${_fmtYuan(g.net_income)}</td>
           <td class="wz-num">${_fmtYuan(g.cost)}</td>
-          <td class="wz-num ${Number(g.ban_loss || 0) > 0 ? 'wz-text-err' : ''}">${_esc(g.ban_stock_deleted || 0)} 件 / ${_fmtYuan(-(g.ban_loss || 0))}</td>
+          <td class="wz-num ${Number(g.ban_loss || 0) > 0 ? 'wz-text-err' : ''}" title="${_esc(`未售封号 ${g.ban_count || 0} 个 · 自动删库 ${g.ban_stock_deleted || 0} 件`)}">${_esc(g.ban_count || g.ban_stock_deleted || 0)} 个 / ${_fmtYuan(-(g.ban_loss || 0))}</td>
           <td class="wz-num ${Number(g.profit) < 0 ? 'wz-text-err' : 'wz-text-good'}">${_fmtYuan(g.profit, true)}</td>
           <td class="wz-num">${Number(g.margin_pct || 0).toFixed(1)}%</td>
           <td class="wz-num ${g.missing_cost_orders > 0 ? 'wz-text-warn' : ''}">${_esc(g.missing_cost_orders || 0)}</td>
@@ -1740,9 +1740,14 @@
       const goodsTxt = it.stock_deleted_count > 0
         ? `${it.goods_name || ('#' + it.goods_id)}（已删库 ${it.stock_deleted_count}）`
         : (it.goods_name || '未上架小铺');
-      const srcPill = it.source === 'ban_email'
-        ? '<span class="wz-pill wz-pill--err">封号邮件</span>'
-        : '<span class="wz-pill wz-pill--muted">历史标废</span>';
+      const srcBadgeMap = {
+        ban_email: '<span class="wz-pill wz-pill--err">封号邮件</span>',
+        live_check_deactivated: '<span class="wz-pill wz-pill--warn">查活标废</span>',
+        codex_deactivated: '<span class="wz-pill wz-pill--warn">Codex标废</span>',
+        password_setup_deactivated: '<span class="wz-pill wz-pill--warn">设密标废</span>',
+        legacy_deactivated: '<span class="wz-pill wz-pill--muted">历史标废</span>',
+      };
+      const srcPill = srcBadgeMap[it.source] || '<span class="wz-pill wz-pill--muted">历史标废</span>';
       const costCls = it.cost_source === 'missing' ? 'wz-text-warn' : 'wz-text-err';
       return `
         <tr>
@@ -1925,7 +1930,8 @@
     if (b) b.disabled = true;
     try {
       const res = await _api('/api/ban-monitor/cleanup-stock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-      _toast(res.skipped_reason || `清理完成：扫描 ${res.goods_scanned || 0} 个商品，删除 ${res.cards_deleted || 0} 件未售库存`);
+      const revTxt = Number(res.deactivated_reverted || 0) > 0 ? `，回退未上架 ${res.deactivated_reverted} 个` : '';
+      _toast(res.skipped_reason || `清理完成：扫描 ${res.goods_scanned || 0} 个商品，删除 ${res.cards_deleted || 0} 件未售库存${revTxt}`);
       await Promise.all([_loadStatus(), _loadStats(), _loadBanStatus(), _loadBanEventsAndLogs()]);
     } catch (err) {
       _toast('清理库存失败：' + (err?.message || String(err)));

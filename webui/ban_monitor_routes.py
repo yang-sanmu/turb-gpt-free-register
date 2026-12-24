@@ -94,7 +94,10 @@ def register_routes(app) -> None:
     @app.post("/api/ban-monitor/cleanup-stock")
     def api_ban_monitor_cleanup_stock():
         try:
-            res = ban_ext.cleanup_banned_wzyp_stock(respect_scheduler_pause=False)
+            res = ban_ext.cleanup_banned_wzyp_stock(
+                respect_scheduler_pause=False,
+                sweep_listed_deactivated=True,
+            )
             code = 200 if res.get("ok") else (409 if res.get("busy") else 502)
             return _no_store_json({**res, "status": ban_ext.get_ban_monitor_status()}, code)
         except Exception as exc:

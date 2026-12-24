@@ -747,6 +747,321 @@ class BanMonitorExtTests(unittest.TestCase):
         # g1_ban(3.5) + dup_legacy(3.0) + g2_ban(4.0, 绝非新价 11.0) = 10.5
         self.assertAlmostEqual(stats_delayed["kpi"]["ban_loss"], 10.5, places=2)
 
+    def test_live_check_deactivated_targeted_keyword_fast_path_and_loss(self):
+        ban_ext.install_db(db)
+        self._insert_goods(1001, "Plus 商品 A", default_cost=3.0, stock_count=2)
+        self._insert_goods(1002, "无关商品 B", default_cost=5.0, stock_count=50)
+        now_local = datetime.now().isoformat(timespec="seconds")
+
+        # 账号 101：已上架在售（应入队并走定向 keywords 精准删除，绝不扫描商品 1002）
+        self._insert_account(101, "listed_dead@zhiaojiyun.com", plan="plus", paid_at=now_local, sale_status="listed", sale_cost=3.0, sale_goods_id=1001)
+        # 账号 102：未上架（绝不入队、0 小铺调用）
+        self._insert_account(102, "unlisted_dead@zhiaojiyun.com", plan="plus", paid_at=now_local, sale_status="unlisted", sale_cost=3.0)
+
+        class _KeywordFakeWzyp(_FakeWzypShopClient):
+            def list_cards(self, goods_id: int, *, current: int = 1, page_size: int = 100, status: str = "0", keywords: str = "", first: str = "", throttle: bool = False):
+                self.calls.append(("list_cards", {"goods_id": goods_id, "keywords": keywords, "status": status}))
+                kw = str(keywords or "").strip().lower()
+                items = [
+                    c for c in self.unsold_cards.get(int(goods_id), [])
+                    if (not kw or kw in str(c.get("secret") or "").lower())
+                ]
+                return {"total": len(items), "list": items[:page_size]}
+
+        kw_cli = _KeywordFakeWzyp()
+        kw_cli.unsold_cards[1001] = [
+            {"id": 9001, "secret": "listed_dead@zhiaojiyun.com---pw---totp---url"},
+            {"id": 9002, "secret": "keep_alive@zhiaojiyun.com---pw---totp---url"},
+        ]
+        kw_cli.unsold_cards[1002] = [
+            {"id": 9101, "secret": "other@zhiaojiyun.com---pw---totp---url"},
+        ]
+
+        # 触发查活标废钩子（不阻塞、不发网络）
+        self.assertTrue(db.update_account_liveness(101, {"ok": False, "status": "deactivated", "error": "account_deactivated", "checked_at": now_local}))
+        self.assertTrue(db.update_account_liveness(102, {"ok": False, "status": "deactivated", "error": "account_deactivated", "checked_at": now_local}))
+
+        # 仅 101 入队，102（未上架）不入队
+        with closing(db._sqlite_conn()) as conn:
+            q_rows = [dict(r) for r in conn.execute("SELECT account_id, email, status, goods_id, source FROM ban_deactivated_cleanups ORDER BY account_id").fetchall()]
+        self.assertEqual(len(q_rows), 1)
+        self.assertEqual(q_rows[0]["account_id"], 101)
+        self.assertEqual(q_rows[0]["status"], "pending")
+        self.assertEqual(q_rows[0]["goods_id"], 1001)
+        self.assertEqual(q_rows[0]["source"], "live_check")
+        self.assertEqual(ban_ext.get_ban_monitor_status(db_module=db)["pending_stock_cleanup"], 1)
+
+        # 执行定向快路径删库：0 次 list_all_goods、0 次 list_all_cards、仅 1 次 list_cards(1001) + 1 次 delete_card
+        res = ban_ext.cleanup_banned_wzyp_stock(db_module=db, client=kw_cli, only_pending_deactivated=True)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["cards_deleted"], 1)
+        self.assertEqual(res["goods_scanned"], 1)
+        call_names = [c[0] for c in kw_cli.calls]
+        self.assertNotIn("list_all_goods", call_names)
+        self.assertNotIn("list_all_cards", call_names)
+        self.assertEqual(call_names.count("list_cards"), 1)
+        self.assertEqual(call_names.count("delete_card"), 1)
+        self.assertEqual([c["id"] for c in kw_cli.unsold_cards[1001]], [9002])
+
+        # 本地账号 101 状态回退为未上架并保留商品/成本与删库标记
+        acc101 = db.get_account(101)
+        self.assertEqual(sale_ext.resolve_account_sale_status(acc101), sale_ext.SALE_STATUS_UNLISTED)
+        self.assertIsNone(acc101.get("sale_card_id"))
+        self.assertTrue(acc101.get("ban_stock_deleted"))
+        self.assertEqual(acc101.get("sale_cost"), 3.0)
+
+        # 统计中准确计亏且来源区分「查活标废」
+        stats = shop_ext.get_profit_stats(db_module=db)
+        self.assertAlmostEqual(stats["kpi"]["ban_loss"], 6.0, places=2)
+        self.assertEqual(stats["kpi"]["ban_stock_deleted_count"], 1)
+        by_em = {it["email"]: it for it in stats["ban_summary"]["loss_items"]}
+        self.assertEqual(by_em["listed_dead@zhiaojiyun.com"]["source"], "live_check_deactivated")
+        self.assertEqual(by_em["listed_dead@zhiaojiyun.com"]["stock_deleted_count"], 1)
+        self.assertEqual(by_em["unlisted_dead@zhiaojiyun.com"]["source"], "live_check_deactivated")
+        self.assertEqual(ban_ext.get_ban_monitor_status(db_module=db)["total_stock_deleted"], 1)
+        self.assertEqual(ban_ext.get_ban_monitor_status(db_module=db)["pending_stock_cleanup"], 0)
+
+    def test_manual_deleted_and_just_sold_deactivated_reconciliation(self):
+        ban_ext.install_db(db)
+        self._insert_goods(1001, "Plus 商品 A", default_cost=3.0, stock_count=2)
+        now_ts = int(datetime.now().timestamp())
+        now_local = datetime.now().isoformat(timespec="seconds")
+
+        # 账号 201：卡密已被手工删除（不在售、也无已完成订单）-> 应自动回退未上架且不误报差异
+        self._insert_account(201, "manual_del@zhiaojiyun.com", plan="plus", paid_at=now_local, sale_status="listed", sale_cost=3.0, sale_goods_id=1001)
+        # 账号 202：刚刚在卡网售出，查活时本地尚未同步订单 -> 应反查订单入库并标为已售，不重复计未售亏损
+        self._insert_account(202, "just_sold@zhiaojiyun.com", plan="plus", paid_at=now_local, sale_status="listed", sale_cost=3.0, sale_goods_id=1001)
+
+        class _OrderAwareFakeWzyp(_FakeWzypShopClient):
+            def list_cards(self, goods_id: int, *, current: int = 1, page_size: int = 100, status: str = "0", keywords: str = "", first: str = "", throttle: bool = False):
+                self.calls.append(("list_cards", {"goods_id": goods_id, "keywords": keywords}))
+                return {"total": 0, "list": []}
+
+            def list_orders(self, *, current: int = 1, page_size: int = 50, status: int = 999, start_time: int = 0, end_time: int = 0, card_no: str = "", **kwargs):
+                self.calls.append(("list_orders", {"card_no": card_no, "status": status}))
+                if card_no == "just_sold@zhiaojiyun.com":
+                    return {"total": 1, "list": [{"trade_no": "T_JUST_SOLD", "status": 1, "create_time": now_ts - 60, "success_time": now_ts - 50, "goods": {"id": 1001, "name": "Plus 商品 A"}}]}
+                return {"total": 0, "list": []}
+
+        cli = _OrderAwareFakeWzyp()
+        cli.order_details["T_JUST_SOLD"] = {
+            "trade_no": "T_JUST_SOLD",
+            "goods": {"id": 1001, "goods_key": "g_plus_a", "name": "Plus 商品 A"},
+            "goods_name": "Plus 商品 A",
+            "quantity": 1,
+            "sendout": 1,
+            "reissue_sendout": 0,
+            "total_amount": 20.0,
+            "fee": 0.6,
+            "fee_payer": 1,
+            "coupon_price": 0,
+            "parent_id": 0,
+            "parent_amount": 0,
+            "status": 1,
+            "create_time": now_ts - 60,
+            "success_time": now_ts - 50,
+            "response": {"cards": ["just_sold@zhiaojiyun.com---pw---totp---url"]},
+        }
+
+        db.update_account_liveness(201, {"ok": False, "status": "deactivated", "error": "account_deactivated", "checked_at": now_local})
+        db.update_account_liveness(202, {"ok": False, "status": "deactivated", "error": "account_deactivated", "checked_at": now_local})
+
+        res = ban_ext.cleanup_banned_wzyp_stock(db_module=db, client=cli, only_pending_deactivated=True)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["cards_deleted"], 0)
+        self.assertEqual(res["deactivated_reverted"], 1)
+        self.assertEqual(res["recent_orders_synced"], 1)
+
+        acc201 = db.get_account(201)
+        self.assertEqual(sale_ext.resolve_account_sale_status(acc201), sale_ext.SALE_STATUS_UNLISTED)
+        self.assertEqual(acc201.get("sale_goods_id"), 1001)
+        self.assertEqual(sale_ext.resolve_account_sale_status(db.get_account(202)), sale_ext.SALE_STATUS_SOLD)
+
+        stats = shop_ext.get_profit_stats(db_module=db)
+        # 仅 201 计未售封号亏损 3.0，且保留归属商品 1001；202 已在订单成本扣除，绝不重复计封号亏损
+        self.assertEqual(stats["kpi"]["ban_count"], 1)
+        self.assertAlmostEqual(stats["kpi"]["ban_loss"], 3.0, places=2)
+        self.assertEqual(stats["ban_summary"]["loss_items"][0]["goods_id"], 1001)
+
+    def test_live_check_delete_then_late_ban_email_preserves_deleted_count_no_double_loss(self):
+        ban_ext.install_db(db)
+        self._insert_goods(1001, "Plus 商品 A", default_cost=3.0, stock_count=1)
+        now_utc = datetime.now(timezone.utc)
+        now_local = now_utc.astimezone().replace(tzinfo=None).isoformat(timespec="seconds")
+        self._insert_account(301, "early_live@zhiaojiyun.com", plan="plus", paid_at=now_local, sale_status="listed", sale_cost=3.0, sale_goods_id=1001)
+
+        fake_shop = _FakeWzypShopClient()
+        fake_shop.unsold_cards[1001] = [{"id": 9301, "secret": "early_live@zhiaojiyun.com---pw---totp---url"}]
+
+        # 先查活标废并删库
+        db.update_account_liveness(301, {"ok": False, "status": "deactivated", "error": "account_deactivated", "checked_at": now_local})
+        c_res = ban_ext.cleanup_banned_wzyp_stock(db_module=db, client=fake_shop)
+        self.assertEqual(c_res["cards_deleted"], 1)
+
+        # 随后收到 OpenAI 延迟发来的封号邮件
+        sync_res = ban_ext.run_ban_sync(
+            trigger="manual",
+            db_module=db,
+            wzyp_client=fake_shop,
+            fetch_emails_fn=lambda body: [
+                {
+                    "emailId": 901,
+                    "createTime": now_utc.strftime("%Y-%m-%d %H:%M:%S"),
+                    "sendEmail": "trustandsafety@tm.openai.com",
+                    "subject": "OpenAI - Access Deactivated [C-LATE1]",
+                    "toEmail": "early_live@zhiaojiyun.com",
+                    "recipient": "[]",
+                    "recipientHeaders": "",
+                }
+            ] if int(body.get("afterEmailId") or 0) < 901 else [],
+        )
+        self.assertTrue(sync_res["ok"])
+        self.assertEqual(sync_res["stock_deleted"], 0)
+
+        stats = shop_ext.get_profit_stats(db_module=db)
+        self.assertEqual(stats["kpi"]["ban_count"], 1)
+        self.assertAlmostEqual(stats["kpi"]["ban_loss"], 3.0, places=2)
+        self.assertEqual(stats["kpi"]["ban_stock_deleted_count"], 1)
+        self.assertEqual(ban_ext.get_ban_monitor_status(db_module=db)["total_stock_deleted"], 1)
+
+    def test_wzyp_sync_auto_reverts_deleted_deactivated_and_enqueues_on_shop_deactivated(self):
+        ban_ext.install_db(db)
+        self._insert_goods(1001, "Plus 商品 A", default_cost=3.0, stock_count=1)
+        now_local = datetime.now().isoformat(timespec="seconds")
+        # 401：已废且本地已上架，但卡密已被手动删除 -> run_sync 应自动回退未上架，不生成 missing_from_shop 差异
+        self._insert_account(401, "sync_gone@zhiaojiyun.com", plan="plus", paid_at=now_local, sale_status="listed", sale_cost=3.0, sale_goods_id=1001, live_status="deactivated", live_checked_at=now_local)
+        # 402：已废且卡密仍在小铺在售 -> run_sync 应自动入队待清理
+        self._insert_account(402, "sync_still_on@zhiaojiyun.com", plan="plus", paid_at=now_local, sale_status="listed", sale_cost=3.0, sale_goods_id=1001, live_status="deactivated", live_checked_at=now_local)
+
+        fake_shop = _FakeWzypShopClient()
+        fake_shop.unsold_cards[1001] = [{"id": 9402, "secret": "sync_still_on@zhiaojiyun.com---pw---totp---url"}]
+
+        sres = shop_ext.run_sync(trigger="manual", db_module=db, client=fake_shop)
+        self.assertTrue(sres["ok"])
+        self.assertEqual(sres["discrepancies_added"], 0)
+        self.assertEqual(sale_ext.resolve_account_sale_status(db.get_account(401)), sale_ext.SALE_STATUS_UNLISTED)
+        self.assertEqual(ban_ext.get_ban_monitor_status(db_module=db)["pending_deactivated_cleanup"], 1)
+
+    def test_codex_and_password_setup_deactivated_hooks_and_sweep(self):
+        from core import password_setup_service
+
+        ban_ext.install_db(db)
+        self._insert_goods(1001, "Plus 商品 A", default_cost=3.0, stock_count=3)
+        now_local = datetime.now().isoformat(timespec="seconds")
+        self._insert_account(501, "codex_dead@zhiaojiyun.com", plan="plus", paid_at=now_local, sale_status="listed", sale_cost=3.0, sale_goods_id=1001)
+        self._insert_account(502, "pw_dead@zhiaojiyun.com", plan="plus", paid_at=now_local, sale_status="listed", sale_cost=3.0, sale_goods_id=1001)
+        # 历史已废已上架（有 goods_id -> 应被 sweep 扫入；无 goods_id -> 默认不重复扫入）
+        self._insert_account(503, "sweep_with_gid@zhiaojiyun.com", plan="plus", paid_at=now_local, sale_status="listed", sale_cost=3.0, sale_goods_id=1001, live_status="deactivated", live_checked_at=now_local)
+        self._insert_account(504, "legacy_no_gid@zhiaojiyun.com", plan="plus", paid_at=now_local, sale_status="listed", sale_cost=None, sale_goods_id=None, live_status="deactivated", live_checked_at=now_local)
+
+        self.assertTrue(db.update_account_codex_status("codex_dead@zhiaojiyun.com", "deactivated", "account_deactivated"))
+        self.assertTrue(password_setup_service.finish_account_password_setup_failure(502, error="account_deactivated", deactivated=True))
+
+        swept = ban_ext.enqueue_listed_deactivated_accounts(db, include_without_goods_id=False)
+        self.assertEqual(swept, 1)
+
+        with closing(db._sqlite_conn()) as conn:
+            rows = {int(r["account_id"]): str(r["source"]) for r in conn.execute("SELECT account_id, source FROM ban_deactivated_cleanups").fetchall()}
+        self.assertEqual(rows, {501: "codex", 502: "password_setup", 503: "live_check"})
+
+    def test_review_fixes_no_false_revert_on_cap_or_error_and_no_double_stock_decrement(self):
+        ban_ext.install_db(db)
+        now_utc = datetime.now(timezone.utc)
+        now_local = now_utc.astimezone().replace(tzinfo=None).isoformat(timespec="seconds")
+
+        # --- 1) P0-1: 超过反查上限或远程查单报错时，绝不误回退为未上架 ---
+        self._insert_goods(1001, "Plus 商品 A", default_cost=3.0, stock_count=5)
+        self._insert_account(601, "u1_ok@zhiaojiyun.com", plan="plus", paid_at=now_local, sale_status="listed", sale_cost=3.0, sale_goods_id=1001)
+        self._insert_account(602, "u2_err@zhiaojiyun.com", plan="plus", paid_at=now_local, sale_status="listed", sale_cost=3.0, sale_goods_id=1001)
+        self._insert_account(603, "u3_cap@zhiaojiyun.com", plan="plus", paid_at=now_local, sale_status="listed", sale_cost=3.0, sale_goods_id=1001)
+
+        class _MixedOrderErrWzyp(_FakeWzypShopClient):
+            def list_cards(self, goods_id: int, *, current: int = 1, page_size: int = 100, status: str = "0", keywords: str = "", first: str = "", throttle: bool = False):
+                return {"total": 0, "list": []}
+
+            def list_orders(self, *, current: int = 1, page_size: int = 50, status: int = 999, start_time: int = 0, end_time: int = 0, card_no: str = "", **kwargs):
+                if card_no == "u2_err@zhiaojiyun.com":
+                    raise WzypError("临时网络错误")
+                return {"total": 0, "list": []}
+
+        for aid in (601, 602, 603):
+            db.update_account_liveness(aid, {"ok": False, "status": "deactivated", "error": "account_deactivated", "checked_at": now_local})
+
+        with patch.object(ban_ext, "_MAX_DEACT_ORDER_FALLBACK_LOOKUPS", 2):
+            res_cap = ban_ext.cleanup_banned_wzyp_stock(db_module=db, client=_MixedOrderErrWzyp(), only_pending_deactivated=True)
+        self.assertTrue(res_cap["ok"])
+        self.assertEqual(res_cap["deactivated_reverted"], 1)
+        # 仅 u1_ok 经确认无订单回退未上架；u2_err(查单报错) 与 u3_cap(超限延后) 必须保持 listed 不误改！
+        self.assertEqual(sale_ext.resolve_account_sale_status(db.get_account(601)), sale_ext.SALE_STATUS_UNLISTED)
+        self.assertEqual(sale_ext.resolve_account_sale_status(db.get_account(602)), sale_ext.SALE_STATUS_LISTED)
+        self.assertEqual(sale_ext.resolve_account_sale_status(db.get_account(603)), sale_ext.SALE_STATUS_LISTED)
+        with closing(db._sqlite_conn()) as conn:
+            dc_st = {int(r["account_id"]): (str(r["status"]), str(r["source"])) for r in conn.execute("SELECT account_id, status, source FROM ban_deactivated_cleanups WHERE account_id IN (601, 602, 603)").fetchall()}
+        self.assertEqual(dc_st[601][0], "not_in_stock")
+        self.assertEqual(dc_st[602][0], "failed")
+        self.assertEqual(dc_st[603][0], "pending")
+
+        # --- 2) P1-2: shop_sync 不覆盖 live_check 来源，且不把 failed 同卡密反复重置为 pending ---
+        r_sync_fail = ban_ext.on_account_deactivated(account_id=602, email="u2_err@zhiaojiyun.com", source="shop_sync", goods_id_hint=1001, db_module=db)
+        self.assertFalse(r_sync_fail["enqueued"])
+        ban_ext.on_account_deactivated(account_id=603, email="u3_cap@zhiaojiyun.com", source="shop_sync", goods_id_hint=1001, db_module=db)
+        with closing(db._sqlite_conn()) as conn:
+            src_603 = conn.execute("SELECT source FROM ban_deactivated_cleanups WHERE account_id = 603").fetchone()[0]
+        self.assertEqual(src_603, "live_check")
+
+        # 清理 602/603 避免干扰后续双队列扣减校验
+        with db._LOCK, closing(db._sqlite_conn()) as conn, conn:
+            conn.execute("DELETE FROM ban_deactivated_cleanups WHERE account_id IN (601, 602, 603)")
+
+        # --- 3) P1-1: 同邮箱同时位于封号邮件与查活队列 + 另一邮箱仅在查活队列 -> 库存与删库数绝不双倍扣减 ---
+        self._insert_goods(1002, "双队列测试商品", default_cost=3.0, stock_count=5)
+        self._insert_account(611, "both_queues@zhiaojiyun.com", plan="plus", paid_at=now_local, sale_status="listed", sale_cost=3.0, sale_goods_id=1002)
+        self._insert_account(612, "only_deact@zhiaojiyun.com", plan="plus", paid_at=now_local, sale_status="listed", sale_cost=3.0, sale_goods_id=1002)
+
+        # 611 与 612 先经查活入队
+        db.update_account_liveness(611, {"ok": False, "status": "deactivated", "error": "account_deactivated", "checked_at": now_local})
+        db.update_account_liveness(612, {"ok": False, "status": "deactivated", "error": "account_deactivated", "checked_at": now_local})
+        # 同时 611 也插入一条待清理的封号邮件记录
+        with db._LOCK, closing(db._sqlite_conn()) as conn, conn:
+            conn.execute(
+                """
+                INSERT INTO ban_email_events(
+                    cloudmail_email_id, target_email, account_id, ban_ts, ban_at_local, ban_date,
+                    sale_status_at_ban, stock_cleanup_status, created_at, updated_at
+                )
+                VALUES(9611, 'both_queues@zhiaojiyun.com', 611, ?, ?, ?, 'listed', 'pending', ?, ?)
+                """,
+                (int(now_utc.timestamp()), now_local, now_local[:10], now_local, now_local),
+            )
+
+        fake_both = _FakeWzypShopClient()
+        fake_both.goods = [
+            {"id": 1002, "goods_key": "k_1002", "name": "双队列测试商品", "category_id": 1, "price": 20.0, "cost_price": 0, "status": 1, "sell_count": 0, "extend": {"stock_count": 5}},
+        ]
+        fake_both.unsold_cards = {
+            1002: [
+                {"id": 9611, "secret": "both_queues@zhiaojiyun.com---pw---totp---url"},
+                {"id": 9612, "secret": "only_deact@zhiaojiyun.com---pw---totp---url"},
+                {"id": 9613, "secret": "keep1@zhiaojiyun.com---pw---totp---url"},
+                {"id": 9614, "secret": "keep2@zhiaojiyun.com---pw---totp---url"},
+                {"id": 9615, "secret": "keep3@zhiaojiyun.com---pw---totp---url"},
+            ]
+        }
+
+        res_both = ban_ext.cleanup_banned_wzyp_stock(db_module=db, client=fake_both)
+        self.assertTrue(res_both["ok"])
+        self.assertEqual(res_both["cards_deleted"], 2)
+
+        with closing(db._sqlite_conn()) as conn:
+            # 初始 5 件删除 2 件 -> 必须精确剩余 3 件（绝非双倍扣减成 1 件！）
+            stock_after = conn.execute("SELECT stock_count FROM wzyp_goods WHERE goods_id = 1002").fetchone()[0]
+            dc_611 = conn.execute("SELECT status, deleted_count FROM ban_deactivated_cleanups WHERE account_id = 611").fetchone()
+            dc_612 = conn.execute("SELECT status, deleted_count FROM ban_deactivated_cleanups WHERE account_id = 612").fetchone()
+        self.assertEqual(stock_after, 3)
+        self.assertEqual((dc_611["status"], dc_611["deleted_count"]), ("deleted", 0))
+        self.assertEqual((dc_612["status"], dc_612["deleted_count"]), ("deleted", 1))
+        self.assertEqual(ban_ext.get_ban_monitor_status(db_module=db)["total_stock_deleted"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -362,11 +362,11 @@ def finish_account_password_setup_failure(
     status: str = "failed",
     deactivated: bool = False,
 ) -> bool:
+    err_text = str(error or "设置密码失败")[:1000]
+    now = _now()
     with db._LOCK, db._account_for_update(int(acc_id)) as row:
         if row is None:
             return False
-        now = _now()
-        err_text = str(error or "设置密码失败")[:1000]
         row["password_setup_status"] = status
         row["password_setup_ok"] = False
         row["password_setup_error"] = err_text
@@ -378,7 +378,19 @@ def finish_account_password_setup_failure(
             row["live_check_error"] = err_text
             row["live_checked_at"] = now
         row["updated_at"] = now
-        return True
+    if deactivated:
+        try:
+            from core import ban_monitor_ext
+            ban_monitor_ext.on_account_deactivated(
+                account_id=int(acc_id),
+                source="password_setup",
+                reason=err_text,
+                deactivated_at=now,
+                db_module=db,
+            )
+        except Exception:
+            pass
+    return True
 
 
 def recover_interrupted_password_setups() -> int:
