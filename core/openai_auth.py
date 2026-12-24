@@ -42,6 +42,10 @@ class EmailOtpInvalidError(RuntimeError):
     """邮箱验证码无效/过期，可重新发送后重试。"""
 
 
+class EmailAddressChangedError(RuntimeError):
+    """该邮箱已改绑，原邮箱不再关联该 OpenAI 账号（email_address_changed）。"""
+
+
 class RegistrationInvalidAuthStepError(RuntimeError):
     """user/register 明确返回 HTTP 400 invalid_auth_step。"""
 
@@ -144,6 +148,10 @@ def parse_auth_step_response(resp, step: str, *, accepted_statuses=(200,)) -> di
     code = _extract_error_code(resp)
     if code in _ACCOUNT_DEAD_CODES:
         raise AccountUnusableError(f"账号已废弃（{code}）", error_code=code)
+    if code == "email_address_changed":
+        raise EmailAddressChangedError(
+            "该邮箱已不再关联原账号（email_address_changed）：服务端账号已改用其他邮箱"
+        )
     resp.raise_for_status()
     if resp.status_code not in accepted_statuses:
         error = RuntimeError(f"{step} 返回非预期状态: {resp.status_code}")
@@ -905,6 +913,10 @@ def validate_email_otp(session: BrowserSession, code: str, sentinel_header: str 
         if err_code in _ACCOUNT_DEAD_CODES:
             raise AccountUnusableError(
                 f"账号已废弃（{err_code}），邮箱不可再用", error_code=err_code,
+            )
+        if err_code == "email_address_changed":
+            raise EmailAddressChangedError(
+                "该邮箱已不再关联原账号（email_address_changed）：服务端账号已改用其他邮箱"
             )
         low = (resp.text or '').lower()
         if not err_code and resp.status_code in (400, 401, 422) and any(k in low for k in (

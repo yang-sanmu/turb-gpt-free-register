@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
-from core import db
+from core import db, email_change_guard_ext
 from core.email_provider import (
     acquire_email_from_source, email_material_line,
     release_email_if_unconsumed, wait_for_otp,
@@ -34,11 +34,7 @@ def log_path(account_id: int) -> Path:
 
 
 def _append_log(account_id: int, message: str, *, clear: bool = False) -> None:
-    path = log_path(account_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    mode = "w" if clear else "a"
-    with path.open(mode, encoding="utf-8") as fh:
-        fh.write(f"{datetime.now().strftime('%H:%M:%S')} [INFO] {message}\n")
+    email_change_guard_ext.append_log_preserving_history(log_path(account_id), message, clear=clear)
 
 
 def _proxy(value: str | None) -> str:
@@ -126,11 +122,12 @@ def _post(session: BrowserSession, path: str, token: str, payload: dict) -> dict
 
 def _post_with_network_retry(
     session: BrowserSession, *, account_id: int, path: str, token: str, payload: dict,
-    fingerprint_email: str = "",
+    fingerprint_email: str = "", expected_user_id: str = "",
 ) -> tuple[dict, BrowserSession]:
     """TLS reset/超时等传输故障时换会话重试，最后一次明确直连兜底。"""
     last_exc: Exception | None = None
     current = session
+    is_verify = path == "/backend-api/accounts/change_email/verify"
     for attempt in range(1, 4):
         attempt_started = time.monotonic()
         _append_log(
@@ -157,10 +154,34 @@ def _post_with_network_retry(
             # 明确的业务 4xx 不重复提交；网络错误、429 和 5xx 才重试。
             if isinstance(exc, RuntimeError) and "返回 4" in text and "返回 429" not in text:
                 raise
+            keep_same_session = False
+            if is_verify:
+                decision = email_change_guard_ext.confirm_verify_before_retry(
+                    current,
+                    account_id=account_id,
+                    current_email=fingerprint_email,
+                    new_email=str((payload or {}).get("email") or ""),
+                    token=token,
+                    expected_user_id=expected_user_id,
+                    attempt_error=exc,
+                    log_fn=lambda msg: _append_log(account_id, msg),
+                )
+                action = decision.get("action")
+                if action == "confirmed_changed":
+                    return {
+                        "success": True,
+                        "_confirmed_via_me": True,
+                        "confirmed_email": decision["confirmed_email"],
+                    }, current
+                if action in ("stop_revoked", "stop_uncertain", "stop_unchanged") or attempt >= 3:
+                    raise email_change_guard_ext.VerifyReconciliationError(
+                        exc, probe=decision.get("probe"),
+                    ) from exc
+                keep_same_session = action == "retry_same_session"
             if attempt >= 3:
                 break
             delay = attempt * 2
-            next_route = "代理池新会话" if attempt == 1 else "直连兜底"
+            next_route = "当前会话原出口" if keep_same_session else ("代理池新会话" if attempt == 1 else "直连兜底")
             _append_log(
                 account_id,
                 f"请求异常（第 {attempt}/3 次）：{type(exc).__name__}: {text[:300]}；"
@@ -168,10 +189,11 @@ def _post_with_network_retry(
             )
             logger.warning("[邮箱换绑] %s attempt=%s failed: %s", path, attempt, text[:300])
             time.sleep(delay)
-            # 第二次从代理池重新选择出口；第三次明确直连，避免坏代理持续 reset。
-            current = _new_session(
-                account_id, None if attempt == 1 else "", email=fingerprint_email,
-            )
+            if not keep_same_session:
+                # 第二次从代理池重新选择出口；第三次明确直连，避免坏代理持续 reset。
+                current = _new_session(
+                    account_id, None if attempt == 1 else "", email=fingerprint_email,
+                )
     assert last_exc is not None
     raise last_exc
 
@@ -442,6 +464,11 @@ def _safe_append_log(account_id, message, **kwargs):
 
 def _run(account_id: int, source: str, run_id: str | None = None) -> dict:
     new_email = ""
+    effective_email = ""
+    effective_source = source
+    allow_release_new_email = True
+    preconfirmed_live_session_info: dict | None = None
+    owned_reconcile_session: BrowserSession | None = None
     email_changed = False
     task_started = time.monotonic()
     stage = "初始化"
@@ -461,9 +488,11 @@ def _run(account_id: int, source: str, run_id: str | None = None) -> dict:
         if not current_email:
             raise RuntimeError("账号缺少当前邮箱")
         token = str(account.get("access_token") or "").strip()
+        initial_token = token
         stage = "领取新邮箱"
         acquire_started = time.monotonic()
         new_email = acquire_email_from_source(source)
+        effective_email = new_email
         _safe_append_log(account_id, f"新邮箱领取成功：source={source} email={new_email} cost={_cost(acquire_started)}")
         if new_email.lower() == current_email.lower():
             raise RuntimeError("领取到的邮箱与当前邮箱相同")
@@ -485,52 +514,143 @@ def _run(account_id: int, source: str, run_id: str | None = None) -> dict:
         logger.info("[邮箱换绑] begin account_id=%s old=%s new=%s source=%s", account_id, account.get("email"), new_email, source)
         _safe_append_log(account_id, f"开始换绑：原邮箱={account.get('email') or '-'}，新邮箱={new_email}，来源={source}")
         stage = "发送新邮箱验证码/按需重认证"
-        session, token, after_ts, reauthenticated = _begin_change_with_optional_reauth(
-            session,
-            account_id=account_id,
-            current_email=current_email,
-            current_source=current_source,
-            new_email=new_email,
-            access_token=token,
-        )
-        _safe_append_log(
-            account_id,
-            f"新邮箱验证码发送成功，开始等待 OTP；reauth={'yes' if reauthenticated else 'no'}",
-        )
-        stage = "等待新邮箱 OTP"
-        otp_started = time.monotonic()
-        otp = wait_for_otp(new_email, after_ts=after_ts, email_source=source, force_service=True)
-        _safe_append_log(account_id, f"新邮箱 OTP 获取成功：source={source} cost={_cost(otp_started)}（验证码不写入日志）")
-        stage = "验证新邮箱 OTP"
-        _, session = _post_with_network_retry(
-            session, account_id=account_id,
-            path="/backend-api/accounts/change_email/verify", token=token,
-            payload={"email": new_email, "code": otp},
-            fingerprint_email=current_email,
-        )
-        _safe_append_log(account_id, "新邮箱 OTP 服务端验证成功，开始更新本地账号记录")
+        recovered_before_verify = False
+        try:
+            session, token, after_ts, reauthenticated = _begin_change_with_optional_reauth(
+                session,
+                account_id=account_id,
+                current_email=current_email,
+                current_source=current_source,
+                new_email=new_email,
+                access_token=token,
+            )
+        except Exception as begin_exc:
+            synced = email_change_guard_ext.try_sync_already_changed_email_on_reauth_error(
+                session,
+                account=account,
+                current_email=current_email,
+                original_token=initial_token,
+                source=source,
+                error=begin_exc,
+                log_fn=lambda msg: _safe_append_log(account_id, msg),
+            )
+            if not synced:
+                raise
+            effective_email = synced["confirmed_email"]
+            effective_source = synced["confirmed_source"]
+            recovered_before_verify = True
+            allow_release_new_email = False
+            _safe_append_log(
+                account_id,
+                f"reauth 遇旧邮箱已变更，通过旧 AT 查回服务端真实邮箱 {effective_email}，自动同步本地记录",
+            )
+            if new_email and new_email.lower() != effective_email.lower():
+                try:
+                    release_email_if_unconsumed(new_email, note=f"账号 #{account_id} 已通过 /me 自动同步为 {effective_email}，回收未使用新邮箱")
+                except Exception:
+                    logger.exception("[邮箱换绑] 回收未使用新邮箱失败: %s", new_email)
+
+        if not recovered_before_verify:
+            _safe_append_log(
+                account_id,
+                f"新邮箱验证码发送成功，开始等待 OTP；reauth={'yes' if reauthenticated else 'no'}",
+            )
+            stage = "等待新邮箱 OTP"
+            otp_started = time.monotonic()
+            otp = wait_for_otp(new_email, after_ts=after_ts, email_source=source, force_service=True)
+            _safe_append_log(account_id, f"新邮箱 OTP 获取成功：source={source} cost={_cost(otp_started)}（验证码不写入日志）")
+            stage = "验证新邮箱 OTP"
+            email_change_guard_ext.record_attempted_email(account_id, new_email, source, stage="verify")
+            try:
+                verify_resp, session = _post_with_network_retry(
+                    session, account_id=account_id,
+                    path="/backend-api/accounts/change_email/verify", token=token,
+                    payload={"email": new_email, "code": otp},
+                    fingerprint_email=current_email,
+                    expected_user_id=str(account.get("user_id") or ""),
+                )
+                allow_release_new_email = False
+                if isinstance(verify_resp, dict) and verify_resp.get("_confirmed_via_me"):
+                    effective_email = str(verify_resp.get("confirmed_email") or new_email).strip()
+                    effective_source = email_change_guard_ext.infer_source_for_remote_email(
+                        effective_email,
+                        attempted_email=new_email,
+                        attempted_source=source,
+                        fallback_source=current_source,
+                    )
+                    if new_email and new_email.lower() != effective_email.lower():
+                        try:
+                            release_email_if_unconsumed(new_email, note=f"账号 #{account_id} 核验服务端邮箱为 {effective_email}")
+                        except Exception:
+                            logger.exception("[邮箱换绑] 回收未使用新邮箱失败: %s", new_email)
+            except Exception as verify_exc:
+                pre_probe = None
+                orig_exc = verify_exc
+                if isinstance(verify_exc, email_change_guard_ext.VerifyReconciliationError):
+                    pre_probe = verify_exc.probe
+                    orig_exc = verify_exc.original
+                reconciled = email_change_guard_ext.reconcile_after_verify_error(
+                    session,
+                    account=account,
+                    current_email=current_email,
+                    new_email=new_email,
+                    source=source,
+                    token=token,
+                    error=orig_exc,
+                    pre_probe=pre_probe,
+                    log_fn=lambda msg: _safe_append_log(account_id, msg),
+                )
+                if reconciled.get("outcome") == "changed":
+                    effective_email = str(reconciled.get("confirmed_email") or new_email).strip()
+                    effective_source = str(reconciled.get("confirmed_source") or source).strip()
+                    preconfirmed_live_session_info = reconciled.get("live_session_info")
+                    allow_release_new_email = False
+                    if reconciled.get("session") is not None:
+                        session = reconciled["session"]
+                        if reconciled.get("owns_session"):
+                            owned_reconcile_session = session
+                    if reconciled.get("should_release_new_email") and new_email and new_email.lower() != effective_email.lower():
+                        try:
+                            release_email_if_unconsumed(new_email, note=f"账号 #{account_id} 核验服务端邮箱为 {effective_email}")
+                        except Exception:
+                            logger.exception("[邮箱换绑] 回收未使用新邮箱失败: %s", new_email)
+                else:
+                    allow_release_new_email = bool(reconciled.get("should_release_new_email", False))
+                    note = str(reconciled.get("note") or "").strip()
+                    if note:
+                        raise RuntimeError(f"{type(orig_exc).__name__}: {orig_exc} [{note}]") from orig_exc
+                    raise orig_exc
+            _safe_append_log(account_id, "新邮箱 OTP 服务端验证成功，开始更新本地账号记录")
 
         stage = "更新本地账号"
         db_started = time.monotonic()
         if not db.finish_account_email_change(
-            account_id, ok=True, new_email=new_email, source=source,
-            material_line=email_material_line(new_email, source),
+            account_id, ok=True, new_email=effective_email, source=effective_source,
+            material_line=email_material_line(effective_email, effective_source),
             expected_run_id=run_id,
         ):
             return {"ok": False, "id": account_id, "error": "账号已删除或换绑任务占位已变更"}
         email_changed = True
-        _safe_append_log(account_id, f"本地账号更新成功：current_email={new_email}，旧 AT 已清空，cost={_cost(db_started)}")
+        _safe_append_log(account_id, f"本地账号更新成功：current_email={effective_email}，旧 AT 已清空，cost={_cost(db_started)}")
         # 抓包显示 verify 后旧 AT 会立刻 401，但当前会话中的 __cf_bm、OAuth
         # Cookie 和出口连续性仍然有效。优先在该会话内重新登录，避免另建会话后
         # `/api/auth/csrf` 被 CF 403；原会话失败时再退回后台查活队列。
         stage = "换绑后自动查活"
         try:
-            live_result = _check_live_in_current_session(
-                session,
-                account_id=account_id,
-                email=new_email,
-                email_source=source,
-            )
+            if isinstance(preconfirmed_live_session_info, dict) and str(preconfirmed_live_session_info.get("accessToken") or "").strip():
+                live_result = email_change_guard_ext.complete_preconfirmed_live_check(
+                    session,
+                    account_id=account_id,
+                    email=effective_email,
+                    session_info=preconfirmed_live_session_info,
+                )
+            else:
+                live_result = _check_live_in_current_session(
+                    session,
+                    account_id=account_id,
+                    email=effective_email,
+                    email_source=effective_source,
+                )
             live_mode = "same_session"
         except Exception as live_exc:
             _safe_append_log(
@@ -538,12 +658,12 @@ def _run(account_id: int, source: str, run_id: str | None = None) -> dict:
                 f"原会话查活失败：{type(live_exc).__name__}: {str(live_exc)[:300]}；改用后台查活队列",
             )
             logger.warning("[邮箱换绑] 原会话查活失败 account_id=%s: %s", account_id, str(live_exc)[:300])
-            live_result = _enqueue_live_check_after_change(account_id, new_email)
+            live_result = _enqueue_live_check_after_change(account_id, effective_email)
             live_mode = "queued"
-        logger.info("[邮箱换绑] 成功 account_id=%s new=%s；已执行换绑后查活", account_id, new_email)
+        logger.info("[邮箱换绑] 成功 account_id=%s new=%s；已执行换绑后查活", account_id, effective_email)
         _safe_append_log(account_id, f"换绑任务完成：live_check_mode={live_mode} total={_cost(task_started)}")
         return {
-            "ok": True, "id": account_id, "email": new_email,
+            "ok": True, "id": account_id, "email": effective_email,
             "live_check_started": bool(live_result.get("ok") or live_result.get("accepted")),
             "live_check_mode": live_mode,
             "live_check_error": None if (live_result.get("ok") or live_result.get("accepted")) else live_result.get("error"),
@@ -553,20 +673,27 @@ def _run(account_id: int, source: str, run_id: str | None = None) -> dict:
         if email_changed:
             # 换绑已成功，后续查活/日志故障不能改写为换绑失败，否则“只重试失败”会再次换邮箱。
             logger.warning("[邮箱换绑] 已成功，但后续处理失败 account_id=%s: %s", account_id, error)
-            return {"ok": True, "id": account_id, "email": new_email,
+            return {"ok": True, "id": account_id, "email": effective_email or new_email,
                     "live_check_started": False, "live_check_error": error}
         db.finish_account_email_change(account_id, ok=False, new_email=new_email or None, source=source, error=error, expected_run_id=run_id)
         _safe_append_log(account_id, f"换绑失败：stage={stage} total={_cost(task_started)} error={error}")
-        if new_email:
+        if new_email and allow_release_new_email:
             try:
                 release_email_if_unconsumed(new_email, note=f"账号 #{account_id} 换绑失败: {error[:300]}")
                 _safe_append_log(account_id, f"失败邮箱处理完成：已请求回收 email={new_email}")
             except Exception:
                 _safe_append_log(account_id, f"失败邮箱回收异常：email={new_email}")
                 logger.exception("[邮箱换绑] 回收新邮箱失败: %s", new_email)
+        elif new_email:
+            _safe_append_log(account_id, f"换绑状态待核实：已保留候选新邮箱未回收 email={new_email}")
         logger.exception("[邮箱换绑] 失败 account_id=%s", account_id)
         return {"ok": False, "id": account_id, "error": error}
     finally:
+        if owned_reconcile_session is not None:
+            try:
+                close_browser_session(owned_reconcile_session)
+            except Exception:
+                pass
         with _LOCK:
             _RUNNING.discard(account_id)
         _SLOTS.release()

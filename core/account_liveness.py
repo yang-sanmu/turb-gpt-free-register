@@ -19,6 +19,7 @@ from core.openai_auth import (
     send_email_otp,
     validate_email_otp,
     EmailOtpInvalidError,
+    EmailAddressChangedError,
     AccountUnusableError,
     detect_account_unusable_text,
 )
@@ -58,7 +59,7 @@ _SESSION_FINGERPRINT_KEYS = {
 
 
 def _is_retryable_network_error(exc: BaseException) -> bool:
-    if isinstance(exc, AccountUnusableError):
+    if isinstance(exc, (AccountUnusableError, EmailAddressChangedError)):
         return False
     text = str(exc or "").lower()
     return any(h in text for h in _RETRYABLE_NETWORK_HINTS)
@@ -432,11 +433,15 @@ def _validate_reauth_with_retry(
             if not continue_url:
                 raise RuntimeError("重认证 OTP 验证响应缺少 continue_url")
             return str(continue_url)
-        except AccountUnusableError:
+        except (AccountUnusableError, EmailAddressChangedError):
             raise
         except Exception as exc:
             last_exc = exc
             body = _exception_response_text(exc)
+            if "email_address_changed" in body.lower() or "email_address_changed" in str(exc).lower():
+                raise EmailAddressChangedError(
+                    "该邮箱已不再关联原账号（email_address_changed）：服务端账号已改用其他邮箱"
+                ) from exc
             dead_code = detect_account_unusable_text(body) or detect_account_unusable_text(str(exc))
             if dead_code:
                 raise AccountUnusableError(
