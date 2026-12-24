@@ -363,6 +363,11 @@ def _classify_retry_precheck(
     if _is_account_busy(account):
         return "busy", None
 
+    from core import registration_stage_guard_ext as stage_guard
+    if stage_guard.blocks_live_retry(account, mode=mode, action=action, stage=stage):
+        # 与 busy 相同：本轮跳过但保留失败项，继续注册拿到 AT 后仍可在原任务重试。
+        return "registration_pending", stage_guard.SKIP_REASON
+
     # 判断该阶段是否在失败之后已于任务外部成功
     if mode in ("plan", "plan_check") and stage != "live":
         plan_status = str(account.get("plan_check_status") or "").strip().lower()
@@ -856,7 +861,7 @@ def _run_retry_round(
             action=action,
             stage=stage,
         )
-        if pre_kind == "busy":
+        if pre_kind in ("busy", "registration_pending"):
             apply_delta(
                 round_deltas={"processed": 1, "skipped": 1},
                 item_update={"account_id": account_id, "round_only_done": True},

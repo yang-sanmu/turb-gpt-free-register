@@ -297,6 +297,10 @@ def _run(run: dict, live_progress: _LiveInspectionProgress | None = None, *, res
                       (" 原因：" + str(account["live_check_error"]) if account.get("live_check_error") else ""),
             ))
             return
+        from core import registration_stage_guard_ext as stage_guard
+        if stage_guard.blocks_run_live(account, mode=mode, selection=run.get("selection")):
+            record(skipped_count=1, processed_count=1)
+            return
         if run.get("selection") and (
             account.get("live_check_status") in {"queued", "running"}
             or account.get("plan_check_status") in {"queued", "running"}

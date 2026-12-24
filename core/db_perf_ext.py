@@ -328,6 +328,9 @@ def install_db(db_module) -> None:
         ban_monitor_ext.install_db(db)
         from core import account_inspection_ext
         account_inspection_ext.install_db(db)
+        # 需在 account_inspection_ext 之后，包住失败分类选号等全部查活选号路径。
+        from core import registration_stage_guard_ext
+        registration_stage_guard_ext.install_db(db)
         from core import cloudmail_pool_ext
         cloudmail_pool_ext.install()
 
