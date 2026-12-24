@@ -104,6 +104,33 @@ FAILURE_CATEGORY_LABELS: dict[str, str] = {
     "deactivated": "已废账号",
 }
 
+TASK_TAB_MODES: tuple[str, ...] = (
+    "plan",
+    "quota",
+    "live",
+    "email_change",
+    "registration_resume",
+    "password_setup",
+    "totp_setup",
+    "inspection",
+)
+
+
+def validate_task_mode_filter(mode: Any) -> str | None:
+    """校验任务历史列表的 mode 分类筛选参数（plan 含兼容 plan_check）。"""
+    if mode is None:
+        return None
+    if not isinstance(mode, str):
+        raise ValueError("mode 参数无效")
+    clean = mode.strip().lower()
+    if not clean or clean == "all":
+        return None
+    if clean == "plan_check":
+        return "plan"
+    if clean not in TASK_TAB_MODES:
+        raise ValueError("不支持的任务类型筛选")
+    return clean
+
 
 def now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
@@ -150,6 +177,24 @@ def ensure_ext_schema(conn, *, db_module=None, force: bool = False) -> None:
             ON account_inspection_items (inspection_id, state, seq)
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS account_inspection_round_items (
+            inspection_id INTEGER NOT NULL,
+            round_no INTEGER NOT NULL,
+            account_id INTEGER NOT NULL,
+            seq INTEGER NOT NULL,
+            state TEXT NOT NULL DEFAULT 'pending',
+            PRIMARY KEY (inspection_id, round_no, account_id)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_inspection_round_items_state
+            ON account_inspection_round_items (inspection_id, round_no, state, seq)
+        """
+    )
     if key is not None:
         _SCHEMA_READY_DB_KEYS.add(key)
 
@@ -157,6 +202,13 @@ def ensure_ext_schema(conn, *, db_module=None, force: bool = False) -> None:
 def _items_table_exists(conn) -> bool:
     row = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_inspection_items'"
+    ).fetchone()
+    return row is not None
+
+
+def _round_items_table_exists(conn) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_inspection_round_items'"
     ).fetchone()
     return row is not None
 
@@ -353,10 +405,73 @@ def count_pending_items_for_db(db_module, inspection_id: int) -> int:
         return count_pending_items(conn, inspection_id)
 
 
+def count_round_pending_items(conn, inspection_id: int, round_no: int) -> int:
+    if int(round_no or 0) <= 0 or not _round_items_table_exists(conn):
+        return 0
+    row = conn.execute(
+        """SELECT COUNT(*)
+        FROM account_inspection_round_items ri
+        INNER JOIN account_inspection_failures f
+            ON f.inspection_id = ri.inspection_id AND f.account_id = ri.account_id
+        WHERE ri.inspection_id=? AND ri.round_no=? AND ri.state='pending'""",
+        (int(inspection_id), int(round_no)),
+    ).fetchone()
+    return int(row[0] or 0) if row else 0
+
+
+def _round_pending_counts_by_task(conn, tasks: list[dict[str, Any]]) -> dict[int, int]:
+    """统计被停止/中断的重试或查 AT 轮次剩余未执行账号数（兼容新表与升级前已停轮次）。"""
+    result: dict[int, int] = {}
+    has_round_table = _round_items_table_exists(conn)
+    for task in tasks:
+        if not isinstance(task, dict) or not task.get("id"):
+            continue
+        status = str(task.get("status") or "")
+        if status not in ("stopped", "interrupted", "failed"):
+            continue
+        cur = task.get("current_round")
+        if not isinstance(cur, dict):
+            continue
+        if cur.get("action") not in ("retry_failed", "at_refresh"):
+            continue
+        if cur.get("status") not in ("stopped", "interrupted", "failed"):
+            continue
+        tid = int(task["id"])
+        round_no = int(cur.get("round") or 0)
+        if cur.get("round_items_tracked") and has_round_table and round_no > 0:
+            result[tid] = count_round_pending_items(conn, tid, round_no)
+            continue
+        # 兼容升级前已停止的重试/查 AT 轮次：按轮次筛选口径 + failed_at < started_at 精确统计未执行项
+        started_at = str(cur.get("started_at") or "")
+        expected_rem = max(0, int(cur.get("total") or 0) - int(cur.get("processed") or 0))
+        if expected_rem <= 0 or not task.get("failure_details_available"):
+            result[tid] = 0
+            continue
+        from core import account_inspection_continue_ext as cont_ext
+
+        try:
+            raw_targets = cont_ext._select_continue_targets(
+                conn,
+                task,
+                action=str(cur.get("action") or ""),
+                stage=cur.get("stage"),
+                failure_category=cur.get("failure_category"),
+            )
+            if started_at:
+                rem = sum(1 for item in raw_targets if str(item.get("failed_at") or "") < started_at)
+            else:
+                rem = len(raw_targets)
+            result[tid] = rem
+        except Exception:
+            result[tid] = 0
+    return result
+
+
 def _attach_task_enrichments(
     task: dict[str, Any] | None,
     stats_map: dict[int, dict[str, int]],
     pending_map: dict[int, int],
+    round_pending_map: dict[int, int] | None = None,
 ) -> None:
     if not isinstance(task, dict):
         return
@@ -369,13 +484,26 @@ def _attach_task_enrichments(
     task["can_resume_pending"] = bool(
         items_tracked and pending_count > 0 and status in ("stopped", "interrupted", "failed")
     )
+    round_pending = int((round_pending_map or {}).get(tid, 0))
+    cur = task.get("current_round")
+    can_resume_round = bool(
+        round_pending > 0
+        and status in ("stopped", "interrupted", "failed")
+        and isinstance(cur, dict)
+        and cur.get("action") in ("retry_failed", "at_refresh")
+        and cur.get("status") in ("stopped", "interrupted", "failed")
+    )
+    if can_resume_round:
+        task["round_pending_count"] = round_pending
+        task["can_resume_round"] = True
 
-    if not task.get("failure_details_available"):
+    if not task.get("failure_details_available") or tid not in stats_map:
         return
 
-    raw = stats_map.get(tid) or {}
+    raw = stats_map[tid]
     deact_found = int(raw.get("deactivated_found", 0))
-    task["deactivated_found_count"] = deact_found
+    if deact_found > 0:
+        task["deactivated_found_count"] = deact_found
 
     if mode == "email_change":
         cool = int(raw.get("ec_cooldown_24h", 0))
@@ -668,6 +796,15 @@ def apply_resume_round_progress(
             updated["deactivated"] = int(updated.get("deactivated") or 0) + 1
         elif failure is not None:
             updated["failed"] = int(updated.get("failed") or 0) + 1
+            cat_key, _ = classify_failure(
+                failure.get("status"),
+                failure.get("error"),
+                mode=str(run.get("mode") or "") or None,
+            )
+            if cat_key and cat_key != "deactivated":
+                cats = dict(updated.get("failure_categories") or {})
+                cats[cat_key] = int(cats.get(cat_key) or 0) + 1
+                updated["failure_categories"] = cats
         else:
             updated["succeeded"] = int(updated.get("succeeded") or 0) + 1
         run["current_round"] = updated
@@ -761,6 +898,15 @@ def install_db(db_module) -> None:
                     return False
 
                 acc_id = int(item_update["account_id"])
+                round_no = int(item_update.get("round_no") or 0)
+                if round_no > 0:
+                    conn.execute(
+                        """UPDATE account_inspection_round_items SET state='done'
+                        WHERE inspection_id=? AND round_no=? AND account_id=?""",
+                        (int(run["id"]), round_no, acc_id),
+                    )
+                if item_update.get("round_only_done"):
+                    return True
                 if item_update.get("delete_failure"):
                     conn.execute(
                         "DELETE FROM account_inspection_failures WHERE inspection_id=? AND account_id=?",
@@ -832,12 +978,32 @@ def install_db(db_module) -> None:
                 return True
 
         @wraps(orig_list_inspections)
-        def _list_account_inspections_enriched(limit: int = 50, offset: int = 0) -> dict:
+        def _list_account_inspections_enriched(
+            limit: int = 50,
+            offset: int = 0,
+            *,
+            mode: str | None = None,
+        ) -> dict:
+            clean_mode = validate_task_mode_filter(mode)
+            norm_mode_sql = (
+                "CASE "
+                "WHEN COALESCE(NULLIF(CAST(json_extract(payload, '$.mode') AS TEXT), ''), 'inspection') = 'plan_check' "
+                "THEN 'plan' "
+                "ELSE COALESCE(NULLIF(CAST(json_extract(payload, '$.mode') AS TEXT), ''), 'inspection') "
+                "END"
+            )
+            where_sql = ""
+            where_params: list[Any] = []
+            if clean_mode is not None:
+                where_sql = f"WHERE {norm_mode_sql} = ?"
+                where_params.append(clean_mode)
+
             with closing(d._inspection_conn()) as conn:
                 conn.execute("BEGIN")
                 rows = conn.execute(
-                    """
+                    f"""
                     SELECT payload FROM account_inspections
+                    {where_sql}
                     ORDER BY
                         CASE WHEN status IN ('queued', 'running') THEN 0 ELSE 1 END ASC,
                         COALESCE(
@@ -848,12 +1014,25 @@ def install_db(db_module) -> None:
                         id DESC
                     LIMIT ? OFFSET ?
                     """,
-                    (limit, offset),
+                    [*where_params, limit, offset],
                 ).fetchall()
                 active_row = conn.execute(
                     "SELECT payload FROM account_inspections WHERE status IN ('queued','running')"
                 ).fetchone()
-                total = conn.execute("SELECT COUNT(*) FROM account_inspections").fetchone()[0]
+                mode_rows = conn.execute(
+                    f"SELECT {norm_mode_sql} AS norm_mode, COUNT(*) AS cnt FROM account_inspections GROUP BY norm_mode"
+                ).fetchall()
+                mode_counts: dict[str, int] = {}
+                unfiltered_total = 0
+                for mr in mode_rows:
+                    cnt = int(mr["cnt"] or 0)
+                    if cnt <= 0:
+                        continue
+                    unfiltered_total += cnt
+                    mkey = str(mr["norm_mode"] or "inspection")
+                    mode_counts[mkey] = int(mode_counts.get(mkey, 0)) + cnt
+                mode_counts["all"] = unfiltered_total
+                total = unfiltered_total if clean_mode is None else int(mode_counts.get(clean_mode, 0))
 
                 def public(payload):
                     return {k: v for k, v in json.loads(payload).items() if k != "account_ids"}
@@ -874,11 +1053,21 @@ def install_db(db_module) -> None:
                 ]
                 stats_map = _failure_stats_by_task(conn, fail_candidates) if fail_candidates else {}
                 pending_map = _pending_counts_by_task(conn, pending_candidates) if pending_candidates else {}
+                round_pending_map = _round_pending_counts_by_task(conn, all_tasks)
 
             for task in items:
-                _attach_task_enrichments(task, stats_map, pending_map)
-            _attach_task_enrichments(active, stats_map, pending_map)
-            return dict(items=items, total=total, active=active)
+                _attach_task_enrichments(task, stats_map, pending_map, round_pending_map)
+            _attach_task_enrichments(active, stats_map, pending_map, round_pending_map)
+            out: dict[str, Any] = dict(
+                items=items,
+                total=total,
+                mode=clean_mode or "all",
+                mode_counts=mode_counts,
+                active=active,
+            )
+            if clean_mode is not None:
+                out["unfiltered_total"] = unfiltered_total
+            return out
 
         @wraps(orig_list_failures)
         def _list_account_inspection_failures_categorized(
@@ -992,6 +1181,7 @@ def install_db(db_module) -> None:
                     ).fetchone()[0]
                 )
                 pending_map = _pending_counts_by_task(conn, [int(inspection_id)]) if run.get("items_tracked") else {}
+                round_pending_map = _round_pending_counts_by_task(conn, [run])
 
             items: list[dict[str, Any]] = []
             for row in rows:
@@ -1003,7 +1193,7 @@ def install_db(db_module) -> None:
                 items.append(item)
 
             task_public = {k: v for k, v in run.items() if k != "account_ids"}
-            _attach_task_enrichments(task_public, stats_map, pending_map)
+            _attach_task_enrichments(task_public, stats_map, pending_map, round_pending_map)
 
             return dict(
                 task=task_public,
@@ -1040,6 +1230,8 @@ def install_db(db_module) -> None:
                         if isinstance(run.get("current_round"), dict):
                             cur = dict(run["current_round"])
                             cur["status"] = "interrupted"
+                            if not cur.get("finished_at"):
+                                cur["finished_at"] = ts
                             run["current_round"] = cur
                         conn.execute(
                             "UPDATE account_inspections SET status=?,payload=? WHERE id=?",
@@ -1114,6 +1306,31 @@ def install_webui(app) -> None:
                 "error": "" if started else "有未完成的账号任务，请查看进度并等待完成",
             }
         ), (202 if started else 409)
+
+    # 包装 GET /api/accounts/inspections 以支持按任务类型 ?mode= 分类分页筛选（0 修改 webui/app.py）
+    orig_list_view = app.view_functions.get("api_account_inspections")
+    if callable(orig_list_view):
+        from core import account_inspection_service as insp_service
+
+        @wraps(orig_list_view)
+        def api_account_inspections_filtered():
+            raw_mode = request.args.get("mode")
+            if raw_mode is None or str(raw_mode).strip() in ("", "all"):
+                return orig_list_view()
+            try:
+                page = int(request.args.get("page", 1))
+                if not 1 <= page <= 1 + (2**63 - 1) // 20:
+                    raise ValueError("page 超出范围")
+            except (ValueError, TypeError):
+                return jsonify({"ok": False, "error": "page 必须为正整数且不能超出范围"}), 400
+            try:
+                clean_mode = validate_task_mode_filter(raw_mode)
+                result = insp_service.list_inspections(limit=20, offset=(page - 1) * 20, mode=clean_mode)
+            except ValueError as exc:
+                return jsonify({"ok": False, "error": str(exc)}), 400
+            return jsonify({"ok": True, **result})
+
+        app.view_functions["api_account_inspections"] = api_account_inspections_filtered
 
     app._account_inspection_ext_installed = True
     _INSTALLED_WEBUI = True

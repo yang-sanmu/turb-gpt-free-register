@@ -19,10 +19,14 @@ from core import db
 
 logger = logging.getLogger(__name__)
 
-VALID_ACTIONS = ("resume_pending", "retry_failed", "at_refresh")
+VALID_ACTIONS = ("resume_pending", "resume_round", "retry_failed", "at_refresh")
 
 
 def _default_workers_for(task: dict, action: str) -> int:
+    if action == "resume_round":
+        cur = task.get("current_round")
+        raw = int((cur.get("workers") if isinstance(cur, dict) else None) or task.get("workers") or service.DEFAULT_WORKERS)
+        return max(1, min(service.MAX_WORKERS, raw))
     raw = int(task.get("workers") or service.DEFAULT_WORKERS)
     raw = max(1, min(service.MAX_WORKERS, raw))
     if action == "at_refresh":
@@ -83,7 +87,7 @@ def _validate_continue_options(
 ) -> dict[str, Any]:
     mode = str(task.get("mode") or "inspection")
     if not isinstance(action, str) or action.strip() not in VALID_ACTIONS:
-        raise ValueError("action 必须为 resume_pending、retry_failed 或 at_refresh")
+        raise ValueError("action 必须为 resume_pending、resume_round、retry_failed 或 at_refresh")
     clean_action = action.strip()
 
     if workers is None:
@@ -109,9 +113,26 @@ def _validate_continue_options(
         if raw_cat != "all":
             clean_cat = raw_cat
 
+    effective_action = clean_action
+    effective_stage = clean_stage
+    effective_cat = clean_cat
+    effective_label = ""
+
     if clean_action == "resume_pending":
         if clean_cat is not None:
             raise ValueError("继续剩余项不支持指定 failure_category")
+    elif clean_action == "resume_round":
+        if clean_cat is not None:
+            raise ValueError("继续本轮不支持指定 failure_category")
+        cur = task.get("current_round")
+        if not isinstance(cur, dict) or cur.get("action") not in ("retry_failed", "at_refresh"):
+            raise ValueError("当前任务没有可继续的已停止重试/查AT轮次")
+        if cur.get("status") not in ("stopped", "interrupted", "failed"):
+            raise ValueError("当前轮次未处于可继续状态")
+        effective_action = str(cur.get("action"))
+        effective_stage = cur.get("stage")
+        effective_cat = cur.get("failure_category")
+        effective_label = f"继续{cur.get('label') or '本轮'}"
     elif clean_action == "at_refresh":
         if mode not in ("plan", "plan_check", "quota"):
             raise ValueError("只有查套餐或查限额任务支持以查询 AT 继续")
@@ -119,6 +140,7 @@ def _validate_continue_options(
             clean_cat = "at_continue"
         elif clean_cat not in ("at_continue", "at_invalid", "at_refresh_failed"):
             raise ValueError("以查询 AT 继续仅支持 at_continue、at_invalid 或 at_refresh_failed")
+        effective_cat = clean_cat
     elif clean_action == "retry_failed":
         if clean_cat is not None:
             if mode == "email_change":
@@ -129,6 +151,7 @@ def _validate_continue_options(
                     raise ValueError("查套餐/查限额重试失败分类仅支持 other 或 at_invalid")
             else:
                 raise ValueError("当前任务类型不支持按 failure_category 重试")
+        effective_cat = clean_cat
 
     updated_email_selection: dict[str, Any] | None = None
     has_email_override = (
@@ -150,15 +173,16 @@ def _validate_continue_options(
 
     return {
         "action": clean_action,
+        "effective_action": effective_action,
         "workers": clean_workers,
-        "stage": clean_stage,
-        "failure_category": clean_cat,
+        "stage": effective_stage,
+        "failure_category": effective_cat,
         "email_selection": updated_email_selection,
-        "action_label": _action_label(
+        "action_label": effective_label or _action_label(
             mode=mode,
-            action=clean_action,
-            stage=clean_stage,
-            failure_category=clean_cat,
+            action=effective_action,
+            stage=effective_stage,
+            failure_category=effective_cat,
         ),
     }
 
@@ -186,6 +210,38 @@ def _select_continue_targets(
             (tid,),
         ).fetchall()
         return [{"account_id": int(r[0])} for r in rows]
+
+    if action == "resume_round":
+        cur = task.get("current_round")
+        if not isinstance(cur, dict) or cur.get("action") not in ("retry_failed", "at_refresh"):
+            raise ValueError("当前任务没有可继续的已停止轮次")
+        round_no = int(cur.get("round") or 0)
+        if cur.get("round_items_tracked") and round_no > 0 and ext._round_items_table_exists(conn):
+            rows = conn.execute(
+                """SELECT f.account_id, f.email, f.status, f.error, f.failed_at
+                FROM account_inspection_round_items ri
+                INNER JOIN account_inspection_failures f
+                    ON f.inspection_id = ri.inspection_id AND f.account_id = ri.account_id
+                WHERE ri.inspection_id=? AND ri.round_no=? AND ri.state='pending'
+                ORDER BY ri.seq ASC""",
+                (tid, round_no),
+            ).fetchall()
+            return [dict(r) for r in rows]
+        # 兼容升级前已停止的重试/查 AT 轮次：精确排除本轮已执行过的失败项
+        expected_rem = max(0, int(cur.get("total") or 0) - int(cur.get("processed") or 0))
+        if expected_rem <= 0:
+            return []
+        raw_targets = _select_continue_targets(
+            conn,
+            task,
+            action=str(cur.get("action")),
+            stage=cur.get("stage"),
+            failure_category=cur.get("failure_category"),
+        )
+        started_at = str(cur.get("started_at") or "")
+        if started_at:
+            return [t for t in raw_targets if str(t.get("failed_at") or "") < started_at]
+        return raw_targets
 
     if not task.get("failure_details_available"):
         raise ValueError("该历史任务未保存失败明细，无法在原任务重试")
@@ -461,7 +517,7 @@ def preview_continue_inspection(
                 acc,
                 target,
                 run=effective_task,
-                action=opts["action"],
+                action=opts["effective_action"],
                 stage=opts["stage"],
             )
             if kind == "run":
@@ -571,34 +627,78 @@ def _reopen_inspection_for_continue(
 
             now_s = ext.now_iso()
             now_act = ext.now_activity_iso()
-            round_no = int(run.get("continue_rounds_count") or 0) + 1
             run["status"] = "queued"
             run["workers"] = opts["workers"]
             run["finished_at"] = None
             run["error"] = ""
             run["last_activity_at"] = now_act
             run["last_continued_at"] = now_s
-            run["continue_rounds_count"] = round_no
-            run["current_round"] = {
-                "round": round_no,
-                "action": opts["action"],
-                "label": opts["action_label"],
-                "stage": opts["stage"],
-                "failure_category": opts["failure_category"],
-                "workers": opts["workers"],
-                "total": len(targets),
-                "processed": 0,
-                "succeeded": 0,
-                "failed": 0,
-                "deactivated": 0,
-                "skipped": 0,
-                "reclassified_other": 0,
-                "started_at": now_s,
-                "finished_at": None,
-                "status": "queued",
-            }
-            if opts["action"] == "resume_pending":
-                run["cancelled_count"] = len(targets)
+
+            if opts["action"] == "resume_round":
+                cur = dict(run.get("current_round") or {})
+                round_no = int(cur.get("round") or run.get("continue_rounds_count") or 1)
+                cur["round"] = round_no
+                cur["status"] = "queued"
+                cur["finished_at"] = None
+                cur["workers"] = opts["workers"]
+                cur.setdefault("failure_categories", {})
+                if not cur.get("round_items_tracked"):
+                    conn.executemany(
+                        """INSERT OR IGNORE INTO account_inspection_round_items
+                        (inspection_id, round_no, account_id, seq, state)
+                        VALUES (?, ?, ?, ?, 'pending')""",
+                        [(int(run["id"]), round_no, int(t["account_id"]), seq) for seq, t in enumerate(targets)],
+                    )
+                    if not cur.get("failure_categories") and int(cur.get("failed") or 0) > 0 and cur.get("started_at"):
+                        in_round_rows = conn.execute(
+                            """SELECT status, error FROM account_inspection_failures
+                            WHERE inspection_id=? AND failed_at >= ?""",
+                            (int(run["id"]), str(cur.get("started_at"))),
+                        ).fetchall()
+                        rebuilt_cats: dict[str, int] = {}
+                        run_mode = str(run.get("mode") or "") or None
+                        for fr in in_round_rows:
+                            ck, _ = ext.classify_failure(fr["status"], fr["error"], mode=run_mode)
+                            if ck and ck != "deactivated":
+                                rebuilt_cats[ck] = int(rebuilt_cats.get(ck) or 0) + 1
+                        if rebuilt_cats:
+                            cur["failure_categories"] = rebuilt_cats
+                    cur["total"] = int(cur.get("processed") or 0) + len(targets)
+                    cur["round_items_tracked"] = True
+                run["current_round"] = cur
+            else:
+                round_no = int(run.get("continue_rounds_count") or 0) + 1
+                run["continue_rounds_count"] = round_no
+                cur_round = {
+                    "round": round_no,
+                    "action": opts["action"],
+                    "label": opts["action_label"],
+                    "stage": opts["stage"],
+                    "failure_category": opts["failure_category"],
+                    "workers": opts["workers"],
+                    "total": len(targets),
+                    "processed": 0,
+                    "succeeded": 0,
+                    "failed": 0,
+                    "deactivated": 0,
+                    "skipped": 0,
+                    "reclassified_other": 0,
+                    "failure_categories": {},
+                    "started_at": now_s,
+                    "finished_at": None,
+                    "status": "queued",
+                }
+                if opts["action"] in ("retry_failed", "at_refresh"):
+                    conn.executemany(
+                        """INSERT OR REPLACE INTO account_inspection_round_items
+                        (inspection_id, round_no, account_id, seq, state)
+                        VALUES (?, ?, ?, ?, 'pending')""",
+                        [(int(run["id"]), round_no, int(t["account_id"]), seq) for seq, t in enumerate(targets)],
+                    )
+                    cur_round["round_items_tracked"] = True
+                run["current_round"] = cur_round
+                if opts["action"] == "resume_pending":
+                    run["cancelled_count"] = len(targets)
 
             cursor = conn.execute(
                 """UPDATE account_inspections SET status=?, payload=?
@@ -700,6 +800,9 @@ def _run_retry_round(
     ) -> None:
         deltas = deltas or {}
         round_deltas = round_deltas or {}
+        round_no = int((run.get("current_round") or {}).get("round") or 0)
+        if item_update is not None and round_no > 0:
+            item_update = {**item_update, "round_no": round_no}
         with stats_lock:
             previous: dict[str, Any] = {}
             for key, delta in deltas.items():
@@ -719,6 +822,16 @@ def _run_retry_round(
                 cur = dict(run["current_round"])
                 for rkey, rdelta in round_deltas.items():
                     cur[rkey] = int(cur.get(rkey) or 0) + int(rdelta)
+                if int(round_deltas.get("failed") or 0) > 0 and failure is not None:
+                    cat_key, _ = ext.classify_failure(
+                        failure.get("status"),
+                        failure.get("error"),
+                        mode=mode,
+                    )
+                    if cat_key and cat_key != "deactivated":
+                        cats = dict(cur.get("failure_categories") or {})
+                        cats[cat_key] = int(cats.get(cat_key) or 0) + 1
+                        cur["failure_categories"] = cats
                 run["current_round"] = cur
             try:
                 persist(failure=failure, item_update=item_update)
@@ -744,7 +857,10 @@ def _run_retry_round(
             stage=stage,
         )
         if pre_kind == "busy":
-            apply_delta(round_deltas={"processed": 1, "skipped": 1})
+            apply_delta(
+                round_deltas={"processed": 1, "skipped": 1},
+                item_update={"account_id": account_id, "round_only_done": True},
+            )
             return
         if pre_kind == "external_skipped":
             deltas = {fail_key: -1, "skipped_count": 1, "failure_count": -1}
@@ -1316,13 +1432,18 @@ def _run_retry_round(
             live_progress.finishing = True
             stop_requested = live_progress.stop_requested
         remaining_pending = 0
-        if run.get("items_tracked"):
-            with closing(db._inspection_conn()) as conn:
-                remaining_pending = ext.count_pending_items(conn, int(run["id"]))
         cur = dict(run.get("current_round") or {})
+        round_no = int(cur.get("round") or 0)
         round_total = int(cur.get("total") or 0)
         round_processed = int(cur.get("processed") or 0)
-        round_stopped = bool(stop_requested and run["status"] == "completed" and round_processed < round_total)
+        remaining_round = max(0, round_total - round_processed)
+        if run.get("items_tracked") or (cur.get("round_items_tracked") and round_no > 0):
+            with closing(db._inspection_conn()) as conn:
+                if run.get("items_tracked"):
+                    remaining_pending = ext.count_pending_items(conn, int(run["id"]))
+                if cur.get("round_items_tracked") and round_no > 0:
+                    remaining_round = ext.count_round_pending_items(conn, int(run["id"]), round_no)
+        round_stopped = bool(stop_requested and run["status"] == "completed" and remaining_round > 0)
 
         if run["status"] == "completed":
             if round_stopped or remaining_pending > 0:
@@ -1432,7 +1553,7 @@ def start_continue_inspection(
                     targets,
                     lease,
                     live_progress=live_progress,
-                    action=opts["action"],
+                    action=opts["effective_action"],
                     stage=opts["stage"],
                 )
                 submitted = True

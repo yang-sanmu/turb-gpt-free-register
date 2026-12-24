@@ -633,13 +633,17 @@ def _recover_orphaned_inspections() -> None:
         error="账号任务执行器已退出或任务异常中断，已释放任务占用；统计保留已完成部分")
 
 
-def list_inspections(limit: int = 50, offset: int = 0) -> dict:
+def list_inspections(limit: int = 50, offset: int = 0, *, mode: str | None = None) -> dict:
     # 不依赖重启：最后一次数据库写入失败时，下一次轮询也能解除虚假的忙碌状态。
     lease = acquire_inspection_lease()
     try:
         if lease is not None:
             _recover_orphaned_inspections()
-        result = db.list_account_inspections(limit=limit, offset=offset)
+        result = (
+            db.list_account_inspections(limit=limit, offset=offset, mode=mode)
+            if mode is not None
+            else db.list_account_inspections(limit=limit, offset=offset)
+        )
         active = result["active"]
         if active:
             cur_db = _current_db_key()

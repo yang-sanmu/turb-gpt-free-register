@@ -12,7 +12,7 @@ output=Path(tempfile.mkdtemp(prefix='inspection-ui-'))
 component=(root/'webui/templates/account_inspections.html').read_text(encoding='utf-8')
 samples='''[
 {id:141,mode:'email_change',archived:'0',created_at:'2026-12-23T10:00:00',finished_at:'2026-12-23T10:45:00',status:'completed',workers:6,total_count:5530,processed_count:5530,checked_count:5529,skipped_count:1,deactivated_skipped_count:0,same_domain_excluded_count:12,email_change_success_count:1651,email_change_failed_count:3878,failure_count:3878,failure_details_available:true,failure_category_counts:{cooldown_24h:3725,other:153},selection:{scope:'filtered',email_source:'cloudmail',skip_same_domain:true,email_domains:['zhiaojiyun.com']}},
-{id:128,archived:'only',created_at:'2026-10-17T17:20:10',status:'running',workers:8,total_count:120,checked_count:72,skipped_count:2,invalid_count:18,live_success_count:15,live_failed_count:2,plan_success_count:13,plan_failed_count:1},
+{id:128,archived:'only',created_at:'2026-10-17T17:20:10',status:'running',can_stop:true,running_count:6,workers:8,total_count:120,checked_count:72,skipped_count:2,invalid_count:18,live_success_count:15,live_failed_count:2,plan_success_count:13,plan_failed_count:1},
 {id:127,mode:'plan',archived:'0',created_at:'2026-10-17T16:30:00',finished_at:'2026-10-17T16:34:28',status:'completed',workers:6,total_count:290,processed_count:290,checked_count:290,plan_success_count:258,plan_failed_count:32,plan_failure_details_count:32,failure_count:32,failure_details_available:true,no_promo_count:120,promo_type_counts:{'plus · 100%优惠':98,'go · 50%优惠':40},failure_category_counts:{at_invalid:10,other:22},selection:{scope:'all'}},
 {id:126,mode:'totp_setup',archived:'all',created_at:'2026-10-17T15:10:00',finished_at:'2026-10-17T15:11:08',status:'interrupted',workers:5,total_count:200,processed_count:32,checked_count:32,totp_setup_success_count:28,totp_setup_failed_count:4,failure_count:4,failure_details_available:true,error:'服务重启，巡检已中断；统计保留已完成部分'},
 {id:125,archived:'only',created_at:'2026-10-17T14:00:00',finished_at:'2026-10-17T14:01:08',status:'failed',workers:3,total_count:20,checked_count:2,invalid_count:1,live_success_count:0,live_failed_count:1,plan_success_count:0,plan_failed_count:0,error:'数据库暂时不可用，请稍后重试'}
@@ -52,6 +52,12 @@ with sync_playwright() as p:
         assert page.locator('#inspectionHistoryTitle').evaluate('(el)=>getComputedStyle(el).color')=='rgb(23, 32, 51)'
         assert page.locator('#inspectionHistoryDialog').evaluate('(el)=>getComputedStyle(el).backgroundColor')=='rgb(255, 255, 255)'
         assert page.locator('.inspection-card').count()==5
+        # 任务分类 Tab 栏正常渲染且在窄屏下不产生横向溢出
+        assert page.locator('#inspectionModeTabs [role="tab"]').count()==9
+        assert page.locator('#inspectionModeTabs').evaluate('(el)=>el.scrollWidth <= el.clientWidth + 1')
+        # 停止排队位于运行中任务卡片标题栏内，而非弹窗底部分页栏
+        assert page.locator('#inspectionHistoryDialog .inspection-footer #inspectionStopQueue').count()==0
+        assert page.locator('.inspection-card--active .inspection-card-head #inspectionStopQueue').count()==1
         # 桌面与窄屏下任务卡片列表均不得产生横向溢出，全部操作按钮均完全在弹窗可视宽度内。
         dialog_box=page.locator('#inspectionHistoryDialog').bounding_box()
         assert page.locator('#inspectionHistoryDialog .inspection-body').evaluate('(el)=>el.scrollWidth <= el.clientWidth + 1')

@@ -17,7 +17,7 @@
   .inspection-dialog .inspection-btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 34px; padding: 0 13px; border: 1px solid var(--line, #d9e2ec); border-radius: 8px; background: var(--surface, #fff); color: var(--text, #172033); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: background .14s, border-color .14s, color .14s; }
   .inspection-dialog .inspection-btn[hidden] { display: none; }
   .inspection-dialog .inspection-btn:hover:not(:disabled) { background: var(--soft, #f7f9fc); border-color: #aebed0; }
-  .inspection-dialog .inspection-btn:focus-visible, .inspection-dialog input:focus-visible, .inspection-dialog select:focus-visible, .inspection-dialog summary:focus-visible, .inspection-cat-chip:focus-visible, .inspection-cat-pill:focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
+  .inspection-dialog .inspection-btn:focus-visible, .inspection-dialog input:focus-visible, .inspection-dialog select:focus-visible, .inspection-dialog summary:focus-visible, .inspection-cat-chip:focus-visible, .inspection-cat-pill:focus-visible, .inspection-mode-tab:focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
   .inspection-dialog .inspection-btn:disabled { background: #f8fafc; border-color: #e2e8f0; color: #98a2b3; cursor: not-allowed; }
   .inspection-dialog .inspection-btn--primary { background: var(--blue, #2563eb); border-color: var(--blue, #2563eb); color: #fff; }
   .inspection-dialog .inspection-btn--primary:hover:not(:disabled) { background: #1d4ed8; border-color: #1d4ed8; }
@@ -33,6 +33,15 @@
   .inspection-notice details { flex-basis: 100%; }
   .inspection-notice summary { cursor: pointer; color: #64748b; width: fit-content; }
   .inspection-notice details p { margin: 6px 0 0; }
+
+  .inspection-mode-tabs { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 10px 22px; border-bottom: 1px solid var(--line, #d9e2ec); background: var(--soft, #f7f9fc); flex-shrink: 0; }
+  .inspection-mode-tab { display: inline-flex; align-items: center; gap: 5px; padding: 5px 11px; border-radius: 999px; border: 1px solid var(--line, #d9e2ec); background: var(--surface, #fff); color: #475569; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: background .14s, border-color .14s, color .14s; }
+  .inspection-mode-tab:hover { border-color: #94a3b8; background: #f8fafc; color: #172033; }
+  .inspection-mode-tab.is-active { background: var(--blue, #2563eb); border-color: var(--blue, #2563eb); color: #fff; }
+  .inspection-mode-tab-count { font-variant-numeric: tabular-nums; font-size: 11px; font-weight: 700; opacity: .82; }
+  .inspection-mode-tab.is-active .inspection-mode-tab-count { opacity: .95; }
+  .inspection-mode-tab-dot { width: 6px; height: 6px; border-radius: 999px; background: #2563eb; flex-shrink: 0; }
+  .inspection-mode-tab.is-active .inspection-mode-tab-dot { background: #93c5fd; }
 
   /* 任务进度 / 历史：自适应卡片列表（无横向溢出，全部按钮常显） */
   .inspection-card-list { display: flex; flex-direction: column; gap: 10px; }
@@ -66,7 +75,16 @@
   .inspection-round-bar--done { border-color: #e2e8f0; background: #f8fafc; }
   .inspection-round-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; font-size: 12px; color: #1e3a8a; font-weight: 600; }
   .inspection-round-bar--done .inspection-round-head { color: #334155; }
-  .inspection-round-sub { font-size: 11.5px; color: #475569; line-height: 1.45; }
+  .inspection-round-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; font-size: 11.5px; color: #475569; line-height: 1.45; }
+  .inspection-round-chip { display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border-radius: 999px; border: 1px solid #e2e8f0; background: #fff; color: #334155; font-size: 11px; font-weight: 600; }
+  .inspection-round-chip--success { background: #edf9f0; border-color: #bbf7d0; color: #166534; }
+  .inspection-round-chip--danger { background: #fff1f2; border-color: #fecdd3; color: #be123c; }
+  .inspection-round-chip--warn { background: #fff7ed; border-color: #fed7aa; color: #9a3412; }
+  .inspection-round-chip--purple { background: #f5f3ff; border-color: #ddd6fe; color: #6d28d9; }
+  .inspection-round-chip--muted { background: #f1f5f9; border-color: #cbd5e1; color: #334155; }
+  .inspection-active-banner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 10px 14px; margin-bottom: 10px; border: 1px solid #93c5fd; border-radius: 10px; background: #eff6ff; color: #1e3a8a; font-size: 12.5px; font-weight: 600; }
+  .inspection-active-banner-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .inspection-running-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: #dbeafe; color: #1d4ed8; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
   .inspection-promo-list { display: flex; flex-wrap: wrap; gap: 5px 10px; font-size: 12px; color: #334155; }
   .inspection-promo-item { display: inline-flex; align-items: center; gap: 2px; padding: 2px 7px; border-radius: 6px; background: #eef6ff; color: #1e40af; font-size: 11.5px; }
   .inspection-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 9px 15px 11px; border-top: 1px dashed #e6edf5; background: #fcfdff; }
@@ -129,6 +147,8 @@
     .inspection-icon { display: none; }
     .inspection-scroll-hint { display: block; margin: 0 0 10px; font-size: 12px; color: var(--muted, #667085); }
     .inspection-dialog .inspection-heading h3 { font-size: 15.5px; }
+    .inspection-mode-tabs { padding: 8px 14px; gap: 5px; }
+    .inspection-mode-tab { padding: 4px 9px; font-size: 11.5px; }
     .inspection-body { padding: 12px 14px; }
     .inspection-card-head { padding: 10px 12px; }
     .inspection-card-body { padding: 10px 12px; }
@@ -202,6 +222,7 @@
     <button class="inspection-btn" id="inspectionRefresh" type="button" onclick="refreshInspectionHistory()">刷新</button>
     <button class="inspection-btn inspection-close" type="button" aria-label="关闭任务进度" onclick="document.getElementById('inspectionHistoryDialog').close()">×</button>
   </div>
+  <div id="inspectionModeTabs" class="inspection-mode-tabs" role="tablist" aria-label="按任务类型筛选"></div>
   <div class="inspection-body">
     <div class="inspection-notice">
       <strong>一键查套餐 · 一键查限额 · 一键查活刷新 AT · 一键换绑邮箱 · 一键继续注册 · 一键设密码 · 一键开2FA · 巡检</strong>
@@ -211,7 +232,6 @@
     <div id="inspectionHistoryContent" aria-live="polite"><div class="inspection-empty"><strong>正在加载任务记录…</strong><p>请稍候</p></div></div>
   </div>
   <div class="inspection-footer"><span id="inspectionPageLabel">正在读取记录…</span><div class="inspection-footer-actions">
-    <button class="inspection-btn" id="inspectionStopQueue" type="button" onclick="stopInspectionQueue()" hidden>停止排队</button>
     <button class="inspection-btn" id="inspectionPrev" type="button" onclick="changeInspectionPage(-1)" disabled>上一页</button>
     <button class="inspection-btn" id="inspectionNext" type="button" onclick="changeInspectionPage(1)" disabled>下一页</button>
   </div></div>
@@ -557,12 +577,16 @@ function openInspectionContinueDialog(taskId, action, opts = {}) {
   inspectionContinueWorkersTouched = false;
   inspectionContinueEmailVersion++;
   inspectionContinueEmailReady = mode !== 'email_change';
-  const defaultWorkers = Math.max(1, Math.min(100, action === 'at_refresh' ? Math.min(inspectionCount(task.workers) || 3, 10) : (inspectionCount(task.workers) || 3)));
+  const curWorkers = action === 'resume_round' ? (inspectionCount(task.current_round?.workers) || inspectionCount(task.workers) || 3) : (inspectionCount(task.workers) || 3);
+  const defaultWorkers = Math.max(1, Math.min(100, action === 'at_refresh' ? Math.min(curWorkers, 10) : curWorkers));
   document.getElementById('inspectionContinueWorkers').value = String(defaultWorkers);
   document.getElementById('inspectionContinueEmailOptions').hidden = mode !== 'email_change';
 
+  const curRoundLabel = String(task.current_round?.label || '本轮');
   const actionTitle = action === 'resume_pending'
     ? '继续剩余项'
+    : action === 'resume_round'
+      ? `继续「${curRoundLabel}」`
     : action === 'at_refresh'
       ? (failureCategory === 'at_refresh_failed' ? '重试查AT失败项' : failureCategory === 'at_invalid' ? '以查询AT继续（AT失效）' : '以查询AT继续')
       : failureCategory === 'other'
@@ -576,9 +600,11 @@ function openInspectionContinueDialog(taskId, action, opts = {}) {
               : '重试失败项';
   document.getElementById('inspectionContinueTitle').textContent = `原任务 #${id} · ${actionTitle}`;
   document.getElementById('inspectionContinueSubtitle').textContent = `${inspectionModeInfo(mode).name} · 进度直接继承在 #${id} 上实时更新，不新开任务`;
-  document.getElementById('btnConfirmContinueInspection').textContent = action === 'at_refresh' ? '开始查询AT继续' : (action === 'resume_pending' ? '继续执行' : '开始重试');
+  document.getElementById('btnConfirmContinueInspection').textContent = action === 'at_refresh' ? '开始查询AT继续' : ((action === 'resume_pending' || action === 'resume_round') ? '继续执行' : '开始重试');
   document.getElementById('inspectionContinueHint').textContent = action === 'at_refresh'
     ? `将对失效项重新登录刷新 AT（默认推荐 ≤10 线程，可按需调整 1–100）并同会话补查${mode === 'quota' ? '限额' : '套餐'}；查 AT 成功但${mode === 'quota' ? '限额' : '套餐'}失败会自动归类到「其他失败」；查出已废账号自动标废并移出失败项。`
+    : action === 'resume_round'
+      ? `从上次停止位置继承本轮进度（${inspectionCount(task.current_round?.processed)} / ${inspectionCount(task.current_round?.total)}），仅继续执行本轮尚未处理的剩余账号，不重复跑本轮已处理项。`
     : action === 'resume_pending'
       ? '仅执行上次取消/中断后尚未处理的剩余账号，已处理结果完整保留，可调整并发线程数（1–100）。'
       : '仅重跑当前任务里的对应失败项，成功后实时将失败转为成功并清除旧失败记录；期间外部已手工成功的账号直接同步转正。';
@@ -615,7 +641,10 @@ async function submitInspectionContinue(event) {
     inspectionActive = true;
     rememberAccountTaskProgress(true);
     inspectionRestoreRequested = false;
+    const normContMode = normalizeInspectionModeTab(st.mode);
+    if (inspectionModeTab !== 'all' && inspectionModeTab !== normContMode) inspectionModeTab = 'all';
     inspectionPage = 1;
+    renderInspectionModeTabs();
     if (!document.getElementById('inspectionHistoryDialog').open) {
       document.getElementById('inspectionHistoryDialog').showModal();
     }
@@ -678,6 +707,55 @@ async function deleteDeactivatedAccounts() {
   }
 }
 let inspectionPage = 1;
+let inspectionModeTab = 'all';
+let inspectionModeCounts = null;
+const inspectionModeTabDefs = [
+  {key: 'all', label: '全部'},
+  {key: 'plan', label: '查套餐'},
+  {key: 'quota', label: '查限额'},
+  {key: 'live', label: '查活刷新 AT'},
+  {key: 'email_change', label: '换绑邮箱'},
+  {key: 'registration_resume', label: '继续注册'},
+  {key: 'password_setup', label: '设置密码'},
+  {key: 'totp_setup', label: '开启2FA'},
+  {key: 'inspection', label: '账号巡检'},
+];
+function normalizeInspectionModeTab(mode) {
+  const m = String(mode || '').trim().toLowerCase();
+  if (m === 'plan_check') return 'plan';
+  return inspectionModeTabDefs.some(item => item.key === m) ? m : 'all';
+}
+function renderInspectionModeTabs() {
+  const container = document.getElementById('inspectionModeTabs');
+  if (!container) return;
+  const activeNormMode = inspectionActiveTask ? normalizeInspectionModeTab(inspectionActiveTask.mode || 'inspection') : '';
+  const counts = inspectionModeCounts && typeof inspectionModeCounts === 'object' ? inspectionModeCounts : null;
+  const markup = inspectionModeTabDefs.map(tab => {
+    const isSelected = inspectionModeTab === tab.key;
+    const hasRunning = !!activeNormMode && tab.key === activeNormMode;
+    const countVal = counts ? inspectionCount(counts[tab.key]) : null;
+    const dot = hasRunning ? '<span class="inspection-mode-tab-dot" aria-label="进行中"></span>' : '';
+    const countHtml = countVal !== null ? `<span class="inspection-mode-tab-count">${countVal}</span>` : '';
+    return `<button type="button" role="tab" aria-selected="${isSelected ? 'true' : 'false'}" class="inspection-mode-tab${isSelected ? ' is-active' : ''}" data-mode-tab="${tab.key}" onclick="selectInspectionModeTab('${tab.key}')">${dot}${esc(tab.label)}${countHtml}</button>`;
+  }).join('');
+  if (container.innerHTML !== markup) container.innerHTML = markup;
+}
+function selectInspectionModeTab(tabKey) {
+  const next = normalizeInspectionModeTab(tabKey);
+  if (next === inspectionModeTab && inspectionPage === 1) return;
+  inspectionModeTab = next;
+  inspectionPage = 1;
+  inspectionStateVersion++;
+  renderInspectionModeTabs();
+  refreshInspectionHistory();
+}
+function jumpToActiveInspection() {
+  inspectionModeTab = inspectionActiveTask ? normalizeInspectionModeTab(inspectionActiveTask.mode || 'inspection') : 'all';
+  inspectionPage = 1;
+  inspectionStateVersion++;
+  renderInspectionModeTabs();
+  refreshInspectionHistory();
+}
 let inspectionLoading = false;
 let inspectionStateVersion = 0;
 let inspectionStarting = false;
@@ -712,27 +790,39 @@ async function inspectionRequest(url, options = {}) {
     throw error;
   } finally { clearTimeout(timeout); }
 }
+function inspectionRunningStatusText(task = inspectionActiveTask) {
+  const running = task?.running_count;
+  if (running === undefined) return '';
+  const runningLabel = task?.current_round?.action === 'at_refresh'
+    ? '查AT'
+    : task?.mode === 'totp_setup' ? '开启2FA'
+    : task?.mode === 'password_setup' ? '设密码'
+    : task?.mode === 'registration_resume' ? '继续注册'
+    : task?.mode === 'email_change' ? '换绑邮箱'
+    : task?.mode === 'quota' ? '查限额'
+    : (task?.mode === 'plan' || task?.mode === 'plan_check') ? '查套餐'
+    : task?.mode === 'inspection' ? '巡检'
+    : '查活';
+  const message = running === null ? `${runningLabel}人数待刷新` : `正在${runningLabel} ${running} 个`;
+  const saving = running === 0 && task?.stop_requested;
+  return saving ? message + '，正在保存结果' : message;
+}
 function inspectionButtonState() {
   const stopButton = document.getElementById('inspectionStopQueue');
-  stopButton.hidden = !inspectionActiveTask?.can_stop && !inspectionActiveTask?.stop_requested;
-  stopButton.disabled = inspectionStopPending || !inspectionActiveTask?.can_stop;
-  stopButton.textContent = inspectionActiveTask?.stop_requested ? '正在收尾…' : '停止排队';
+  if (stopButton) {
+    stopButton.hidden = !inspectionActiveTask?.can_stop && !inspectionActiveTask?.stop_requested;
+    stopButton.disabled = inspectionStopPending || !inspectionActiveTask?.can_stop;
+    stopButton.textContent = inspectionActiveTask?.stop_requested ? '正在收尾…' : '停止排队';
+  }
   const runningCount = document.getElementById('inspectionRunningCount');
-  const running = inspectionActiveTask?.running_count;
-  const runningLabel = inspectionActiveTask?.current_round?.action === 'at_refresh'
-    ? '查AT'
-    : inspectionActiveTask?.mode === 'totp_setup' ? '开启2FA'
-    : inspectionActiveTask?.mode === 'password_setup' ? '设密码'
-    : inspectionActiveTask?.mode === 'registration_resume' ? '继续注册'
-    : inspectionActiveTask?.mode === 'email_change' ? '换绑邮箱'
-    : inspectionActiveTask?.mode === 'quota' ? '查限额'
-    : (inspectionActiveTask?.mode === 'plan' || inspectionActiveTask?.mode === 'plan_check') ? '查套餐'
-    : inspectionActiveTask?.mode === 'inspection' ? '巡检'
-    : '查活';
-  const message = running === undefined ? '' : (running === null ? `${runningLabel}人数待刷新` : `正在${runningLabel} ${running} 个`);
-  const saving = running === 0 && inspectionActiveTask?.stop_requested;
-  runningCount.hidden = !message;
-  runningCount.textContent = saving ? message + '，正在保存结果' : message;
+  const statusMsg = inspectionRunningStatusText(inspectionActiveTask);
+  runningCount.hidden = !statusMsg;
+  runningCount.textContent = statusMsg;
+  const cardRunningBadge = document.getElementById('inspectionHistoryContent')?.querySelector?.('[data-card-running-badge]');
+  if (cardRunningBadge) {
+    cardRunningBadge.hidden = !statusMsg;
+    cardRunningBadge.textContent = statusMsg;
+  }
   for (const [id, mode] of [['btnStartInspection','inspection'], ['btnCheckAllPlans','plan'], ['btnCheckAllQuotas','quota'], ['btnCheckAllLive','live'], ['btnChangeAllEmails','email_change'], ['btnResumeAllRegistration','registration_resume'], ['btnSetupAllPasswords','password_setup'], ['btnSetupAllTotp','totp_setup']]) {
     const btn = document.getElementById(id);
     if (!btn) continue;
@@ -746,7 +836,7 @@ function inspectionButtonState() {
     contBtn.disabled = inspectionStarting || inspectionActive || inspectionUncertain || !inspectionContinuePreviewReady || inspectionContinuePreviewCount < 1;
   }
   const cardStopBtn = document.getElementById('inspectionHistoryContent')?.querySelector?.('[data-card-stop-queue]');
-  if (cardStopBtn) {
+  if (cardStopBtn && cardStopBtn !== stopButton) {
     cardStopBtn.disabled = inspectionStopPending || !inspectionActiveTask?.can_stop;
     cardStopBtn.textContent = inspectionActiveTask?.stop_requested ? '正在收尾…' : '停止排队';
   }
@@ -840,7 +930,10 @@ async function submitAccountInspection(event) {
     inspectionActive = true;
     rememberAccountTaskProgress(true);
     inspectionRestoreRequested = false;
+    const normNewMode = normalizeInspectionModeTab(inspectionMode);
+    if (inspectionModeTab !== 'all' && inspectionModeTab !== normNewMode) inspectionModeTab = 'all';
     inspectionPage = 1;
+    renderInspectionModeTabs();
     document.getElementById('inspectionHistoryDialog').showModal();
     showToast(inspectionModeInfo(inspectionMode).name + '已启动');
   } catch (e) {
@@ -890,6 +983,7 @@ async function stopInspectionQueue() {
 function openInspectionHistory() {
   inspectionPage = 1;
   inspectionRestoreRequested = false;
+  renderInspectionModeTabs();
   document.getElementById('inspectionHistoryDialog').showModal();
   refreshInspectionHistory();
 }
@@ -946,18 +1040,49 @@ function renderInspectionContent(content, markup, viewKey) {
 function renderInspectionRoundBar(r, isActive) {
   const cur = r.current_round;
   if (!cur || typeof cur !== 'object' || !inspectionCount(cur.total)) return '';
+  const mode = r.mode || 'inspection';
   const total = inspectionCount(cur.total);
   const processed = inspectionCount(cur.processed);
+  const remaining = Math.max(0, total - processed);
+  const succeeded = inspectionCount(cur.succeeded);
+  const failed = inspectionCount(cur.failed);
+  const deactivated = inspectionCount(cur.deactivated);
+  const skipped = inspectionCount(cur.skipped);
+  const reclassOther = inspectionCount(cur.reclassified_other);
+  const rCats = cur.failure_categories && typeof cur.failure_categories === 'object' ? cur.failure_categories : null;
   const pct = Math.min(100, Math.floor(processed / total * 100));
   const roundStatus = cur.status === 'running' || cur.status === 'queued'
     ? '进行中'
     : cur.status === 'stopped' ? '已停止排队' : cur.status === 'interrupted' ? '已中断' : cur.status === 'failed' ? '异常结束' : '本轮已完成';
-  const parts = [];
-  if (inspectionCount(cur.succeeded)) parts.push(`转成功 ${inspectionCount(cur.succeeded)}`);
-  if (inspectionCount(cur.failed)) parts.push(`仍失败 ${inspectionCount(cur.failed)}`);
-  if (inspectionCount(cur.reclassified_other)) parts.push(`转其他失败 ${inspectionCount(cur.reclassified_other)}`);
-  if (inspectionCount(cur.deactivated)) parts.push(`已废 ${inspectionCount(cur.deactivated)}`);
-  if (inspectionCount(cur.skipped)) parts.push(`跳过 ${inspectionCount(cur.skipped)}`);
+  const chips = [];
+  if (remaining > 0 && (isActive || cur.status === 'stopped' || cur.status === 'interrupted' || cur.status === 'failed')) {
+    chips.push(`<span class="inspection-round-chip">剩余排队 <strong class="inspection-number">${remaining}</strong></span>`);
+  }
+  chips.push(`<span class="inspection-round-chip inspection-round-chip--success">本轮成功 <strong class="inspection-number">${succeeded}</strong></span>`);
+  chips.push(`<span class="inspection-round-chip${failed ? ' inspection-round-chip--danger' : ''}">本轮失败 <strong class="inspection-number">${failed}</strong></span>`);
+  if (mode === 'email_change' && rCats) {
+    const rCool = inspectionCount(rCats.cooldown_24h);
+    const rOther = inspectionCount(rCats.other);
+    if (rCool > 0 || rOther > 0) {
+      chips.push(`<span class="inspection-round-chip inspection-round-chip--warn">24小时限制 <strong class="inspection-number">${rCool}</strong></span>`);
+      chips.push(`<span class="inspection-round-chip inspection-round-chip--danger">其他失败 <strong class="inspection-number">${rOther}</strong></span>`);
+    }
+  } else if ((mode === 'plan' || mode === 'plan_check' || mode === 'quota') && rCats) {
+    const rAtInv = inspectionCount(rCats.at_invalid);
+    const rAtRef = inspectionCount(rCats.at_refresh_failed);
+    const rOther = inspectionCount(rCats.other);
+    if (rAtInv > 0 || rAtRef > 0 || rOther > 0) {
+      chips.push(`<span class="inspection-round-chip inspection-round-chip--warn">AT 失效 <strong class="inspection-number">${rAtInv}</strong></span>`);
+      if (rAtRef > 0 || cur.action === 'at_refresh') {
+        chips.push(`<span class="inspection-round-chip inspection-round-chip--purple">查AT失败 <strong class="inspection-number">${rAtRef}</strong></span>`);
+      }
+      chips.push(`<span class="inspection-round-chip inspection-round-chip--danger">其他失败 <strong class="inspection-number">${rOther}</strong></span>`);
+    }
+  } else if (reclassOther > 0) {
+    chips.push(`<span class="inspection-round-chip inspection-round-chip--danger">转其他失败 <strong class="inspection-number">${reclassOther}</strong></span>`);
+  }
+  if (deactivated > 0) chips.push(`<span class="inspection-round-chip inspection-round-chip--muted">已废 <strong class="inspection-number">${deactivated}</strong></span>`);
+  if (skipped > 0) chips.push(`<span class="inspection-round-chip inspection-round-chip--muted">跳过 <strong class="inspection-number">${skipped}</strong></span>`);
   const barStatus = cur.status === 'stopped' || cur.status === 'interrupted' ? 'stopped' : cur.status === 'failed' ? 'failed' : cur.status === 'completed' ? 'completed' : 'running';
   return `<div class="inspection-round-bar${isActive ? '' : ' inspection-round-bar--done'}">` +
     `<div class="inspection-round-head">` +
@@ -965,7 +1090,7 @@ function renderInspectionRoundBar(r, isActive) {
       `<span class="inspection-number">${processed} / ${total} · ${pct}%</span>` +
     `</div>` +
     `<div class="inspection-progress inspection-progress--${barStatus}" role="progressbar" aria-label="本轮进度" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>` +
-    (parts.length ? `<div class="inspection-round-sub">${parts.join(' · ')}</div>` : '') +
+    `<div class="inspection-round-sub">${chips.join('')}</div>` +
   `</div>`;
 }
 function renderInspectionCard(r, names) {
@@ -976,7 +1101,16 @@ function renderInspectionCard(r, names) {
   const isTerminal = ['completed','failed','interrupted','stopped'].includes(r.status);
   const isActive = r.status === 'running' || r.status === 'queued';
   const checked = inspectionCount(r.checked_count), total = inspectionCount(r.total_count), skipped = inspectionCount(r.skipped_count);
-  const processed = r.processed_count == null ? checked + skipped : inspectionCount(r.processed_count);
+  const rawProcessed = r.processed_count == null ? checked + skipped : inspectionCount(r.processed_count);
+  const cur = r.current_round && typeof r.current_round === 'object' ? r.current_round : null;
+  const roundPendingCount = inspectionCount(r.round_pending_count);
+  const isRetryRound = !!(cur && (cur.action === 'retry_failed' || cur.action === 'at_refresh') && inspectionCount(cur.total) > 0);
+  const retryRoundRemaining = isRetryRound
+    ? (isActive
+      ? Math.max(0, inspectionCount(cur.total) - inspectionCount(cur.processed))
+      : (r.can_resume_round && roundPendingCount > 0 ? roundPendingCount : 0))
+    : 0;
+  const processed = retryRoundRemaining > 0 ? Math.max(0, rawProcessed - retryRoundRemaining) : rawProcessed;
   const progress = total ? Math.min(100, Math.floor(processed / total * 100)) : (r.status === 'completed' ? 100 : 0);
   const failures = r.failure_count == null ? inspectionCount(r.live_failed_count) + inspectionCount(r.deactivated_skipped_count) + inspectionCount(r.plan_failure_details_count) : inspectionCount(r.failure_count);
   const isPlanTask = mode === 'plan' || mode === 'plan_check';
@@ -1007,10 +1141,11 @@ function renderInspectionCard(r, names) {
   }
 
   const progressSub = [
+    retryRoundRemaining > 0 ? `本轮剩余 ${retryRoundRemaining} 个` : '',
     `跳过 ${skipped} 个（已废 ${inspectionCount(r.deactivated_skipped_count)}）`,
     mode === 'email_change' ? `同域名排除 ${inspectionCount(r.same_domain_excluded_count)} 个` : '',
-    cancelled ? `退出排队 ${cancelled} 个` : '',
-    !cancelled && pendingCount > 0 && isTerminal ? `剩余未跑 ${pendingCount} 个` : '',
+    isTerminal && cancelled ? `退出排队 ${cancelled} 个` : '',
+    isTerminal && !cancelled && pendingCount > 0 ? `剩余未跑 ${pendingCount} 个` : '',
   ].filter(Boolean).join(' · ');
 
   const metrics = [
@@ -1021,12 +1156,29 @@ function renderInspectionCard(r, names) {
     `</div>`,
   ];
 
+  const isCurrentActiveCard = isActive && validId && Number(inspectionActiveTask?.id) === id;
+  const activeRunningText = isCurrentActiveCard ? inspectionRunningStatusText(inspectionActiveTask) : '';
+  const headStopControl = (isCurrentActiveCard && (inspectionActiveTask?.can_stop || inspectionActiveTask?.stop_requested))
+    ? `${activeRunningText ? `<span class="inspection-running-badge" data-card-running-badge="1">${esc(activeRunningText)}</span>` : ''}` +
+      `<button class="inspection-btn inspection-btn--sm inspection-btn--danger" id="inspectionStopQueue" data-card-stop-queue="1" type="button" onclick="stopInspectionQueue()" ${inspectionStopPending || !inspectionActiveTask.can_stop ? 'disabled' : ''}>${inspectionActiveTask.stop_requested ? '正在收尾…' : '停止排队'}</button>`
+    : (activeRunningText ? `<span class="inspection-running-badge" data-card-running-badge="1">${esc(activeRunningText)}</span>` : '');
+
   const actions = [];
-  if (isActive && validId && Number(inspectionActiveTask?.id) === id && (inspectionActiveTask?.can_stop || inspectionActiveTask?.stop_requested)) {
-    actions.push(`<button class="inspection-btn inspection-btn--sm inspection-btn--danger" data-card-stop-queue="1" type="button" onclick="stopInspectionQueue()" ${inspectionStopPending || !inspectionActiveTask.can_stop ? 'disabled' : ''}>${inspectionActiveTask.stop_requested ? '正在收尾…' : '停止排队'}</button>`);
+  const hasResumeRound = !!(isTerminal && r.can_resume_round && roundPendingCount > 0 && validId);
+  const hasResumePending = !!(isTerminal && r.can_resume_pending && pendingCount > 0 && validId);
+  const hasResume = hasResumeRound || hasResumePending;
+  const secondaryPrimaryCls = hasResume ? '' : ' inspection-btn--primary';
+  if (hasResumeRound) {
+    const resumeRoundText = hasResumePending
+      ? `继续本轮（剩余 ${roundPendingCount}）`
+      : `继续执行（剩余 ${roundPendingCount}）`;
+    actions.push(`<button class="inspection-btn inspection-btn--sm inspection-btn--primary" type="button" onclick="openInspectionContinueDialog(${id}, 'resume_round')">${resumeRoundText}</button>`);
   }
-  if (isTerminal && r.can_resume_pending && pendingCount > 0 && validId) {
-    actions.push(`<button class="inspection-btn inspection-btn--sm inspection-btn--primary" type="button" onclick="openInspectionContinueDialog(${id}, 'resume_pending')">继续执行（剩余 ${pendingCount}）</button>`);
+  if (hasResumePending) {
+    const resumePendingText = hasResumeRound
+      ? `继续原任务剩余（${pendingCount}）`
+      : `继续执行（剩余 ${pendingCount}）`;
+    actions.push(`<button class="inspection-btn inspection-btn--sm${hasResumeRound ? '' : ' inspection-btn--primary'}" type="button" onclick="openInspectionContinueDialog(${id}, 'resume_pending')">${resumePendingText}</button>`);
   }
   if (failures && validId) {
     actions.push(`<button class="inspection-btn inspection-btn--sm inspection-detail-link" type="button" onclick="openInspectionFailures(${id})">失败详情（${failures}）</button>`);
@@ -1046,7 +1198,7 @@ function renderInspectionCard(r, names) {
       if (cool > 0) pills.push(`<button type="button" class="inspection-cat-pill inspection-cat-pill--warn" onclick="openInspectionFailures(${id}, 'cooldown_24h')">24小时限制 <strong>${cool}</strong></button>`);
       if (other > 0) pills.push(`<button type="button" class="inspection-cat-pill inspection-cat-pill--danger" onclick="openInspectionFailures(${id}, 'other')">其他失败 <strong>${other}</strong></button>`);
       if (isTerminal && r.failure_details_available) {
-        if (other > 0) actions.push(`<button class="inspection-btn inspection-btn--sm inspection-btn--primary" type="button" onclick="openInspectionContinueDialog(${id}, 'retry_failed', {failureCategory:'other'})">重试其他失败（${other}）</button>`);
+        if (other > 0) actions.push(`<button class="inspection-btn inspection-btn--sm${secondaryPrimaryCls}" type="button" onclick="openInspectionContinueDialog(${id}, 'retry_failed', {failureCategory:'other'})">重试其他失败（${other}）</button>`);
         if (cool > 0) actions.push(`<button class="inspection-btn inspection-btn--sm inspection-btn--warn" type="button" onclick="openInspectionContinueDialog(${id}, 'retry_failed', {failureCategory:'cooldown_24h'})">重试24h限制（${cool}）</button>`);
         if ((other > 0 && cool > 0) || (other === 0 && cool === 0 && failed > 0)) {
           actions.push(inspectionRetryButton(r, 'email_change'));
@@ -1084,7 +1236,7 @@ function renderInspectionCard(r, names) {
       if (atRef > 0) pills.push(`<button type="button" class="inspection-cat-pill inspection-cat-pill--purple" onclick="openInspectionFailures(${id}, 'at_refresh_failed')">查AT失败 <strong>${atRef}</strong></button>`);
       if (other > 0) pills.push(`<button type="button" class="inspection-cat-pill inspection-cat-pill--danger" onclick="openInspectionFailures(${id}, 'other')">其他失败 <strong>${other}</strong></button>`);
       if (isTerminal && r.failure_details_available) {
-        if (atTotal > 0) actions.push(`<button class="inspection-btn inspection-btn--sm inspection-btn--primary" type="button" onclick="openInspectionContinueDialog(${id}, 'at_refresh', {failureCategory:'at_continue'})">以查询AT继续（${atTotal}）</button>`);
+        if (atTotal > 0) actions.push(`<button class="inspection-btn inspection-btn--sm${secondaryPrimaryCls}" type="button" onclick="openInspectionContinueDialog(${id}, 'at_refresh', {failureCategory:'at_continue'})">以查询AT继续（${atTotal}）</button>`);
         if (other > 0) actions.push(`<button class="inspection-btn inspection-btn--sm" type="button" onclick="openInspectionContinueDialog(${id}, 'retry_failed', {failureCategory:'other'})">${atTotal > 0 ? '重试其他失败' : '重试套餐失败项'}（${other}）</button>`);
         if (atTotal === 0 && other === 0 && planFailed > 0) {
           const planBtn = inspectionRetryButton(r, 'plan');
@@ -1116,7 +1268,7 @@ function renderInspectionCard(r, names) {
       if (atRef > 0) pills.push(`<button type="button" class="inspection-cat-pill inspection-cat-pill--purple" onclick="openInspectionFailures(${id}, 'at_refresh_failed')">查AT失败 <strong>${atRef}</strong></button>`);
       if (other > 0) pills.push(`<button type="button" class="inspection-cat-pill inspection-cat-pill--danger" onclick="openInspectionFailures(${id}, 'other')">其他失败 <strong>${other}</strong></button>`);
       if (isTerminal && r.failure_details_available) {
-        if (atTotal > 0) actions.push(`<button class="inspection-btn inspection-btn--sm inspection-btn--primary" type="button" onclick="openInspectionContinueDialog(${id}, 'at_refresh', {failureCategory:'at_continue'})">以查询AT继续（${atTotal}）</button>`);
+        if (atTotal > 0) actions.push(`<button class="inspection-btn inspection-btn--sm${secondaryPrimaryCls}" type="button" onclick="openInspectionContinueDialog(${id}, 'at_refresh', {failureCategory:'at_continue'})">以查询AT继续（${atTotal}）</button>`);
         if (other > 0) actions.push(`<button class="inspection-btn inspection-btn--sm" type="button" onclick="openInspectionContinueDialog(${id}, 'retry_failed', {failureCategory:'other'})">${atTotal > 0 ? '重试其他失败' : '重试限额失败项'}（${other}）</button>`);
         if (atTotal === 0 && other === 0 && quotaFailed > 0) {
           const btn = inspectionRetryButton(r, 'quota');
@@ -1175,6 +1327,7 @@ function renderInspectionCard(r, names) {
       `<div class="inspection-card-meta">` +
         `<span><strong class="inspection-number">${inspectionCount(r.workers) || 1}</strong> 线程</span>` +
         `<span class="inspection-card-time">${inspectionTimeRange(r.created_at, r.finished_at)}</span>` +
+        headStopControl +
       `</div>` +
     `</div>` +
     (tags.length ? `<div class="inspection-card-tags">${tags.map(t => `<span class="inspection-card-tag">${t}</span>`).join('')}</div>` : '') +
@@ -1191,13 +1344,18 @@ async function refreshInspectionHistory() {
   refreshButton.disabled = true;
   refreshButton.textContent = '刷新中…';
   const page = inspectionPage;
+  const modeTab = inspectionModeTab;
   const version = inspectionStateVersion;
   try {
-    const data = await inspectionRequest('/api/accounts/inspections?page=' + page);
-    if (version !== inspectionStateVersion || page !== inspectionPage) return;
+    const query = modeTab && modeTab !== 'all' ? `?page=${page}&mode=${encodeURIComponent(modeTab)}` : `?page=${page}`;
+    const data = await inspectionRequest('/api/accounts/inspections' + query);
+    if (version !== inspectionStateVersion || page !== inspectionPage || modeTab !== inspectionModeTab) return;
     const wasActive = inspectionActive;
     inspectionActiveTask = data.active;
     inspectionActive = !!inspectionActiveTask;
+    if (data.mode_counts && typeof data.mode_counts === 'object') {
+      inspectionModeCounts = data.mode_counts;
+    }
     inspectionUncertain = false;
     if (inspectionActive) rememberAccountTaskProgress(true);
     const accountsVisible = !document.getElementById('tab-accounts').classList.contains('hidden');
@@ -1210,23 +1368,46 @@ async function refreshInspectionHistory() {
       }
     }
     if (!inspectionActive && document.getElementById('inspectionHistoryDialog').open) rememberAccountTaskProgress(false);
+    renderInspectionModeTabs();
     inspectionButtonState();
     if (wasActive && !inspectionActive) { loadAccounts(); loadSummary(); }
     const names = {queued:'排队中',running:'进行中',completed:'已完成',failed:'失败',interrupted:'已中断',stopped:'已停止排队'};
+    const activeOnPage = !!(inspectionActiveTask && data.items.some(r => Number(r.id) === Number(inspectionActiveTask.id)));
+    let activeBanner = '';
+    if (inspectionActiveTask && !activeOnPage) {
+      const a = inspectionActiveTask;
+      const aRunText = inspectionRunningStatusText(a);
+      const aStopBtn = (a.can_stop || a.stop_requested)
+        ? `<button class="inspection-btn inspection-btn--sm inspection-btn--danger" id="inspectionStopQueue" data-card-stop-queue="1" type="button" onclick="stopInspectionQueue()" ${inspectionStopPending || !a.can_stop ? 'disabled' : ''}>${a.stop_requested ? '正在收尾…' : '停止排队'}</button>`
+        : '';
+      activeBanner = `<div class="inspection-active-banner">` +
+        `<span>进行中任务 #${esc(a.id)} · ${esc(inspectionModeInfo(a.mode).name)}${aRunText ? ' · ' + esc(aRunText) : ''}</span>` +
+        `<div class="inspection-active-banner-actions">` +
+          `<button class="inspection-btn inspection-btn--sm" type="button" onclick="jumpToActiveInspection()">查看进行中任务</button>` +
+          aStopBtn +
+        `</div>` +
+      `</div>`;
+    }
     const cards = data.items.map(r => {
       inspectionTaskSelections.set(Number(r.id), r.selection);
       inspectionTaskRecords.set(Number(r.id), r);
       return renderInspectionCard(r, names);
     }).join('');
+    const activeTabLabel = inspectionModeTabDefs.find(t => t.key === modeTab)?.label || '';
+    const emptyMarkup = modeTab && modeTab !== 'all'
+      ? `<div class="inspection-empty"><strong>暂无「${esc(activeTabLabel)}」任务记录</strong><p>可切换其他分类标签或查看全部任务。</p><button class="inspection-btn inspection-btn--sm" type="button" onclick="selectInspectionModeTab('all')">查看全部任务</button></div>`
+      : '<div class="inspection-empty"><svg aria-hidden="true" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="3"/><path d="M9 8h6M9 12h6M9 16h3"/></svg><strong>暂无任务记录</strong><p>在账号列表点击「一键查套餐」「一键查活刷新 AT」「一键换绑邮箱」「一键开2FA」或「一键巡检」后，可在这里查看进度与结果。</p></div>';
     renderInspectionContent(document.getElementById('inspectionHistoryContent'), cards
-      ? `<div class="inspection-card-list" role="region" aria-label="账号任务记录列表">${cards}</div>`
-      : '<div class="inspection-empty"><svg aria-hidden="true" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="3"/><path d="M9 8h6M9 12h6M9 16h3"/></svg><strong>暂无任务记录</strong><p>在账号列表点击「一键查套餐」「一键查活刷新 AT」「一键换绑邮箱」「一键开2FA」或「一键巡检」后，可在这里查看进度与结果。</p></div>', `history:${page}`);
+      ? `${activeBanner}<div class="inspection-card-list" role="region" aria-label="账号任务记录列表">${cards}</div>`
+      : (activeBanner + emptyMarkup), `history:${modeTab}:${page}`);
+    inspectionButtonState();
     inspectionHasHistory = true;
-    document.getElementById('inspectionPageLabel').textContent = `共 ${data.total} 条记录 · 第 ${inspectionPage} / ${Math.max(1, Math.ceil(data.total / 20))} 页`;
+    const scopeSummary = modeTab && modeTab !== 'all' ? `${activeTabLabel} · 共 ${data.total} 条记录` : `共 ${data.total} 条记录`;
+    document.getElementById('inspectionPageLabel').textContent = `${scopeSummary} · 第 ${inspectionPage} / ${Math.max(1, Math.ceil(data.total / 20))} 页`;
     document.getElementById('inspectionPrev').disabled = inspectionPage <= 1;
     document.getElementById('inspectionNext').disabled = inspectionPage * 20 >= data.total;
   } catch(e) {
-    if (version === inspectionStateVersion && page === inspectionPage && inspectionActiveTask?.running_count != null) {
+    if (version === inspectionStateVersion && page === inspectionPage && modeTab === inspectionModeTab && inspectionActiveTask?.running_count != null) {
       inspectionActiveTask.running_count = null;
       inspectionButtonState();
     }

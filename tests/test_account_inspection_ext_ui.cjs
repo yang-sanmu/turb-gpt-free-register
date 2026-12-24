@@ -90,7 +90,7 @@ function harness() {
         promo_type_counts: { 'plus · 100%优惠': 98 },
         failure_category_counts: { at_invalid: 8, at_refresh_failed: 2, other: 22 },
         retryable_counts: { total: 32, at_invalid: 8, at_refresh_failed: 2, at_continue: 10, other: 22 },
-        current_round: { action: 'at_refresh', label: '以查询AT继续', total: 20, processed: 20, succeeded: 6, failed: 10, deactivated: 4, reclassified_other: 8, status: 'completed' },
+        current_round: { action: 'at_refresh', label: '以查询AT继续', total: 20, processed: 20, succeeded: 6, failed: 10, deactivated: 4, reclassified_other: 8, failure_categories: { at_invalid: 0, at_refresh_failed: 2, other: 8 }, status: 'completed' },
         selection: { scope: 'all' },
       },
       {
@@ -122,7 +122,11 @@ function harness() {
   assert.match(historyHtml, /其他失败 <strong>22<\/strong>/);
   assert.match(historyHtml, /已废 <strong>4<\/strong>/);
   assert.match(historyHtml, /本轮「以查询AT继续」· 本轮已完成/);
-  assert.match(historyHtml, /转成功 6 · 仍失败 10 · 转其他失败 8 · 已废 4/);
+  assert.match(historyHtml, /本轮成功 <strong class="inspection-number">6<\/strong>/);
+  assert.match(historyHtml, /本轮失败 <strong class="inspection-number">10<\/strong>/);
+  assert.match(historyHtml, /查AT失败 <strong class="inspection-number">2<\/strong>/);
+  assert.match(historyHtml, /其他失败 <strong class="inspection-number">8<\/strong>/);
+  assert.match(historyHtml, /已废 <strong class="inspection-number">4<\/strong>/);
   assert.match(historyHtml, /openInspectionContinueDialog\(123, 'at_refresh', \{failureCategory:'at_continue'\}\)/);
   assert.match(historyHtml, /openInspectionContinueDialog\(123, 'retry_failed', \{failureCategory:'other'\}\)/);
   // 查限额卡片同样具备 AT 失效分类与以查询AT继续按钮
@@ -155,19 +159,29 @@ function harness() {
   await submitAt;
   assert.equal(h.element('inspectionContinueDialog').open, false);
 
-  // 运行中卡片直接显示「停止排队」按钮与实时本轮进度
+  // 运行中卡片标题栏直接显示「停止排队」与实时处理进度（不再误显 100%，且弹窗底栏不放停止排队）
+  assert.doesNotMatch(html.split('<script>')[0], /id="inspectionStopQueue"/);
   await h.resolve(2, {
     active: { id: 123, mode: 'plan', status: 'running', can_stop: true, running_count: 5, current_round: { action: 'at_refresh', label: '以查询AT继续', total: 10, processed: 4, status: 'running' } },
     total: 1,
     items: [{
       id: 123, mode: 'plan', archived: '0', status: 'running', workers: 8,
       total_count: 290, processed_count: 290, plan_success_count: 258, plan_failed_count: 28,
-      current_round: { action: 'at_refresh', label: '以查询AT继续', total: 10, processed: 4, succeeded: 4, status: 'running' },
+      current_round: { action: 'at_refresh', label: '以查询AT继续', total: 10, processed: 4, succeeded: 3, failed: 1, failure_categories: { at_invalid: 0, at_refresh_failed: 1, other: 0 }, status: 'running' },
     }],
   });
   assert.equal(h.element('inspectionRunningCount').textContent, '正在查AT 5 个');
-  assert.match(h.element('inspectionHistoryContent').innerHTML, /onclick="stopInspectionQueue\(\)"/);
-  assert.match(h.element('inspectionHistoryContent').innerHTML, /本轮「以查询AT继续」· 进行中/);
+  const activeCardHtml = h.element('inspectionHistoryContent').innerHTML;
+  assert.match(activeCardHtml, /class="inspection-card-meta"[\s\S]*?id="inspectionStopQueue"[\s\S]*?停止排队/);
+  assert.match(activeCardHtml, /本轮「以查询AT继续」· 进行中/);
+  assert.match(activeCardHtml, /剩余排队 <strong class="inspection-number">6<\/strong>/);
+  assert.match(activeCardHtml, /本轮成功 <strong class="inspection-number">3<\/strong>/);
+  assert.match(activeCardHtml, /本轮失败 <strong class="inspection-number">1<\/strong>/);
+  assert.match(activeCardHtml, /AT 失效 <strong class="inspection-number">0<\/strong>/);
+  assert.match(activeCardHtml, /查AT失败 <strong class="inspection-number">1<\/strong>/);
+  assert.match(activeCardHtml, /284 \/ 290 · 97%/);
+  assert.match(activeCardHtml, /本轮剩余 6 个/);
+  assert.doesNotMatch(activeCardHtml, /290 \/ 290 · 100%/);
 
   // 结束运行后，测试换绑邮箱「继续剩余项」支持修改邮箱来源与线程数
   h.run('refreshInspectionHistory()');
@@ -304,6 +318,116 @@ function harness() {
   const planCheckHtml = h.element('inspectionHistoryContent').innerHTML;
   assert.match(planCheckHtml, /以查询AT继续（3）/);
   assert.doesNotMatch(planCheckHtml, /重试查活失败项/);
+
+  // 翻到第 2 页时活跃任务不在当前页，列表顶部应渲染活跃任务条并提供停止排队入口；同时验证换绑本轮 24h限制/其他失败实时展示
+  h.run('inspectionPage = 2; refreshInspectionHistory()');
+  await h.resolve(10, {
+    active: { id: 141, mode: 'email_change', status: 'running', can_stop: true, running_count: 60 },
+    total: 40,
+    items: [{
+      id: 140, mode: 'email_change', archived: '0', status: 'completed', workers: 10, total_count: 100, processed_count: 100,
+      email_change_success_count: 90, email_change_failed_count: 10,
+      current_round: { action: 'retry_failed', label: '重试24h限制', total: 30, processed: 30, succeeded: 20, failed: 10, failure_categories: { cooldown_24h: 3, other: 7 }, status: 'completed' },
+    }],
+  });
+  const page2Html = h.element('inspectionHistoryContent').innerHTML;
+  assert.match(page2Html, /inspection-active-banner/);
+  assert.match(page2Html, /进行中任务 #141 · 换绑邮箱 · 正在换绑邮箱 60 个/);
+  assert.match(page2Html, /id="inspectionStopQueue"/);
+  assert.match(page2Html, /本轮成功 <strong class="inspection-number">20<\/strong>/);
+  assert.match(page2Html, /本轮失败 <strong class="inspection-number">10<\/strong>/);
+  assert.match(page2Html, /24小时限制 <strong class="inspection-number">3<\/strong>/);
+  assert.match(page2Html, /其他失败 <strong class="inspection-number">7<\/strong>/);
+
+  // 6. 任务分类 Tab：展示各类型计数、进行中指示点、切 Tab 带 mode 参数与重置页码、空态提示与切回活跃任务
+  h.run("selectInspectionModeTab('plan')");
+  assert.equal(h.requests[11].url, '/api/accounts/inspections?page=1&mode=plan');
+  await h.resolve(11, {
+    active: { id: 141, mode: 'email_change', status: 'running', can_stop: true, running_count: 12 },
+    total: 0,
+    unfiltered_total: 15,
+    mode: 'plan',
+    mode_counts: { all: 15, plan: 0, quota: 2, live: 5, email_change: 8, registration_resume: 0, password_setup: 0, totp_setup: 0, inspection: 0 },
+    items: [],
+  });
+  const tabsHtml = h.element('inspectionModeTabs').innerHTML;
+  assert.match(tabsHtml, /data-mode-tab="plan"[^>]*aria-selected="true"|aria-selected="true"[^>]*data-mode-tab="plan"/);
+  assert.match(tabsHtml, /换绑邮箱<span class="inspection-mode-tab-count">8<\/span>/);
+  assert.match(tabsHtml, /inspection-mode-tab-dot/);
+  const planEmptyHtml = h.element('inspectionHistoryContent').innerHTML;
+  assert.match(planEmptyHtml, /暂无「查套餐」任务记录/);
+  assert.match(planEmptyHtml, /进行中任务 #141 · 换绑邮箱/);
+  assert.match(h.element('inspectionPageLabel').textContent, /查套餐 · 共 0 条记录/);
+
+  // 点击「查看进行中任务」自动切到活跃任务所在分类第 1 页
+  h.run('jumpToActiveInspection()');
+  assert.equal(h.requests[12].url, '/api/accounts/inspections?page=1&mode=email_change');
+  await h.resolve(12, { active: null, total: 0, items: [] });
+
+  // 切回「全部」时不带 mode 参数
+  h.run("selectInspectionModeTab('all')");
+  assert.equal(h.requests[13].url, '/api/accounts/inspections?page=1');
+  await h.resolve(13, {
+    active: null,
+    total: 1,
+    items: [{
+      id: 141, mode: 'email_change', archived: '0', status: 'stopped', workers: 60,
+      total_count: 5530, processed_count: 5530, skipped_count: 83,
+      email_change_success_count: 3250, email_change_failed_count: 2197, failure_count: 2197,
+      failure_details_available: true,
+      pending_count: 0, can_resume_pending: false,
+      round_pending_count: 2181, can_resume_round: true,
+      failure_category_counts: { cooldown_24h: 2181, other: 16 },
+      current_round: {
+        round: 2, action: 'retry_failed', label: '重试24h限制', failure_category: 'cooldown_24h',
+        workers: 60, total: 3756, processed: 1575, succeeded: 1559, failed: 16, status: 'stopped',
+      },
+      selection: { scope: 'filtered', email_source: 'cloudmail', skip_same_domain: true, email_domains: ['zhiaojiyun.com'] },
+    }],
+  });
+  // 停止重试轮次后，卡片必须展示「继续执行（剩余 2181）」并走 action='resume_round'
+  const stoppedRoundHtml = h.element('inspectionHistoryContent').innerHTML;
+  assert.match(stoppedRoundHtml, /继续执行（剩余 2181）/);
+  assert.match(stoppedRoundHtml, /openInspectionContinueDialog\(141, 'resume_round'\)/);
+  assert.match(stoppedRoundHtml, /3349 \/ 5530 · 60%/);
+  h.run("openInspectionContinueDialog(141, 'resume_round')");
+  assert.equal(h.element('inspectionContinueTitle').textContent, '原任务 #141 · 继续「重试24h限制」');
+  assert.equal(h.element('inspectionContinueWorkers').value, '60');
+  assert.match(h.element('inspectionContinueHint').textContent, /1575 \/ 3756/);
+
+  // 7. 首次任务停排继续（resume_pending）运行中不误显「退出排队」，且双继续共存（can_resume_round + can_resume_pending）时文案清晰、仅一个主按钮
+  h.run('refreshInspectionHistory()');
+  await h.resolve(15, {
+    active: { id: 201, mode: 'plan', status: 'running', can_stop: true, running_count: 3, current_round: { action: 'resume_pending', label: '继续剩余项', total: 60, processed: 20, status: 'running' } },
+    total: 2,
+    items: [
+      {
+        id: 201, mode: 'plan', archived: '0', status: 'running', workers: 10,
+        total_count: 100, processed_count: 60, cancelled_count: 40, pending_count: 40,
+        plan_success_count: 55, plan_failed_count: 5,
+        current_round: { action: 'resume_pending', label: '继续剩余项', total: 60, processed: 20, succeeded: 18, failed: 2, status: 'running' },
+      },
+      {
+        id: 202, mode: 'plan', archived: '0', status: 'stopped', workers: 10,
+        total_count: 100, processed_count: 40, cancelled_count: 60,
+        pending_count: 60, can_resume_pending: true,
+        round_pending_count: 4, can_resume_round: true,
+        plan_success_count: 30, plan_failed_count: 10, failure_count: 10, failure_details_available: true,
+        failure_category_counts: { at_invalid: 4, other: 6 },
+        retryable_counts: { total: 10, at_invalid: 4, at_refresh_failed: 0, at_continue: 4, other: 6 },
+        current_round: { action: 'retry_failed', label: '重试其他失败', total: 6, processed: 2, succeeded: 2, failed: 0, status: 'stopped' },
+      },
+    ],
+  });
+  const compatHtml = h.element('inspectionHistoryContent').innerHTML;
+  const card201 = compatHtml.split('data-inspection-id="202"')[0];
+  const card202 = compatHtml.split('data-inspection-id="202"')[1];
+  assert.doesNotMatch(card201, /退出排队 40 个/);
+  assert.match(card201, /60 \/ 100 · 60%/);
+  assert.match(card202, /继续本轮（剩余 4）/);
+  assert.match(card202, /继续原任务剩余（60）/);
+  assert.match(card202, /36 \/ 100 · 36%/);
+  assert.equal((card202.match(/inspection-btn--primary/g) || []).length, 1);
 
   console.log('test_account_inspection_ext_ui.cjs OK');
 })().catch(err => {
