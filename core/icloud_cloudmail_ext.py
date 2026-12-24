@@ -341,8 +341,9 @@ def _fetch_mails_for_pattern(
         clean_mails = _request_email_list(body)
         if cache_ttl > 0:
             merged, highest_id, highest_utc, evicted, oldest_utc = _merge_buffer_mails([], clean_mails)
+            truncated = len(clean_mails) >= size_int
             covered_start = start_time
-            if evicted and oldest_utc and oldest_utc > covered_start:
+            if (evicted or truncated) and oldest_utc and oldest_utc > covered_start:
                 covered_start = oldest_utc
             with _CACHE_LOCK:
                 _CACHE[cache_key] = {
@@ -463,6 +464,7 @@ def fetch_latest_otp(
             if best_otp and settle_until is not None and now >= settle_until:
                 return best_otp
         except Exception as exc:
+            _check_task_stop()
             last_error = f"{type(exc).__name__}: {exc}"
             logger.warning("[iCloud] CloudMail 取件失败：%s", last_error)
 
