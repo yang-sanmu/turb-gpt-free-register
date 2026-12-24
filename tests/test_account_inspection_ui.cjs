@@ -418,8 +418,8 @@ function harness(storage = new Map(), deferPreview = false) {
   await retry.resolve(1,{active:null,total:1,items:[{id:77,mode:'live',archived:'0',status:'completed',
     failure_details_available:true,live_failed_count:1,plan_failed_count:1,selection:{scope:'failed'}}]});
   const retryHtml=retry.element('inspectionHistoryContent').innerHTML;
-  assert.match(retryHtml,/retryInspectionFailures\(77, 'live', '0'\)/);
-  assert.match(retryHtml,/retryInspectionFailures\(77, 'plan', '0'\)/);
+  assert.match(retryHtml,/openInspectionContinueDialog\(77, 'retry_failed', \{stage:'live'\}\)/);
+  assert.match(retryHtml,/openInspectionContinueDialog\(77, 'retry_failed', \{stage:'plan'\}\)/);
   retry.run("retryInspectionFailures(77,'plan','0')");await flush();
   assert.equal(retry.element('inspectionScopeLabel').textContent,'未归档');
   assert.equal(retry.element('inspectionSelectionScope').value,'history_failed');
@@ -461,7 +461,7 @@ function harness(storage = new Map(), deferPreview = false) {
   assert.match(mailHtml,/换绑结果/);
   assert.match(mailHtml,/2 \/ 2 · 100%/);
   assert.match(mailHtml,/同域名排除 3 个/);
-  assert.match(mailHtml,/retryInspectionFailures\(88, 'email_change', 'only'\)/);
+  assert.match(mailHtml,/openInspectionContinueDialog\(88, 'retry_failed'\)/);
   assert.doesNotMatch(mailHtml,/retryInspectionFailures\(88, 'live'/);
   mail.run("retryInspectionFailures(88,'email_change','only')");
   await mail.resolve(4,{...mailOptions,default_source:'cloudflare'});
@@ -499,7 +499,7 @@ function harness(storage = new Map(), deferPreview = false) {
     failure_details_available:true,selection:{scope:'all'}}]});
   const resumeHtml=resume.element('inspectionHistoryContent').innerHTML;
   assert.match(resumeHtml,/续注册结果/);
-  assert.match(resumeHtml,/retryInspectionFailures\(91, 'registration_resume', 'only'\)/);
+  assert.match(resumeHtml,/openInspectionContinueDialog\(91, 'retry_failed'\)/);
   assert.match(resumeHtml,/重试续注册失败项/);
   console.log('账号任务 UI 验收通过：范围筛选、分阶段重试、邮箱换绑及域名跳过、一键继续注册、预览竞态、进度恢复、分页与转义。');
 })().catch(error=>{console.error(error);process.exitCode=1;});

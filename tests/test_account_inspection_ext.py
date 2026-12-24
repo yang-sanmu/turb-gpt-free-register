@@ -321,6 +321,13 @@ class AccountInspectionExtTests(unittest.TestCase):
         db.save_account_inspection(quota_run)
         self.assertEqual(
             client.get(f"/api/accounts/inspections/{quota_run['id']}/failures?category=other", headers=headers).status_code,
+            200,
+        )
+        totp_run, _ = db.create_account_inspection([1], mode="totp_setup")
+        totp_run.update(status="completed")
+        db.save_account_inspection(totp_run)
+        self.assertEqual(
+            client.get(f"/api/accounts/inspections/{totp_run['id']}/failures?category=other", headers=headers).status_code,
             400,
         )
 
@@ -358,6 +365,580 @@ class AccountInspectionExtTests(unittest.TestCase):
                 "mode": "plan", "workers": 101,
             })
             self.assertEqual(too_many.status_code, 400)
+
+    def test_stop_and_resume_pending_in_place_inherits_progress_for_plan(self):
+        """需求 1：查套餐支持停止排队，取消后在原任务继续剩余项，进度继承、不重复执行已完成项。"""
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        client = create_app(auth_code="ext-resume").test_client()
+        headers = {"X-Auth-Code": "ext-resume", "Accept-Encoding": "identity"}
+
+        started = threading.Barrier(2)
+        release = threading.Event()
+        seen_first_round = []
+
+        def fake_plan(account, executor):
+            seen_first_round.append(account["id"])
+            if len(seen_first_round) <= 1:
+                started.wait(timeout=5)
+                release.wait(timeout=10)
+            return {"ok": True, "eligible_promo_campaigns": {"plus": {"metadata": {"discount": {"percentage": 100}}}}}
+
+        with patch.object(service, "_check_plan", side_effect=fake_plan), \
+             ThreadPoolExecutor(1) as executor, patch.object(service, "_EXECUTOR", executor):
+            resp = client.post("/api/accounts/inspections", headers=headers, json={
+                "mode": "plan", "workers": 1, "scope": "selected", "account_ids": [1, 2, 3, 4],
+            })
+            self.assertEqual(resp.status_code, 202)
+            task_id = resp.get_json()["task"]["id"]
+            try:
+                started.wait(timeout=5)
+                active = client.get("/api/accounts/inspections", headers=headers).get_json()["active"]
+                self.assertEqual(active["id"], task_id)
+                self.assertTrue(active["can_stop"])
+                self.assertEqual(active["running_count"], 1)
+                self.assertEqual(
+                    client.post(f"/api/accounts/inspections/{task_id}/stop-queue", headers=headers).status_code,
+                    202,
+                )
+            finally:
+                release.set()
+
+        hist = client.get("/api/accounts/inspections", headers=headers).get_json()
+        self.assertIsNone(hist["active"])
+        stopped = hist["items"][0]
+        self.assertEqual(stopped["id"], task_id)
+        self.assertEqual(stopped["status"], "stopped")
+        self.assertEqual(stopped["processed_count"], 1)
+        self.assertEqual(stopped["plan_success_count"], 1)
+        self.assertEqual(stopped["cancelled_count"], 3)
+        self.assertEqual(stopped["pending_count"], 3)
+        self.assertTrue(stopped["can_resume_pending"])
+
+        # 预览继续剩余项
+        prev = client.post(
+            f"/api/accounts/inspections/{task_id}/continue/preview",
+            headers=headers,
+            json={"action": "resume_pending"},
+        )
+        self.assertEqual(prev.status_code, 200)
+        prev_body = prev.get_json()
+        self.assertEqual(prev_body["total_count"], 3)
+        self.assertEqual(prev_body["executable_count"], 3)
+        self.assertEqual(prev_body["default_workers"], 1)
+
+        # 在原任务上以 2 线程继续剩余项，仅执行未跑的 3 个
+        seen_second_round = []
+
+        def fake_plan_round2(account, executor):
+            seen_second_round.append(account["id"])
+            return {"ok": True, "eligible_promo_campaigns": {}}
+
+        with patch.object(service, "_check_plan", side_effect=fake_plan_round2), \
+             ThreadPoolExecutor(1) as executor, patch.object(service, "_EXECUTOR", executor):
+            cont = client.post(
+                f"/api/accounts/inspections/{task_id}/continue",
+                headers=headers,
+                json={"action": "resume_pending", "workers": 2},
+            )
+            self.assertEqual(cont.status_code, 202)
+            self.assertEqual(cont.get_json()["task"]["id"], task_id)
+
+        self.assertEqual(len(seen_first_round), 1)
+        self.assertEqual(len(seen_second_round), 3)
+        self.assertEqual(set(seen_first_round) | set(seen_second_round), {1, 2, 3, 4})
+        self.assertEqual(set(seen_first_round) & set(seen_second_round), set())
+
+        after = client.get("/api/accounts/inspections", headers=headers).get_json()
+        self.assertEqual(after["total"], 1)  # 仍然是同一个任务，未新开任务
+        done = after["items"][0]
+        self.assertEqual(done["id"], task_id)
+        self.assertEqual(done["status"], "completed")
+        self.assertEqual(done["workers"], 2)
+        self.assertEqual(done["total_count"], 4)
+        self.assertEqual(done["processed_count"], 4)
+        self.assertEqual(done["plan_success_count"], 4)
+        self.assertEqual(done["cancelled_count"], 0)
+        self.assertEqual(done["pending_count"], 0)
+        self.assertFalse(done["can_resume_pending"])
+        self.assertEqual(done["no_promo_count"], 3)
+        self.assertEqual(done["promo_type_counts"], {"plus · 100%优惠": 1})
+        self.assertEqual(done["current_round"]["status"], "completed")
+        self.assertEqual(done["current_round"]["processed"], 3)
+
+    def test_in_place_retry_updates_counts_reconciles_external_and_keeps_pending(self):
+        """需求 2 + 确认 4A/5A：原任务重试实时更新成功/失败计数、同步外部状态、保留未跑项、任务浮至列表最前。"""
+        from concurrent.futures import ThreadPoolExecutor
+
+        client = create_app(auth_code="ext-retry").test_client()
+        headers = {"X-Auth-Code": "ext-retry", "Accept-Encoding": "identity"}
+
+        # 任务 #1：含 4 个账号，先跑出 1 成功 / 3 失败（模拟外部解决 1 个、重查成功 1 个、重查仍失败 1 个）
+        run1, _ = db.create_account_inspection([1, 2, 3, 4], mode="plan", workers=4)
+        with patch.object(
+            service,
+            "_check_plan",
+            side_effect=lambda acc, ex: (
+                {"ok": True, "eligible_promo_campaigns": {}}
+                if acc["id"] == 1
+                else {"ok": False, "error": "HTTP 503"}
+            ),
+        ):
+            service._run(run1)
+
+        # 创建一个更新的任务 #2，用于验证 #1 重试后按最近活动时间浮到最前（确认 5A）
+        run2, _ = db.create_account_inspection([1], mode="quota", workers=2)
+        with patch.object(service, "_check_quota", return_value={"ok": True}):
+            service._run(run2)
+        before_order = [t["id"] for t in client.get("/api/accounts/inspections", headers=headers).get_json()["items"]]
+        self.assertEqual(before_order, [run2["id"], run1["id"]])
+
+        # 账号 #2 在外部已手工查套餐成功（晚于 failed_at），应免请求直接转正
+        self.update(
+            2,
+            plan_check_status="success",
+            plan_check_completed_at="2099-01-01T00:00:00",
+            eligible_promo_campaigns={"go": {"metadata": {"discount": {"percentage": 50}}}},
+        )
+
+        prev = client.post(
+            f"/api/accounts/inspections/{run1['id']}/continue/preview",
+            headers=headers,
+            json={"action": "retry_failed", "failure_category": "other"},
+        ).get_json()
+        self.assertEqual(prev["total_count"], 3)
+        self.assertEqual(prev["external_resolved_count"], 1)
+        self.assertEqual(prev["executable_count"], 2)
+
+        called_ids = []
+
+        def retry_plan(acc, ex):
+            called_ids.append(acc["id"])
+            if acc["id"] == 3:
+                return {"ok": True, "eligible_promo_campaigns": {}}
+            return {"ok": False, "error": "Timeout: still failing"}
+
+        with patch.object(service, "_check_plan", side_effect=retry_plan), \
+             ThreadPoolExecutor(1) as executor, patch.object(service, "_EXECUTOR", executor):
+            resp = client.post(
+                f"/api/accounts/inspections/{run1['id']}/continue",
+                headers=headers,
+                json={"action": "retry_failed", "failure_category": "other", "workers": 2},
+            )
+            self.assertEqual(resp.status_code, 202)
+
+        # 账号 #2 外部已成功，不发网络请求；仅重查 #3、#4
+        self.assertEqual(set(called_ids), {3, 4})
+
+        hist = client.get("/api/accounts/inspections", headers=headers).get_json()
+        # 任务总数仍是 2，且 #1 按最近活动时间排在 #2 之前
+        self.assertEqual(hist["total"], 2)
+        self.assertEqual([t["id"] for t in hist["items"]], [run1["id"], run2["id"]])
+        updated = hist["items"][0]
+        self.assertEqual(updated["status"], "completed")
+        self.assertEqual(updated["processed_count"], 4)
+        self.assertEqual(updated["plan_success_count"], 3)  # 1 原成功 + 1 外部转正 + 1 重试成功
+        self.assertEqual(updated["plan_failed_count"], 1)   # 3 -> 1
+        self.assertEqual(updated["failure_count"], 1)
+        self.assertEqual(updated["no_promo_count"], 2)      # #1 + #3
+        self.assertEqual(updated["promo_type_counts"], {"go · 50%优惠": 1})
+        self.assertEqual(updated["current_round"]["succeeded"], 2)
+        self.assertEqual(updated["current_round"]["failed"], 1)
+
+        # 失败详情仅剩 #4，且已覆写为最新报错
+        details = client.get(f"/api/accounts/inspections/{run1['id']}/failures", headers=headers).get_json()
+        self.assertEqual(details["total"], 1)
+        self.assertEqual(details["items"][0]["account_id"], 4)
+        self.assertEqual(details["items"][0]["error"], "Timeout: still failing")
+
+    def test_plan_at_refresh_continue_handles_all_four_outcomes(self):
+        """需求 3（查套餐）：AT 失效原任务以查询 AT 继续，覆盖 4 种结果并验证已废标废与重归类。"""
+        from concurrent.futures import ThreadPoolExecutor
+
+        client = create_app(auth_code="ext-plan-at").test_client()
+        headers = {"X-Auth-Code": "ext-plan-at", "Accept-Encoding": "identity"}
+
+        run, _ = db.create_account_inspection([1, 2, 3, 4], mode="plan", workers=30)
+        with patch.object(
+            service,
+            "_check_plan",
+            return_value={"ok": False, "error": "AT已过期/失效，请手动查活刷新"},
+        ):
+            service._run(run)
+
+        # 预览以查询 AT 继续：默认线程建议 min(30, 10) = 10
+        prev = client.post(
+            f"/api/accounts/inspections/{run['id']}/continue/preview",
+            headers=headers,
+            json={"action": "at_refresh"},
+        ).get_json()
+        self.assertEqual(prev["total_count"], 4)
+        self.assertEqual(prev["default_workers"], 10)
+
+        # 4 种结果：
+        # #1 查 AT 成功 + 查套餐成功
+        # #2 查 AT 成功 + 查套餐失败（重归类到其他失败）
+        # #3 查 AT 发现已废（账号库标废 + 移出套餐失败单列已废）
+        # #4 查 AT 本身失败（归类到查AT失败，不误归为套餐其他失败）
+        def fake_live(acc, ex, trigger="one_click_live", force_quota_check=False):
+            aid = acc["id"]
+            self.assertFalse(force_quota_check)
+            if aid == 1:
+                return {
+                    "ok": True,
+                    "status": "live",
+                    "access_token": "new-at-1",
+                    "plan_result": {"ok": True, "eligible_promo_campaigns": {"plus": {"metadata": {"discount": {"percentage": 100}}}}},
+                }
+            if aid == 2:
+                return {
+                    "ok": True,
+                    "status": "live",
+                    "access_token": "new-at-2",
+                    "plan_result": {"ok": False, "error": "HTTP 502 Bad Gateway"},
+                }
+            if aid == 3:
+                return {"ok": False, "status": "deactivated", "error": "account_deactivated"}
+            return {"ok": False, "status": "failed", "error": "OTP 收码超时"}
+
+        with patch.object(service, "_check_live", side_effect=fake_live), \
+             ThreadPoolExecutor(1) as executor, patch.object(service, "_EXECUTOR", executor):
+            resp = client.post(
+                f"/api/accounts/inspections/{run['id']}/continue",
+                headers=headers,
+                json={"action": "at_refresh", "workers": 4},
+            )
+            self.assertEqual(resp.status_code, 202)
+
+        # 账号 #3 已在账号库标记为已废
+        self.assertEqual(db.get_account(3)["live_check_status"], "deactivated")
+
+        task = client.get("/api/accounts/inspections", headers=headers).get_json()["items"][0]
+        self.assertEqual(task["id"], run["id"])
+        self.assertEqual(task["plan_success_count"], 1)         # #1 转正
+        self.assertEqual(task["plan_failed_count"], 2)          # 仅剩 #2(其他失败) + #4(查AT失败)，#3 已移出
+        self.assertEqual(task["deactivated_found_count"], 1)    # #3 单列已废
+        self.assertEqual(task["promo_type_counts"], {"plus · 100%优惠": 1})
+        self.assertEqual(
+            task["failure_category_counts"],
+            {"at_invalid": 0, "at_refresh_failed": 1, "other": 1},
+        )
+        self.assertEqual(task["retryable_counts"]["at_continue"], 1)
+        self.assertEqual(task["retryable_counts"]["other"], 1)
+        self.assertEqual(task["current_round"]["succeeded"], 1)
+        self.assertEqual(task["current_round"]["deactivated"], 1)
+        self.assertEqual(task["current_round"]["reclassified_other"], 1)
+
+        # 分类查询：#2 在 other，#4 在 at_refresh_failed，#3 在 deactivated
+        other_list = client.get(f"/api/accounts/inspections/{run['id']}/failures?category=other", headers=headers).get_json()
+        self.assertEqual([r["account_id"] for r in other_list["items"]], [2])
+        self.assertEqual(other_list["items"][0]["error"], "HTTP 502 Bad Gateway")
+
+        at_ref_list = client.get(f"/api/accounts/inspections/{run['id']}/failures?category=at_refresh_failed", headers=headers).get_json()
+        self.assertEqual([r["account_id"] for r in at_ref_list["items"]], [4])
+        self.assertEqual(at_ref_list["items"][0]["status"], "at_refresh_failed")
+
+        deact_list = client.get(f"/api/accounts/inspections/{run['id']}/failures?category=deactivated", headers=headers).get_json()
+        self.assertEqual([r["account_id"] for r in deact_list["items"]], [3])
+
+        # 再次点「以查询 AT 继续」只会选中 #4（不会再选中已废的 #3 或已转 other 的 #2）
+        prev2 = client.post(
+            f"/api/accounts/inspections/{run['id']}/continue/preview",
+            headers=headers,
+            json={"action": "at_refresh"},
+        ).get_json()
+        self.assertEqual(prev2["total_count"], 1)
+        self.assertEqual(prev2["executable_count"], 1)
+
+    def test_quota_at_refresh_continue_forces_quota_check_and_reclassifies(self):
+        """需求 3（查限额）：支持 AT 失效分类、强制同会话查限额（含免费号）、重归类与标废。"""
+        from concurrent.futures import ThreadPoolExecutor
+        from core import live_check_service, plan_check_service, quota_check_service
+
+        client = create_app(auth_code="ext-quota-at").test_client()
+        headers = {"X-Auth-Code": "ext-quota-at", "Accept-Encoding": "identity"}
+
+        # 1) 验证 complete_authenticated_live_check(force_quota_check=True) 对免费号和查套餐失败也必查限额
+        acc1 = db.get_account(1)
+        with patch.object(db, "update_account_liveness", return_value=True), \
+             patch.object(plan_check_service, "check_account_plan_in_session", return_value={"ok": True, "current_plan_type": "free"}), \
+             patch.object(quota_check_service, "check_account_quota_in_session", return_value={"ok": True, "quota_type": "5w", "quota_type_label": "5周限"}) as q_mock:
+            res_default = live_check_service.complete_authenticated_live_check(
+                account_id=1, expected_account={"email": acc1["email"]},
+                result={"ok": True, "access_token": "tok"}, session=object(), force_quota_check=False,
+            )
+            self.assertNotIn("quota_result", res_default)
+            q_mock.assert_not_called()
+
+            res_forced = live_check_service.complete_authenticated_live_check(
+                account_id=1, expected_account={"email": acc1["email"]},
+                result={"ok": True, "access_token": "tok"}, session=object(), force_quota_check=True,
+            )
+            self.assertTrue(res_forced["quota_result"]["ok"])
+            q_mock.assert_called_once()
+
+        # 2) 端到端查限额任务 -> AT 失效分类 -> 原任务以查询 AT 继续
+        run, _ = db.create_account_inspection([1, 2, 3, 4], mode="quota", workers=20)
+        with patch.object(
+            service,
+            "_check_quota",
+            side_effect=lambda acc, ex: (
+                {"ok": False, "error": "AT已过期/失效，请先查活刷新 AT"}
+                if acc["id"] in (1, 2, 3)
+                else {"ok": False, "error": "HTTP 503"}
+            ),
+        ):
+            service._run(run)
+
+        initial = client.get("/api/accounts/inspections", headers=headers).get_json()["items"][0]
+        self.assertEqual(initial["failure_category_counts"], {"at_invalid": 3, "other": 1})
+
+        seen_force_flags = []
+
+        def fake_live(acc, ex, trigger="one_click_live", force_quota_check=False):
+            seen_force_flags.append((acc["id"], force_quota_check))
+            if acc["id"] == 1:
+                return {"ok": True, "status": "live", "quota_result": {"ok": True, "quota_type": "5w"}}
+            if acc["id"] == 2:
+                return {"ok": True, "status": "live", "quota_result": {"ok": False, "error": "HTTP 504 Timeout"}}
+            return {"ok": False, "status": "deactivated", "error": "account_deactivated"}
+
+        with patch.object(service, "_check_live", side_effect=fake_live), \
+             ThreadPoolExecutor(1) as executor, patch.object(service, "_EXECUTOR", executor):
+            resp = client.post(
+                f"/api/accounts/inspections/{run['id']}/continue",
+                headers=headers,
+                json={"action": "at_refresh", "workers": 3},
+            )
+            self.assertEqual(resp.status_code, 202)
+
+        self.assertEqual(dict(seen_force_flags), {1: True, 2: True, 3: True})
+        self.assertEqual(db.get_account(3)["live_check_status"], "deactivated")
+
+        done = client.get("/api/accounts/inspections", headers=headers).get_json()["items"][0]
+        self.assertEqual(done["quota_success_count"], 1)
+        self.assertEqual(done["quota_failed_count"], 2)  # #2(转其他失败) + #4(原其他失败)
+        self.assertEqual(done["deactivated_found_count"], 1)
+        self.assertEqual(done["failure_category_counts"], {"at_invalid": 0, "other": 2})
+
+    def test_legacy_task_without_items_tracking_rejects_resume_but_allows_retry(self):
+        """确认 6：旧任务无逐账号进度记录，不允许 continue pending，但允许原任务重试失败项。"""
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import closing
+        import json
+
+        client = create_app(auth_code="ext-legacy").test_client()
+        headers = {"X-Auth-Code": "ext-legacy", "Accept-Encoding": "identity"}
+
+        run, _ = db.create_account_inspection([1], mode="plan", workers=2)
+        db.save_account_inspection(run, failure={
+            "account_id": 1, "email": "valid@example.test", "status": "plan_failed",
+            "error": "HTTP 502", "failed_at": "2026-12-20T10:00:00",
+        })
+        run.update(status="stopped", processed_count=0, cancelled_count=1, plan_failed_count=1, failure_count=1)
+        run.pop("items_tracked", None)
+        db.save_account_inspection(run)
+        with closing(db._inspection_conn()) as conn, conn:
+            conn.execute("DELETE FROM account_inspection_items WHERE inspection_id=?", (run["id"],))
+            row = json.loads(conn.execute("SELECT payload FROM account_inspections WHERE id=?", (run["id"],)).fetchone()[0])
+            row.pop("items_tracked", None)
+            conn.execute("UPDATE account_inspections SET payload=? WHERE id=?", (json.dumps(row, ensure_ascii=False), run["id"]))
+
+        listed = client.get("/api/accounts/inspections", headers=headers).get_json()["items"][0]
+        self.assertFalse(listed["can_resume_pending"])
+        self.assertEqual(
+            client.post(f"/api/accounts/inspections/{run['id']}/continue/preview", headers=headers, json={"action": "resume_pending"}).status_code,
+            400,
+        )
+        with patch.object(service, "_check_plan", return_value={"ok": True, "eligible_promo_campaigns": {}}), \
+             ThreadPoolExecutor(1) as executor, patch.object(service, "_EXECUTOR", executor):
+            resp = client.post(
+                f"/api/accounts/inspections/{run['id']}/continue",
+                headers=headers,
+                json={"action": "retry_failed", "workers": 1},
+            )
+            self.assertEqual(resp.status_code, 202)
+        after = client.get("/api/accounts/inspections", headers=headers).get_json()["items"][0]
+        self.assertEqual(after["plan_success_count"], 1)
+        self.assertEqual(after["plan_failed_count"], 0)
+
+    def test_retry_failed_on_stopped_task_preserves_remaining_pending_items(self):
+        """任务停在 1 成功 / 1 失败 / 2 待处理：先重试失败项后仍保持 stopped 且剩余 2 待继续。"""
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        client = create_app(auth_code="ext-mixed").test_client()
+        headers = {"X-Auth-Code": "ext-mixed", "Accept-Encoding": "identity"}
+
+        gate = threading.Event()
+        barrier = threading.Barrier(2)
+        calls = []
+
+        def first_run_plan(acc, ex):
+            calls.append(acc["id"])
+            if len(calls) == 2:
+                barrier.wait(timeout=5)
+                gate.wait(timeout=10)
+            return {"ok": len(calls) == 1, "error": "HTTP 502", "eligible_promo_campaigns": {}}
+
+        with patch.object(service, "_check_plan", side_effect=first_run_plan), \
+             ThreadPoolExecutor(1) as executor, patch.object(service, "_EXECUTOR", executor):
+            resp = client.post("/api/accounts/inspections", headers=headers, json={
+                "mode": "plan", "workers": 1, "scope": "selected", "account_ids": [1, 2, 3, 4],
+            })
+            task_id = resp.get_json()["task"]["id"]
+            try:
+                barrier.wait(timeout=5)
+                client.post(f"/api/accounts/inspections/{task_id}/stop-queue", headers=headers)
+            finally:
+                gate.set()
+
+        mid = client.get("/api/accounts/inspections", headers=headers).get_json()["items"][0]
+        self.assertEqual(mid["status"], "stopped")
+        self.assertEqual(mid["plan_success_count"], 1)
+        self.assertEqual(mid["plan_failed_count"], 1)
+        self.assertEqual(mid["pending_count"], 2)
+
+        # 先重试失败的 1 个
+        with patch.object(service, "_check_plan", return_value={"ok": True, "eligible_promo_campaigns": {}}), \
+             ThreadPoolExecutor(1) as executor, patch.object(service, "_EXECUTOR", executor):
+            resp = client.post(
+                f"/api/accounts/inspections/{task_id}/continue",
+                headers=headers,
+                json={"action": "retry_failed", "workers": 1},
+            )
+            self.assertEqual(resp.status_code, 202)
+
+        after_retry = client.get("/api/accounts/inspections", headers=headers).get_json()["items"][0]
+        self.assertEqual(after_retry["status"], "stopped")  # 还有 2 个 pending 未跑，不能误标 completed
+        self.assertEqual(after_retry["plan_success_count"], 2)
+        self.assertEqual(after_retry["plan_failed_count"], 0)
+        self.assertEqual(after_retry["pending_count"], 2)
+        self.assertTrue(after_retry["can_resume_pending"])
+
+        # 再继续剩余 2 个
+        with patch.object(service, "_check_plan", return_value={"ok": True, "eligible_promo_campaigns": {}}), \
+             ThreadPoolExecutor(1) as executor, patch.object(service, "_EXECUTOR", executor):
+            resp = client.post(
+                f"/api/accounts/inspections/{task_id}/continue",
+                headers=headers,
+                json={"action": "resume_pending", "workers": 2},
+            )
+            self.assertEqual(resp.status_code, 202)
+
+        final = client.get("/api/accounts/inspections", headers=headers).get_json()["items"][0]
+        self.assertEqual(final["status"], "completed")
+        self.assertEqual(final["processed_count"], 4)
+        self.assertEqual(final["plan_success_count"], 4)
+        self.assertEqual(final["pending_count"], 0)
+
+    def test_email_change_external_success_reconciles_even_when_email_changed(self):
+        """换绑邮箱在外部成功导致邮箱变更后，原任务重试仍能识别并转正而非误跳。"""
+        from concurrent.futures import ThreadPoolExecutor
+
+        client = create_app(auth_code="ext-ec").test_client()
+        headers = {"X-Auth-Code": "ext-ec", "Accept-Encoding": "identity"}
+
+        sel = service._validate_selection(
+            mode="email_change", email_source="cloudflare_domain", scope="selected", account_ids=[1, 2]
+        )[3]
+        run, _ = db.create_account_inspection(mode="email_change", selection=sel)
+        with patch.object(service, "_change_email", return_value={"ok": False, "error": "Timeout"}):
+            service._run(run)
+
+        # 账号 #1 在外部换绑成功（邮箱已改为 new1@example.test，original_email 保留旧邮箱）
+        self.update(
+            1,
+            original_email="valid@example.test",
+            email_history=["valid@example.test"],
+            email="new1@example.test",
+            email_change_status="success",
+            email_change_completed_at="2099-01-01T00:00:00",
+        )
+
+        called = []
+        with patch.object(service, "_change_email", side_effect=lambda acc, s, ex: (called.append((acc["id"], s["email_source"])), {"ok": True})[1]), \
+             ThreadPoolExecutor(1) as executor, patch.object(service, "_EXECUTOR", executor):
+            resp = client.post(
+                f"/api/accounts/inspections/{run['id']}/continue",
+                headers=headers,
+                json={"action": "retry_failed", "workers": 2, "email_source": "cloudflare_domain"},
+            )
+            self.assertEqual(resp.status_code, 202)
+
+        self.assertEqual(called, [(2, "cloudflare_domain")])
+        done = client.get("/api/accounts/inspections", headers=headers).get_json()["items"][0]
+        self.assertEqual(done["email_change_success_count"], 2)
+        self.assertEqual(done["email_change_failed_count"], 0)
+        self.assertEqual(done["failure_count"], 0)
+
+    def test_review_edge_cases_live_external_plan_fail_and_resume_domain_preview(self):
+        """Review 回归：live 外部查活成功但套餐失败不得吞掉套餐失败；换绑 resume 预览准确统计跳过域名；401 不误计重归类。"""
+        from concurrent.futures import ThreadPoolExecutor
+
+        client = create_app(auth_code="ext-rev").test_client()
+        headers = {"X-Auth-Code": "ext-rev", "Accept-Encoding": "identity"}
+
+        # 1) live 失败项在外部查活成功但查套餐失败：重试时应转为 live_success + plan_failed，不丢失失败明细
+        live_run, _ = db.create_account_inspection([1], mode="live", workers=1)
+        with patch.object(service, "_check_live", return_value={"ok": False, "status": "failed", "error": "proxy error"}):
+            service._run(live_run)
+        self.update(
+            1,
+            live_check_status="live",
+            live_check_completed_at="2099-01-01T00:00:00",
+            plan_check_status="failed",
+            plan_check_completed_at="2099-01-01T00:00:01",
+            plan_check_error="HTTP 503 external",
+        )
+        with patch.object(service, "_check_live") as live_mock, \
+             ThreadPoolExecutor(1) as executor, patch.object(service, "_EXECUTOR", executor):
+            resp = client.post(
+                f"/api/accounts/inspections/{live_run['id']}/continue",
+                headers=headers,
+                json={"action": "retry_failed", "stage": "live", "workers": 1},
+            )
+            self.assertEqual(resp.status_code, 202)
+        live_mock.assert_not_called()
+        after_live = client.get("/api/accounts/inspections", headers=headers).get_json()["items"][0]
+        self.assertEqual(after_live["live_success_count"], 1)
+        self.assertEqual(after_live["live_failed_count"], 0)
+        self.assertEqual(after_live["plan_failed_count"], 1)
+        fails = client.get(f"/api/accounts/inspections/{live_run['id']}/failures", headers=headers).get_json()
+        self.assertEqual(fails["total"], 1)
+        self.assertEqual(fails["items"][0]["status"], "plan_failed")
+        self.assertEqual(fails["items"][0]["error"], "HTTP 503 external")
+
+        # 2) plan at_refresh 后若套餐仍返回 HTTP 401，reclassified_other 应为 0（仍属 at_invalid）
+        p_run, _ = db.create_account_inspection([2], mode="plan", workers=1)
+        with patch.object(service, "_check_plan", return_value={"ok": False, "error": "AT已过期"}):
+            service._run(p_run)
+        with patch.object(service, "_check_live", return_value={"ok": True, "status": "live", "plan_result": {"ok": False, "error": "HTTP 401"}}), \
+             ThreadPoolExecutor(1) as executor, patch.object(service, "_EXECUTOR", executor):
+            resp = client.post(
+                f"/api/accounts/inspections/{p_run['id']}/continue",
+                headers=headers,
+                json={"action": "at_refresh", "workers": 1},
+            )
+            self.assertEqual(resp.status_code, 202)
+        after_p = client.get("/api/accounts/inspections", headers=headers).get_json()["items"][0]
+        self.assertEqual(after_p["current_round"]["reclassified_other"], 0)
+        self.assertEqual(after_p["failure_category_counts"]["at_invalid"], 1)
+
+        # 3) email_change resume_pending 预览应识别新勾选的 skip_same_domain
+        sel = service._validate_selection(mode="email_change", email_source="cloudflare_domain", scope="selected", account_ids=[1, 2])[3]
+        ec_run, _ = db.create_account_inspection(mode="email_change", selection=sel)
+        ec_run.update(status="stopped", cancelled_count=2)
+        db.save_account_inspection(ec_run)
+        prev_ec = client.post(
+            f"/api/accounts/inspections/{ec_run['id']}/continue/preview",
+            headers=headers,
+            json={"action": "resume_pending", "email_source": "cloudflare_domain", "skip_same_domain": True, "email_domains": ["example.test"]},
+        ).get_json()
+        self.assertEqual(prev_ec["total_count"], 2)
+        self.assertEqual(prev_ec["executable_count"], 0)
+        self.assertEqual(prev_ec["skipped_count"], 2)
 
 
 if __name__ == "__main__":

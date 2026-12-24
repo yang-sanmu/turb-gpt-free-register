@@ -116,7 +116,7 @@ function harness() {
     }],
   });
   const historyMarkup = h.element('inspectionHistoryContent').innerHTML;
-  assert.match(historyMarkup, /retryInspectionFailures\(21, 'totp_setup', '0'\)/);
+  assert.match(historyMarkup, /openInspectionContinueDialog\(21, 'retry_failed'\)/);
   assert.match(historyMarkup, /重试2FA失败项/);
 
   h.run("retryInspectionFailures(21, 'totp_setup', '0')");

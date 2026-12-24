@@ -55,7 +55,7 @@ with sync_playwright() as p:
         # 桌面与窄屏下任务卡片列表均不得产生横向溢出，全部操作按钮均完全在弹窗可视宽度内。
         dialog_box=page.locator('#inspectionHistoryDialog').bounding_box()
         assert page.locator('#inspectionHistoryDialog .inspection-body').evaluate('(el)=>el.scrollWidth <= el.clientWidth + 1')
-        for btn_text in ('重试其他失败（153）', '重试24h限制（3725）', '刷新失效AT（10）', '重试其他失败（22）', '重试2FA失败项'):
+        for btn_text in ('重试其他失败（153）', '重试24h限制（3725）', '以查询AT继续（10）', '重试其他失败（22）', '重试2FA失败项（4）'):
             btn=page.locator('#inspectionHistoryContent button', has_text=btn_text).first
             btn.scroll_into_view_if_needed()
             btn_box=btn.bounding_box()
@@ -208,31 +208,32 @@ with sync_playwright() as p:
             page.set_viewport_size({'width':1328,'height':800})
             page.screenshot(path=str(output/f'one-click-{mode}-progress-{template}.png'))
             page.keyboard.press('Escape')
-        # 历史入口必须保留来源任务与阶段，套餐失败重试不触发查活。
+        # 历史卡片重试按钮应在原任务弹窗中确认并发起原位继续请求，不新开任务。
         page.evaluate("""async () => {
-          fixtureItems=[{id:77,mode:'live',archived:'0',status:'completed',failure_details_available:true,
+          fixtureItems=[{id:77,mode:'live',archived:'0',status:'completed',workers:6,failure_details_available:true,
             live_failed_count:1,plan_failed_count:1}];
           api=async(url,options)=>{
-            if(url.endsWith('/preview'))return {ok:true,total_count:1};
-            if(options?.method==='POST') {
+            if(url.endsWith('/continue/preview'))return {ok:true,task_id:77,action:'retry_failed',total_count:1,executable_count:1,default_workers:6};
+            if(url.endsWith('/continue') && options?.method==='POST') {
               const body=JSON.parse(options.body);
-              if(body.mode!=='plan' || body.scope!=='history_failed' || body.source_inspection_id!==77 || body.archived!=='0')throw Error('wrong historical retry');
-              fixtureItems=[{id:78,mode:'plan',archived:'0',status:'running',total_count:1}];
+              if(body.action!=='retry_failed' || body.stage!=='plan')throw Error('wrong in-place retry');
+              fixtureItems=[{id:77,mode:'live',archived:'0',status:'running',workers:body.workers,total_count:2,processed_count:2,
+                live_success_count:2,plan_success_count:1,plan_failed_count:1,
+                current_round:{action:'retry_failed',label:'重试套餐失败项',total:1,processed:0,status:'running'}}];
               return {ok:true,task:fixtureItems[0]};
             }
             return {active:fixtureItems.find(x=>x.status==='running')||null,total:fixtureItems.length,items:fixtureItems};
           };
           await refreshInspectionHistory(); openInspectionHistory();
         }""")
-        page.get_by_role('button',name='重试套餐失败项',exact=True).click()
-        page.wait_for_function('inspectionPreviewReady')
-        assert page.locator('#inspectionSelectionScope').input_value()=='history_failed'
-        assert '#77' in page.locator('#inspectionSelectionHint').inner_text()
+        page.get_by_role('button',name='重试套餐失败项（1）',exact=True).click()
+        page.wait_for_function('inspectionContinuePreviewReady')
+        assert '#77' in page.locator('#inspectionContinueTitle').inner_text()
         page.set_viewport_size({'width':390,'height':844})
         page.screenshot(path=str(output/f'historical-plan-retry-{template}.png'))
-        page.locator('#btnConfirmInspection').click()
+        page.locator('#btnConfirmContinueInspection').click()
         page.wait_for_function('!inspectionStarting && !inspectionLoading && inspectionActive')
-        assert '查套餐' in page.locator('#inspectionHistoryContent').inner_text()
+        assert '本轮「重试套餐失败项」' in page.locator('#inspectionHistoryContent').inner_text()
         page.keyboard.press('Escape')
         # 接口字段作为文本，未知状态和错误信息不能注入 HTML。
         page.evaluate('fixtureItems=[{id:1,status:"<img src=x onerror=alert(1)>",error:"<script>alert(1)</scr"+"ipt>",total_count:0}]; refreshInspectionHistory()')

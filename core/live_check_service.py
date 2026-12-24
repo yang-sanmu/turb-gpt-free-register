@@ -89,7 +89,7 @@ def _close_relay(relay) -> None:
             logger.warning("[查活] 代理中继关闭失败", exc_info=True)
 
 
-def complete_authenticated_live_check(*, account_id: int, expected_account: dict, result: dict, session, run_id: str | None = None) -> dict:
+def complete_authenticated_live_check(*, account_id: int, expected_account: dict, result: dict, session, run_id: str | None = None, force_quota_check: bool = False) -> dict:
     """先持久化新 AT，再同步复用登录会话查套餐；套餐失败不改变查活成功。"""
     if not db.update_account_liveness(account_id, result, expected_account=expected_account, expected_run_id=run_id):
         return {"ok": False, "status": "failed", "error": "账号已删除或邮箱/AT 已变更，丢弃旧查活结果"}
@@ -105,37 +105,43 @@ def complete_authenticated_live_check(*, account_id: int, expected_account: dict
     _safe_append_log(expected_account["email"], "[查活] 自动查套餐：" +
                      ("成功" if result["plan_result"].get("ok") else "失败 " + str(result["plan_result"].get("error") or "")))
     plan_res = result.get("plan_result")
-    if isinstance(plan_res, dict) and plan_res.get("ok"):
+    should_check_quota = bool(force_quota_check)
+    if not should_check_quota and isinstance(plan_res, dict) and plan_res.get("ok"):
         try:
             from core.batch_extract_link_service import _subscribed_plan_label
-            if _subscribed_plan_label(plan_res) is not None:
-                from core.quota_check_service import check_account_quota_in_session
-                result["quota_result"] = check_account_quota_in_session(
-                    account_id=account_id, email=expected_account["email"],
-                    access_token=result["access_token"], session=session,
-                )
-                _safe_append_log(
-                    expected_account["email"],
-                    "[查活] 已开通套餐，自动查限额："
-                    + ("成功 " + str(result["quota_result"].get("quota_type_label") or "")
-                       if result["quota_result"].get("ok")
-                       else "失败 " + str(result["quota_result"].get("error") or "")),
-                )
+            should_check_quota = _subscribed_plan_label(plan_res) is not None
+        except Exception as exc:
+            logger.exception("[查活] 自动判定套餐状态异常: account_id=%s", account_id)
+    if should_check_quota:
+        try:
+            from core.quota_check_service import check_account_quota_in_session
+            result["quota_result"] = check_account_quota_in_session(
+                account_id=account_id, email=expected_account["email"],
+                access_token=result["access_token"], session=session,
+            )
+            _safe_append_log(
+                expected_account["email"],
+                ("[查活] 同会话查限额：" if force_quota_check else "[查活] 已开通套餐，自动查限额：")
+                + ("成功 " + str(result["quota_result"].get("quota_type_label") or "")
+                   if result["quota_result"].get("ok")
+                   else "失败 " + str(result["quota_result"].get("error") or "")),
+            )
         except Exception as exc:
             logger.exception("[查活] 自动查限额异常: account_id=%s", account_id)
             result["quota_result"] = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
-            _safe_append_log(expected_account["email"], f"[查活] 已开通套餐，自动查限额：失败 {result['quota_result']['error']}")
+            _safe_append_log(expected_account["email"], f"[查活] 自动查限额：失败 {result['quota_result']['error']}")
     return result
 
 
-def _run_live_check(*, account_id: int, email: str, proxy: str | None, trigger: str, run_id: str | None = None) -> dict:
+def _run_live_check(*, account_id: int, email: str, proxy: str | None, trigger: str, run_id: str | None = None, force_quota_check: bool = False) -> dict:
     relay = None
     expected_account = {"email": email}
     completed_in_session = False
     def authenticated(result, session):
         nonlocal completed_in_session
         completed = complete_authenticated_live_check(account_id=account_id, expected_account=expected_account,
-                                                       result=result, session=session, run_id=run_id)
+                                                       result=result, session=session, run_id=run_id,
+                                                       force_quota_check=force_quota_check)
         # 只有回调正常返回才算处理完成；保存 AT 抛错时仍需落库最终失败状态。
         completed_in_session = True
         return completed
@@ -288,7 +294,7 @@ def _release_cancelled_check(future, account_id: int, run_id: str | None = None)
         _QUEUE_SLOTS.release()
 
 
-def enqueue_account_live_check(*, account_id: int, email: str, trigger: str = "manual", proxy: str | None = None, return_future: bool = False, executor: ThreadPoolExecutor | None = None) -> dict:
+def enqueue_account_live_check(*, account_id: int, email: str, trigger: str = "manual", proxy: str | None = None, return_future: bool = False, executor: ThreadPoolExecutor | None = None, force_quota_check: bool = False) -> dict:
     account_id = int(account_id)
     email = str(email or "").strip()
     if not email:
@@ -324,6 +330,7 @@ def enqueue_account_live_check(*, account_id: int, email: str, trigger: str = "m
             proxy=proxy,
             trigger=str(trigger or "manual"),
             run_id=run_id,
+            force_quota_check=bool(force_quota_check),
         )
         future.add_done_callback(lambda done: _release_cancelled_check(done, account_id, run_id))
     except Exception as exc:

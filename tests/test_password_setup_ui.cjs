@@ -121,7 +121,7 @@ function harness() {
     }],
   });
   const historyMarkup = h.element('inspectionHistoryContent').innerHTML;
-  assert.match(historyMarkup, /retryInspectionFailures\(12, 'password_setup', '0'\)/);
+  assert.match(historyMarkup, /openInspectionContinueDialog\(12, 'retry_failed'\)/);
   assert.match(historyMarkup, /重试设密失败项/);
 
   h.run("retryInspectionFailures(12, 'password_setup', '0')");

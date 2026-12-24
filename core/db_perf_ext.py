@@ -435,3 +435,5 @@ def install_webui(app) -> None:
     ban_monitor_ext.install_webui(app)
     from core import cloudmail_usage_ext
     cloudmail_usage_ext.install_webui(app)
+    from core import account_inspection_ext
+    account_inspection_ext.install_webui(app)

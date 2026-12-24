@@ -29,9 +29,17 @@ class _LiveInspectionProgress:
     running_count: int = 0
     stop_requested: bool = False
     finishing: bool = False
+    db_path: str = ""
 
 
 _LIVE_PROGRESS: dict[int, _LiveInspectionProgress] = {}
+
+
+def _current_db_key() -> str:
+    try:
+        return str(db._active_sqlite_path().resolve())
+    except Exception:
+        return ""
 
 
 def token_needs_refresh(token: str, now: float | None = None) -> bool:
@@ -52,10 +60,11 @@ def token_needs_refresh(token: str, now: float | None = None) -> bool:
         return True
 
 
-def _check_live(account: dict, executor: ThreadPoolExecutor, trigger: str = "inspection") -> dict:
+def _check_live(account: dict, executor: ThreadPoolExecutor, trigger: str = "inspection", *, force_quota_check: bool = False) -> dict:
+    extra = {"force_quota_check": True} if force_quota_check else {}
     queued = live_check_service.enqueue_account_live_check(
         account_id=account["id"], email=account.get("email", ""),
-        trigger=trigger, return_future=True, executor=executor,
+        trigger=trigger, return_future=True, executor=executor, **extra,
     )
     if not queued.get("accepted"):
         return {"ok": False, "status": "rejected", "error": queued.get("error") or "查活入队被拒绝"}
@@ -173,9 +182,12 @@ class InspectionStopped(RuntimeError):
 
 
 def stop_queued_live_checks(inspection_id: int) -> bool:
+    cur_db = _current_db_key()
     with _CLAIM_LOCK:
         progress = _LIVE_PROGRESS.get(inspection_id)
         if progress is None or progress.finishing:
+            return False
+        if progress.db_path and cur_db and progress.db_path != cur_db:
             return False
         progress.stop_requested = True
         return True
@@ -202,11 +214,16 @@ def _promo_types(result: dict) -> set[str]:
     return types
 
 
-def _run(run: dict, live_progress: _LiveInspectionProgress | None = None) -> None:
+def _run(run: dict, live_progress: _LiveInspectionProgress | None = None, *, resume_ids: list[int] | None = None) -> None:
+    from core import account_inspection_ext as inspection_ext
+
     # 每个 ID 只进入一次共享迭代器；领取与统计各自加锁。
-    account_ids = list(dict.fromkeys(run["account_ids"]))
-    run["account_ids"] = account_ids
-    run["total_count"] = len(account_ids)
+    if resume_ids is not None:
+        account_ids = list(dict.fromkeys(int(x) for x in resume_ids))
+    else:
+        account_ids = list(dict.fromkeys(run["account_ids"]))
+        run["account_ids"] = account_ids
+        run["total_count"] = len(account_ids)
     run.setdefault("plan_failure_details_count", 0)
     run.setdefault("promo_type_counts", {})
     run.setdefault("no_promo_count", 0)
@@ -227,15 +244,28 @@ def _run(run: dict, live_progress: _LiveInspectionProgress | None = None) -> Non
     pending = iter(account_ids)
     stats_lock = threading.Lock()
     stopped = threading.Event()
+    worker_ctx = threading.local()
 
-    def persist(failure=None):
-        saved = db.save_account_inspection(run, failure=failure) if failure is not None else db.save_account_inspection(run)
+    def persist(failure=None, item_update=None):
+        kwargs = {}
+        if failure is not None:
+            kwargs["failure"] = failure
+        if item_update is not None:
+            kwargs["item_update"] = item_update
+        saved = db.save_account_inspection(run, **kwargs)
         if not saved:
             raise InspectionStopped("账号任务已结束或被中断")
 
     def record(*, failure=None, plan_result=None, **counts):
         if failure is not None:
             counts["failure_count"] = 1
+        item_update = inspection_ext.build_item_update_for_run(
+            run,
+            account_id=getattr(worker_ctx, "account_id", None),
+            failure=failure,
+            counts=counts,
+            plan_result=plan_result,
+        )
         with stats_lock:
             previous = {key: run[key] for key in counts}
             if plan_result is not None:
@@ -246,8 +276,10 @@ def _run(run: dict, live_progress: _LiveInspectionProgress | None = None) -> Non
                 run["promo_type_counts"] = updated
             for key, value in counts.items():
                 run[key] += value
+            if resume_ids is not None:
+                previous.update(inspection_ext.apply_resume_round_progress(run, failure=failure, counts=counts))
             try:
-                persist(failure)
+                persist(failure, item_update=item_update)
             except BaseException:
                 # 明细落库失败时不能让 finally 单独保存已经增加的失败计数。
                 run.update(previous)
@@ -479,6 +511,7 @@ def _run(run: dict, live_progress: _LiveInspectionProgress | None = None) -> Non
                 if live_progress is not None:
                     live_progress.running_count += 1
             try:
+                worker_ctx.account_id = account_id
                 inspect_account(account_id, stage_executor)
             except BaseException:
                 # 一个 worker 发生存储/执行故障后，不应让其他 worker 继续领取整份清单。
@@ -486,6 +519,7 @@ def _run(run: dict, live_progress: _LiveInspectionProgress | None = None) -> Non
                 stopped.set()
                 raise
             finally:
+                worker_ctx.account_id = None
                 if live_progress is not None:
                     with _CLAIM_LOCK:
                         live_progress.running_count -= 1
@@ -493,6 +527,8 @@ def _run(run: dict, live_progress: _LiveInspectionProgress | None = None) -> Non
     try:
         workers = validate_workers(run.get("workers", DEFAULT_WORKERS))
         run["status"] = "running"
+        if isinstance(run.get("current_round"), dict):
+            run["current_round"] = {**run["current_round"], "status": "running"}
         persist()
         # 独立阶段线程池，不受手动查活固定线程数限制；仍复用统一账号占用与限流。
         # 阶段执行与等待它的巡检 worker 分池，避免线程池饥饿死锁。
@@ -512,9 +548,20 @@ def _run(run: dict, live_progress: _LiveInspectionProgress | None = None) -> Non
             with _CLAIM_LOCK:
                 live_progress.finishing = True
                 stop_requested = live_progress.stop_requested
-            remaining = run["total_count"] - run["processed_count"]
+            if run.get("items_tracked"):
+                remaining = inspection_ext.count_pending_items_for_db(db, int(run["id"]))
+            else:
+                remaining = max(0, run["total_count"] - run["processed_count"])
             if stop_requested and run["status"] == "completed" and remaining > 0:
                 run.update(status="stopped", cancelled_count=remaining)
+            elif run["status"] == "completed" and remaining == 0:
+                run["cancelled_count"] = 0
+        if isinstance(run.get("current_round"), dict):
+            cur = dict(run["current_round"])
+            cur["status"] = run["status"]
+            cur["finished_at"] = datetime.now().isoformat(timespec="seconds")
+            run["current_round"] = cur
+            run["last_activity_at"] = inspection_ext.now_activity_iso()
         run["finished_at"] = datetime.now().isoformat(timespec="seconds")
         db.save_account_inspection(run)
 
@@ -594,10 +641,11 @@ def list_inspections(limit: int = 50, offset: int = 0) -> dict:
             _recover_orphaned_inspections()
         result = db.list_account_inspections(limit=limit, offset=offset)
         active = result["active"]
-        if active and active.get("mode") in ("live", "quota", "registration_resume", "password_setup", "totp_setup"):
+        if active:
+            cur_db = _current_db_key()
             with _CLAIM_LOCK:
                 progress = _LIVE_PROGRESS.get(active["id"])
-                if progress is not None:
+                if progress is not None and (not progress.db_path or not cur_db or progress.db_path == cur_db):
                     active.update(
                         can_stop=not (progress.stop_requested or progress.finishing),
                         stop_requested=progress.stop_requested,
@@ -723,10 +771,13 @@ def start_inspection(workers: int = DEFAULT_WORKERS, archived: str | bool = "0",
                 date_from=date_from, date_to=date_to,
             )
         if created:
-            live_progress = _LiveInspectionProgress() if mode in ("live", "quota", "registration_resume", "password_setup", "totp_setup") else None
-            if live_progress is not None:
-                with _CLAIM_LOCK:
-                    _LIVE_PROGRESS[run["id"]] = live_progress
+            cur_db = _current_db_key()
+            live_progress = _LiveInspectionProgress(db_path=cur_db)
+            with _CLAIM_LOCK:
+                for old_id, old_prog in list(_LIVE_PROGRESS.items()):
+                    if old_prog.db_path == cur_db:
+                        _LIVE_PROGRESS.pop(old_id, None)
+                _LIVE_PROGRESS[run["id"]] = live_progress
             try:
                 future = _EXECUTOR.submit(_run_with_lease, run.copy(), lease, live_progress=live_progress)
                 submitted = True
